@@ -7,6 +7,8 @@
 use crate::error::Error;
 use std::time::Duration;
 
+pub mod rules;
+
 #[cfg(feature = "serial")]
 mod serial;
 #[cfg(feature = "serial")]
