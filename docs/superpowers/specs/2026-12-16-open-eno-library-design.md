@@ -193,17 +193,18 @@ Public Python API **(builder's call; mirrors open-cognionics)**:
 ```python
 import open_eno as eno
 
-eno.find_headsets()            # -> list[HeadsetInfo]: name, address, ready
-hs = eno.connect()             # the one paired enophone; address=... if several
-hs.channel_names               # ["A2", "A1", "C4", "C3"]
-hs.sample_rate                 # 250.0
-for chunk in hs.stream():      # chunk.data: float64 array, samples x 4, microvolts
+eno.find_headsets()  # -> list[HeadsetInfo]: name, address, ready
+hs = eno.connect()  # the one paired enophone; address=... if several
+hs.channel_names  # ["A2", "A1", "C4", "C3"]
+hs.sample_rate  # 250.0
+for chunk in hs.stream():  # chunk.data: float64 array, samples x 4, microvolts
     chunk.index, chunk.samples, chunk.time, chunk.lost
 with hs.record("my-session", participant="P01") as rec:
     rec.mark("eyes closed")
 hs.close()
 
-for chunk in eno.replay("my-session", realtime=False): ...
+for chunk in eno.replay("my-session", realtime=False):
+    ...
 data = eno.read_recording("my-session")
 ```
 
