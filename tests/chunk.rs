@@ -56,3 +56,30 @@ fn removed_bytes_are_counted_in_lost() {
     assert_eq!(chunks.iter().map(|c| c.lost).sum::<u64>(), 5);
     assert_eq!(chunks.iter().map(|c| c.data.len()).sum::<usize>(), 9991);
 }
+
+#[test]
+fn chunk_times_never_decrease_when_the_offset_moves_down() {
+    // The first 50 pushes arrive 0.3 s late, then the link catches up, so
+    // the clock model's offset moves down by 0.3 s.
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut chunker = Chunker::new(25);
+    let mut chunks = Vec::new();
+    for (k, part) in bytes.chunks(400).enumerate() {
+        let late = if k < 50 { 0.3 } else { 0.0 };
+        chunks.extend(chunker.push(part, 1.0e9 + 0.08 * (k + 1) as f64 + late));
+    }
+    chunks.extend(chunker.finish());
+    assert_eq!(chunks.len(), 400);
+    for pair in chunks.windows(2) {
+        assert!(
+            pair[1].time >= pair[0].time,
+            "chunk {} time {} < previous {}",
+            pair[1].index,
+            pair[1].time,
+            pair[0].time
+        );
+    }
+    // The catch-up really happened: unclamped, the last time would be
+    // earlier than the late start implies.
+    assert!(chunks[399].time > chunks[0].time);
+}

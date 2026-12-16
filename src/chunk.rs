@@ -25,6 +25,7 @@ pub struct Chunker {
     made: u64,
     first_sample: u64,
     lost: u64,
+    last_time: f64,
     rows: Vec<[f64; 4]>,
 }
 
@@ -38,6 +39,7 @@ impl Chunker {
             made: 0,
             first_sample: 0,
             lost: 0,
+            last_time: f64::NEG_INFINITY,
             rows: Vec::new(),
         }
     }
@@ -81,10 +83,13 @@ impl Chunker {
     }
 
     fn cut(&mut self) -> Chunk {
+        // Never earlier than the previous chunk, even if the offset moved down.
+        let time = self.clock.time_of(self.first_sample).max(self.last_time);
+        self.last_time = time;
         let chunk = Chunk {
             index: self.made,
             first_sample: self.first_sample,
-            time: self.clock.time_of(self.first_sample),
+            time,
             lost: self.lost,
             data: std::mem::take(&mut self.rows),
         };
