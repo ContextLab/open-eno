@@ -3,6 +3,10 @@ target/
 site/
 __pycache__/
 *.so
+*.pyd
 local/
 notes/
 .superpowers/
+.pytest_cache/
+.ruff_cache/
+dist/

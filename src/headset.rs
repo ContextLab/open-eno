@@ -469,6 +469,39 @@ pub struct Stream {
     done: bool,
 }
 
+/// The result of [`Stream::next_timeout`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Wait {
+    /// What [`Iterator::next`] would have returned: a chunk or the failure.
+    Item(Result<Chunk, Error>),
+    /// Nothing arrived within the time given; the stream is still open.
+    TimedOut,
+    /// The stream has ended.
+    End,
+}
+
+impl Stream {
+    /// Like [`Iterator::next`], but gives up after `timeout` with
+    /// [`Wait::TimedOut`], so a caller can do other things (such as check for
+    /// an interrupt) between waits.
+    pub fn next_timeout(&mut self, timeout: Duration) -> Wait {
+        if self.done {
+            return Wait::End;
+        }
+        match self.rx.recv_timeout(timeout) {
+            Ok(chunk) => Wait::Item(Ok(chunk)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Wait::TimedOut,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.done = true;
+                match lock(&self.shared.streams).failure.clone() {
+                    Some(e) => Wait::Item(Err(e)),
+                    None => Wait::End,
+                }
+            }
+        }
+    }
+}
+
 impl Iterator for Stream {
     type Item = Result<Chunk, Error>;
 

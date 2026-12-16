@@ -1,0 +1,40 @@
+"""A recording's BDF file read back with MNE-Python."""
+
+import numpy as np
+import open_eno as eno
+import pytest
+from pty_device import PtyDevice, fixture
+
+mne = pytest.importorskip("mne")
+
+
+def test_mne_reads_the_recording_bdf(tmp_path):
+    directory = tmp_path / "session"
+    dev = PtyDevice.playing(fixture("start_6s.bin"))
+    with eno.connect(dev.path) as hs, hs.record(directory) as rec:
+        try:
+            for _ in hs.stream(1000):
+                pass
+        except eno.Disconnected:
+            pass
+        rec.mark("end")
+    dev.hang_up()
+    dev.check()
+
+    data = eno.read_recording(directory).data
+    raw = mne.io.read_raw_bdf(
+        directory / "recording.bdf", preload=True, verbose="error"
+    )
+    names = [
+        name.removeprefix("EEG ").strip() for name in raw.ch_names if name != "Status"
+    ]
+    assert names == ["A2", "A1", "C4", "C3"]
+    assert raw.info["sfreq"] == 250.0
+    volts = raw.get_data(picks=range(4))
+    # The last 1-second record is padded to full length (annotated "padding").
+    assert volts.shape[1] == 1500
+    assert data.shape[0] == 1409
+    np.testing.assert_allclose(
+        volts[:, : data.shape[0]].T, data * 1e-6, rtol=0, atol=1e-12
+    )
+    assert "padding" in set(raw.annotations.description)

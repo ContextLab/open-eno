@@ -7,3 +7,6 @@ pub mod record;
 pub mod replay;
 pub mod timing;
 pub mod transport;
+
+#[cfg(feature = "python")]
+mod python;
