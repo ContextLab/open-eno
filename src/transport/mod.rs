@@ -14,6 +14,11 @@ mod serial;
 #[cfg(feature = "serial")]
 pub use serial::SerialTransport;
 
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{find_headsets, MacTransport, WORKER_THREAD_NAME};
+
 /// The byte that starts the stream, the only byte ever written to a headset.
 pub const START_BYTE: u8 = 0xAA;
 
