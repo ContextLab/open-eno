@@ -3,9 +3,9 @@
 //!     cargo run --features serial --example hardware_check -- <port> <rounds> <seconds>
 //!     cargo run --features serial --example hardware_check -- [rounds] [seconds]
 //!
-//! A first argument containing `/` is a serial port path. Otherwise there is
-//! no port, `Headset::connect(None)` is used (macOS), and the arguments are
-//! optional: rounds (default 1) and seconds (default 5).
+//! A first argument that is not an unsigned integer is a serial port. With
+//! no port, `Headset::connect(None)` is used (macOS); rounds default to 1 and
+//! seconds to 5.
 //!
 //! Each round opens the port, starts the headset (this writes the start byte,
 //! 0xAA, and nothing else), counts the samples and lost samples received for
@@ -60,7 +60,7 @@ fn round(port: Option<&str>, seconds: f64) -> Result<Round, Error> {
 /// `(port, rounds, seconds)` from the arguments after the program name.
 fn parse(args: &[String]) -> Option<(Option<String>, u32, f64)> {
     let (port, rest) = match args.first() {
-        Some(first) if first.contains('/') => (Some(first.clone()), &args[1..]),
+        Some(first) if first.parse::<u32>().is_err() => (Some(first.clone()), &args[1..]),
         _ => (None, args),
     };
     let (rounds, seconds) = match (port.is_some(), rest) {

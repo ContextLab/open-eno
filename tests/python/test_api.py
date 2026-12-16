@@ -520,6 +520,16 @@ def test_connect_without_port_is_open_error():
         eno.connect()
 
 
+def test_connect_unpaired_address():
+    # Well formed but not paired: reads the paired list only, contacts no device.
+    if sys.platform == "darwin":
+        with pytest.raises(eno.NoHeadset):
+            eno.connect(address="00-11-22-33-44-55")
+    else:
+        with pytest.raises(eno.OpenError, match="serial port"):
+            eno.connect(address="00-11-22-33-44-55")
+
+
 def test_find_headsets_returns_list():
     found = eno.find_headsets()
     assert isinstance(found, list)

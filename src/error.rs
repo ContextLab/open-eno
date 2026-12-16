@@ -29,7 +29,7 @@ impl fmt::Display for Error {
             Error::NoHeadset => write!(f, "no paired enophone was found"),
             Error::SeveralHeadsets(found) => write!(
                 f,
-                "several enophones were found ({}); choose one",
+                "several enophones were found ({}); pass address to choose one",
                 found.join(", ")
             ),
             Error::NotReady(message) => write!(f, "the headset is not ready: {message}"),

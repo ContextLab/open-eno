@@ -191,7 +191,9 @@ def connect(port: str | None = None, *, address: str | None = None) -> Headset:
 
     Without `port`, macOS opens the paired headset (`address` picks one of
     several); other platforms raise `OpenError`. Both given raises
-    `ValueError`; a malformed `address` raises `OpenError`.
+    `ValueError`; a malformed `address` raises `OpenError`. Raises `NoHeadset`
+    if no paired headset is found, and `SeveralHeadsets` if several are paired
+    and not exactly one is connected.
     """
 
 def find_headsets() -> list[HeadsetInfo]:

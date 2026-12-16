@@ -102,14 +102,28 @@ fn choose_one_connected() {
 }
 
 #[test]
-fn choose_none_connected() {
+fn choose_one_paired_not_connected_is_chosen() {
+    let found = [hs("enophone (a)", "00-11-22-33-44-55", false)];
+    assert_eq!(choose_headset(&found, None).unwrap(), found[0]);
+}
+
+#[test]
+fn choose_none_paired_is_no_headset() {
+    assert!(matches!(choose_headset(&[], None), Err(Error::NoHeadset)));
+}
+
+#[test]
+fn choose_several_none_connected_is_several() {
     let found = [
         hs("enophone (a)", "00-11-22-33-44-55", false),
         hs("enophone (b)", "00-11-22-33-44-66", false),
     ];
-    let m = open_error_message(choose_headset(&found, None).unwrap_err());
+    let e = choose_headset(&found, None).unwrap_err();
+    assert!(matches!(e, Error::SeveralHeadsets(_)), "{e:?}");
+    let m = e.to_string();
     assert!(
-        m.contains("enophone (a)") && m.contains("enophone (b)"),
+        m.contains("enophone (a) (00-11-22-33-44-55)")
+            && m.contains("enophone (b) (00-11-22-33-44-66)"),
         "{m}"
     );
 }
@@ -120,7 +134,9 @@ fn choose_two_connected() {
         hs("enophone (a)", "00-11-22-33-44-55", true),
         hs("enophone (b)", "00-11-22-33-44-66", true),
     ];
-    let m = open_error_message(choose_headset(&found, None).unwrap_err());
+    let e = choose_headset(&found, None).unwrap_err();
+    assert!(matches!(e, Error::SeveralHeadsets(_)), "{e:?}");
+    let m = e.to_string();
     assert!(
         m.contains("00-11-22-33-44-55") && m.contains("00-11-22-33-44-66") && m.contains("address"),
         "{m}"
@@ -140,7 +156,6 @@ fn choose_by_address_ignores_connected_flag() {
 #[test]
 fn choose_by_address_unknown() {
     let found = [hs("enophone (a)", "00-11-22-33-44-55", true)];
-    let m = open_error_message(choose_headset(&found, Some("00-11-22-33-44-99")).unwrap_err());
-    assert!(m.contains("no paired enophone with address"), "{m}");
-    assert!(m.contains("00-11-22-33-44-99"), "{m}");
+    let e = choose_headset(&found, Some("00-11-22-33-44-99")).unwrap_err();
+    assert!(matches!(e, Error::NoHeadset), "{e:?}");
 }

@@ -713,8 +713,9 @@ fn find_headsets(py: Python<'_>) -> PyResult<Vec<PyHeadsetInfo>> {
 /// both raises `ValueError`; a malformed `address` raises `OpenError`.
 ///
 /// Raises `NotReady` if the headset answers as in pairing mode, `NoData` if
-/// nothing arrives, and `OpenError` if the link cannot be opened or no single
-/// paired headset can be chosen.
+/// nothing arrives, `NoHeadset` if no paired headset is found, `SeveralHeadsets`
+/// if several are paired and not exactly one is connected, and `OpenError` if
+/// the link cannot be opened.
 #[pyfunction]
 #[pyo3(signature = (port = None, *, address = None))]
 fn connect(py: Python<'_>, port: Option<String>, address: Option<String>) -> PyResult<PyHeadset> {

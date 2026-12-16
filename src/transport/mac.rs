@@ -710,12 +710,13 @@ const _: () = {
 };
 
 impl MacTransport {
-    /// Chooses the headset with `choose_headset` (by `address`, or the only
-    /// connected enophone), waits for the framework to be ready, and opens
+    /// Chooses the headset with `choose_headset` (by `address`, or the one
+    /// paired enophone; of several, the only connected one), waits for the framework to be ready, and opens
     /// the channel `select_channel` picks from the saved service records.
     ///
-    /// Returns within 15 s. Fails with [`Error::OpenError`] if no headset can
-    /// be chosen, if the channel rule refuses, or if no open is confirmed in
+    /// Returns within 15 s. Fails with [`Error::NoHeadset`] if no paired headset
+    /// matches, [`Error::SeveralHeadsets`] if several do and none is singled
+    /// out, and [`Error::OpenError`] if the channel rule refuses, or if no open is confirmed in
     /// that time. If the worker is still inside a framework call at 15 s, it
     /// is abandoned; it closes anything it opened if that call ever returns.
     pub fn open(address: Option<&str>) -> Result<MacTransport, Error> {

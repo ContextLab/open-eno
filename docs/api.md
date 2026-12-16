@@ -73,7 +73,7 @@ The Python package is `open_eno`. Version string: `open_eno.__version__`. Consta
       heading_level: 3
       filters: ["!^_"]
 
-`NoHeadset` and `SeveralHeadsets` are not raised in this version: `connect()` reports an absent or ambiguous paired headset as `OpenError`.
+`connect()` with no port on macOS raises `NoHeadset` if no paired enophone is found (or none has the given `address`), and `SeveralHeadsets` if several are paired and not exactly one of them is connected.
 
 ::: open_eno.NoHeadset
     options:

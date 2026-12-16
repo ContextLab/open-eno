@@ -78,8 +78,11 @@ pub fn normalize_address(address: &str) -> Result<String, Error> {
 /// Choose the headset to open.
 ///
 /// With `wanted = Some(address)`, the headset with that address (connected or
-/// not), or an error. With `None`, the only connected enophone; an error
-/// listing names and addresses if none or several are connected.
+/// not); a malformed address is [`Error::OpenError`], an unpaired one
+/// [`Error::NoHeadset`]. With `None`: no entry is [`Error::NoHeadset`]; one
+/// entry is chosen whether or not it is connected; of several, the only
+/// connected one, else [`Error::SeveralHeadsets`] listing each as
+/// `"<name> (<address>)"`.
 pub fn choose_headset(found: &[HeadsetInfo], wanted: Option<&str>) -> Result<HeadsetInfo, Error> {
     if let Some(w) = wanted {
         let w = normalize_address(w)?;
@@ -87,31 +90,21 @@ pub fn choose_headset(found: &[HeadsetInfo], wanted: Option<&str>) -> Result<Hea
             .iter()
             .find(|h| normalize_address(&h.address).is_ok_and(|a| a == w))
             .cloned()
-            .ok_or_else(|| Error::OpenError(format!("no paired enophone with address {w}")));
+            .ok_or(Error::NoHeadset);
     }
-    let connected: Vec<&HeadsetInfo> = found.iter().filter(|h| h.connected).collect();
-    let list = |hs: &[&HeadsetInfo]| {
-        hs.iter()
-            .map(|h| format!("{} ({})", h.name, h.address))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match connected.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => {
-            let all: Vec<&HeadsetInfo> = found.iter().collect();
-            Err(Error::OpenError(format!(
-                "no enophone is connected; paired: {}",
-                if all.is_empty() {
-                    "none".to_string()
-                } else {
-                    list(&all)
-                }
-            )))
+    match found {
+        [] => Err(Error::NoHeadset),
+        [one] => Ok(one.clone()),
+        many => {
+            let connected: Vec<&HeadsetInfo> = many.iter().filter(|h| h.connected).collect();
+            match connected.as_slice() {
+                [one] => Ok((*one).clone()),
+                _ => Err(Error::SeveralHeadsets(
+                    many.iter()
+                        .map(|h| format!("{} ({})", h.name, h.address))
+                        .collect(),
+                )),
+            }
         }
-        many => Err(Error::OpenError(format!(
-            "more than one enophone is connected ({}); choose one by address",
-            list(many)
-        ))),
     }
 }
