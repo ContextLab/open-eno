@@ -69,6 +69,8 @@ mod mac {
     /// The only channel `--channel` accepts (see `select_channel`).
     const DATA_CHANNEL: u8 = 1;
     const DATA_SERVICE_NAME: &str = "SPP Dev";
+    /// The `CSR GAIA` control channel observed on this device: never opened.
+    const CONTROL_CHANNEL: u8 = 2;
     const START_BYTE: u8 = 0xAA;
     const NOT_READY: [u8; 10] = [0xFF, 0x01, 0x00, 0x02, 0x00, 0x0A, 0x10, 0x05, 0x01, 0x00];
     const PACKET_LEN: usize = 20;
@@ -594,8 +596,10 @@ mod mac {
     ///
     /// Rules:
     /// 1. A record named exactly `SPP Dev` with the Serial Port class 0x1101
-    ///    and an RFCOMM channel id: its channel. If `--channel 1` was also
-    ///    given and differs, refuse.
+    ///    and an RFCOMM channel id: its channel. Refused if that channel is 2
+    ///    (the control channel observed on this device) or is the channel of
+    ///    any listed record whose name contains `GAIA`, and if `--channel 1`
+    ///    was also given and differs.
     /// 2. Otherwise, only with `--channel 1`: channel 1, the data channel
     ///    observed live on this device and used by the vendor's app and
     ///    BrainFlow. 1 is the only value accepted (enforced in
@@ -612,10 +616,25 @@ mod mac {
             (Some(c), Some(f)) if c != f => Err(format!(
                 "the {DATA_SERVICE_NAME:?} record names channel {c} but --channel {f} was given; refusing"
             )),
-            (Some(c), _) => Ok((
-                c,
-                format!("rule 1: the {DATA_SERVICE_NAME:?} record with class 0x1101 names channel {c}"),
+            (Some(c), _) if c == CONTROL_CHANNEL => Err(format!(
+                "the {DATA_SERVICE_NAME:?} record names channel {c}, the control channel \
+                 observed on this device; refusing"
             )),
+            (Some(c), _) => {
+                if let Some(g) = recs.iter().find(|r| is_gaia(r) && r.channel == Some(c)) {
+                    return Err(format!(
+                        "the {DATA_SERVICE_NAME:?} record names channel {c}, which record {:?} \
+                         (GAIA) also has; refusing",
+                        g.name
+                    ));
+                }
+                Ok((
+                    c,
+                    format!(
+                        "rule 1: the {DATA_SERVICE_NAME:?} record with class 0x1101 names channel {c}"
+                    ),
+                ))
+            }
             (None, Some(f)) => {
                 assert_eq!(f, DATA_CHANNEL, "only channel 1 may be given");
                 if let Some(g) = recs.iter().find(|r| is_gaia(r) && r.channel == Some(f)) {
