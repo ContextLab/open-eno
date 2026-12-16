@@ -5,8 +5,8 @@ documentation and this test cannot drift. Every ``python`` fence is runnable.
 A snippet that needs the real headset is not written as a ``python`` fence; it
 is a ``text`` fence and the page says it needs the headset.
 
-Each snippet runs in a fresh namespace, in a scratch folder that is shared by
-the snippets of one page (the read snippets read the recording folder that the
+Each snippet runs in a fresh namespace, in a scratch folder (entered and left
+by ``working_directory``) that is shared by the snippets of one page (the read snippets read the recording folder that the
 record snippet wrote). The one place a snippet is changed: the port literal
 ``"/dev/cu.XXXX"`` becomes the pseudo-terminal of a device playing a captured
 fixture (``tests/fixtures/start_6s.bin``). No mock objects.
@@ -14,7 +14,9 @@ fixture (``tests/fixtures/start_6s.bin``). No mock objects.
 
 import contextlib
 import io
+import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -68,6 +70,17 @@ def blocks(path: Path, language: str) -> list[str]:
     return [b for lang, b in fences(path.read_text(), path.name) if lang == language]
 
 
+@contextlib.contextmanager
+def working_directory(path: Path) -> Iterator[None]:
+    """Run the body in ``path``, then return to the directory it started in."""
+    before = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
 def run_snippet(block: str, name: str) -> tuple[str, bytes]:
     """Run one snippet against a device playing a fixture: (stdout, bytes written)."""
     device = PtyDevice.playing(fixture("start_6s.bin"))
@@ -102,11 +115,11 @@ def test_the_port_literal_is_only_in_connect_calls():
                     assert f"connect({PORT_LITERAL})" in line, (path.name, line)
 
 
-def test_readme_example_runs(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_readme_example_runs(tmp_path):
     snippets = blocks(README, "python")
     assert len(snippets) == 1
-    out, written = run_snippet(snippets[0], "README.md")
+    with working_directory(tmp_path):
+        out, written = run_snippet(snippets[0], "README.md")
     assert written == bytes([0xAA])
     shape, markers = out.splitlines()
     rows, columns = shape.strip("()").split(", ")
@@ -121,13 +134,13 @@ def test_readme_example_runs(tmp_path, monkeypatch):
     ]
 
 
-def test_quickstart_snippets_run(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_quickstart_snippets_run(tmp_path):
     snippets = blocks(QUICKSTART, "python")
     assert len(snippets) == 5
     outputs = []
     for i, block in enumerate(snippets):
-        out, written = run_snippet(block, f"quickstart.md[{i}]")
+        with working_directory(tmp_path):
+            out, written = run_snippet(block, f"quickstart.md[{i}]")
         outputs.append(out)
         # Only the snippets that connect talk to the device, and only one byte.
         assert written == (bytes([0xAA]) if "connect(" in block else b"")

@@ -1,23 +1,29 @@
 """A recording's BDF file read back with MNE-Python."""
 
+import mne
 import numpy as np
 import open_eno as eno
 import pytest
 from pty_device import PtyDevice, fixture
 
-mne = pytest.importorskip("mne")
-
 
 def test_mne_reads_the_recording_bdf(tmp_path):
     directory = tmp_path / "session"
     dev = PtyDevice.playing(fixture("start_6s.bin"))
-    with eno.connect(dev.path) as hs, hs.record(directory) as rec:
+    # The stream runs to the link drop, which also ends the recording:
+    # leaving its block raises `Disconnected`, with the files complete.
+    with (
+        eno.connect(dev.path) as hs,
+        pytest.raises(eno.Disconnected),
+        hs.record(directory) as rec,
+    ):
+        rec.mark("start")
         try:
             for _ in hs.stream(1000):
                 pass
         except eno.Disconnected:
             pass
-        rec.mark("end")
+        assert rec.closed
     dev.hang_up()
     dev.check()
 

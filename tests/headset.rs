@@ -65,6 +65,9 @@ fn the_first_chunk_starts_at_sample_zero() {
     let device = PtyDevice::playing(fixture(FIXTURE));
     let headset = start(&device).unwrap();
     assert!(headset.sample_index() >= 1);
+    // Chunks made before the first stream is opened are kept for it.
+    thread::sleep(Duration::from_millis(500));
+    assert!(headset.sample_index() >= 100);
     let mut stream = headset.stream(100);
     let first = stream.next().unwrap().unwrap();
     assert_eq!(first.index, 0);
@@ -79,6 +82,8 @@ fn the_stream_to_its_end_equals_the_decoder_output() {
     let bytes = fixture(FIXTURE);
     let device = PtyDevice::playing(bytes.clone());
     let headset = start(&device).unwrap();
+    // Opened a second into the stream, the first stream still gets it whole.
+    thread::sleep(Duration::from_secs(1));
     let (chunks, error) = drain(headset.stream(1000));
     assert_eq!(
         error,
@@ -142,7 +147,7 @@ fn link_drop_closes_recording() {
     let tmp = TempDir::new("link-drop");
     let dir = tmp.join("session");
     let recording = headset.record(&dir, Some("P01")).unwrap();
-    recording.mark("eyes open");
+    recording.mark("eyes open").unwrap();
     let mut stream = headset.stream(1000);
     let mut rows = 0;
     let error = loop {
@@ -176,6 +181,12 @@ fn link_drop_closes_recording() {
     assert_eq!(raw, device.played());
     assert_eq!(raw, bytes[..10_000]);
     assert!(dir.join("recording.bdf").exists());
+
+    // A marker after the drop is refused with the reason, and not saved.
+    let reason = Error::Disconnected("no data for 5 seconds".to_string());
+    assert!(recording.is_closed());
+    assert_eq!(recording.link_failure(), Some(reason.clone()));
+    assert_eq!(recording.mark("after the drop"), Err(reason));
 
     let closed = recording.close().unwrap();
     assert_eq!(closed, meta);
@@ -268,8 +279,14 @@ fn close_ends_streams_cleanly_and_closes_the_recording() {
     let meta = read_meta(&dir);
     assert!(meta.finished);
     assert!(meta.samples >= 100);
-    // A mark after the close is not saved; it returns where the recording ended.
-    assert_eq!(recording.mark("too late"), meta.samples);
+    // A mark after the close is refused and not saved; the recording was
+    // closed by the headset, not by a link drop.
+    assert!(recording.is_closed());
+    assert_eq!(recording.link_failure(), None);
+    match recording.mark("too late") {
+        Err(Error::Closed(message)) => assert!(message.contains("closed"), "{message}"),
+        other => panic!("expected Closed, got {other:?}"),
+    }
     assert_eq!(recording.close().unwrap(), meta);
     assert!(read_recording(&dir).unwrap().markers.is_empty());
     SerialTransport::open(&device.path()).unwrap();
@@ -301,7 +318,8 @@ fn a_recording_closed_by_its_handle_stops_taking_bytes() {
     let dir = tmp.join("session");
     let recording = headset.record(&dir, None).unwrap();
     thread::sleep(Duration::from_millis(500));
-    let sample = recording.mark("half a second");
+    assert!(!recording.is_closed());
+    let sample = recording.mark("half a second").unwrap();
     assert!(sample > 0);
     let meta = recording.close().unwrap();
     assert!(meta.finished);
@@ -328,6 +346,33 @@ fn a_recording_closed_by_its_handle_stops_taking_bytes() {
         headset.record(&dir, None),
         Err(Error::OpenError(_))
     ));
+    headset.close().unwrap();
+    device.check();
+}
+
+#[test]
+fn only_the_first_stream_gets_the_chunks_made_before_it() {
+    let device = PtyDevice::playing(fixture(FIXTURE));
+    let headset = start(&device).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    let mut first = headset.stream(1000);
+    thread::sleep(Duration::from_millis(500));
+    // About 250 samples (10 chunks) have been made by now.
+    let at = headset.sample_index();
+    assert!(at >= 200, "sample index {at}");
+    let mut second = headset.stream(1000);
+    let a = first.next().unwrap().unwrap();
+    assert_eq!((a.index, a.first_sample), (0, 0));
+    // A later stream starts at the present: with the chunk that holds the
+    // samples arriving when it was opened (one chunk may have been completed
+    // but not yet handed out).
+    let b = second.next().unwrap().unwrap();
+    assert_eq!(b.first_sample, 25 * b.index);
+    assert!(
+        b.first_sample + 50 >= at,
+        "the second stream began at sample {} with {at} made",
+        b.first_sample
+    );
     headset.close().unwrap();
     device.check();
 }

@@ -84,6 +84,7 @@ fn link_error(e: LinkError) -> PyErr {
         LinkError::OpenError(_) => OpenError::new_err(message),
         LinkError::NoData => NoData::new_err(message),
         LinkError::Disconnected(_) => Disconnected::new_err(message),
+        LinkError::Closed(_) => Error::new_err(message),
     }
 }
 
@@ -240,9 +241,14 @@ pub struct PyHeadset {
 impl PyHeadset {
     /// Close the headset (if open) with the interpreter released.
     fn shut(&self, py: Python<'_>) -> Result<(), LinkError> {
-        py.detach(|| match lock(&self.inner).take() {
-            Some(headset) => headset.close(),
-            None => Ok(()),
+        py.detach(|| {
+            // Taken first, so the lock is released before the close runs:
+            // other threads can read `sample_index` or `repr` meanwhile.
+            let taken = lock(&self.inner).take();
+            match taken {
+                Some(headset) => headset.close(),
+                None => Ok(()),
+            }
         })
     }
 }
@@ -280,7 +286,10 @@ impl PyHeadset {
     /// A new iterator over chunks as they arrive, with its own queue of up to
     /// `maxsize` chunks. A chunk that finds the queue full is dropped for this
     /// stream only (recordings are not affected) and shows as a jump in
-    /// `Chunk.index`. Each wait for data lasts at most 100 ms between checks
+    /// `Chunk.index`. The first stream of a connection begins with the chunks
+    /// made before it was opened (up to 60 seconds of them, as many as
+    /// `maxsize` holds), so it starts at sample 0; later streams begin with
+    /// the next chunk made. Each wait for data lasts at most 100 ms between checks
     /// for Ctrl-C. When the link drops, `next()` raises `Disconnected` once;
     /// after `close()` the iterator ends.
     #[pyo3(signature = (maxsize = 100))]
@@ -426,39 +435,54 @@ impl PyRecording {
     }
 
     /// Place a marker at the next sample of the recording and return that
-    /// sample number. Raises `Error` once the recording is closed.
+    /// sample number. Raises `Disconnected` if the link dropped (the recording
+    /// ended then), and `Error` once the recording is closed. A marker that
+    /// raises is not saved.
     fn mark(&self, py: Python<'_>, label: &str) -> PyResult<u64> {
         // The reader thread holds the recording while it writes the files, so
         // wait for it with the interpreter released.
-        py.detach(|| lock(&self.inner).as_ref().map(|handle| handle.mark(label)))
-            .ok_or_else(|| closed("recording"))
+        match py.detach(|| lock(&self.inner).as_ref().map(|handle| handle.mark(label))) {
+            Some(Ok(sample)) => Ok(sample),
+            Some(Err(e)) => Err(link_error(e)),
+            None => Err(closed("recording")),
+        }
     }
 
-    /// Stop recording and complete the files; raises `OSError` if any write
-    /// failed. Closing again does nothing.
+    /// True once the recording takes no more data: after `close()`, after the
+    /// headset was closed, or after the link dropped.
+    #[getter]
+    fn closed(&self, py: Python<'_>) -> bool {
+        py.detach(|| {
+            lock(&self.inner)
+                .as_ref()
+                .is_none_or(RecordingHandle::is_closed)
+        })
+    }
+
+    /// Stop recording and complete the files. Raises `OSError` if any write
+    /// failed, and `Disconnected` if the recording had already been ended by
+    /// a link drop (its files are complete and closed all the same). Closing
+    /// again does nothing.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        // Taken with the interpreter released: `mark` may hold the lock while
-        // the reader thread finishes a write.
-        let closed = py.detach(|| {
-            let handle = lock(&self.inner).take();
-            handle.map(RecordingHandle::close)
-        });
-        match closed {
-            Some(Err(e)) => Err(PyOSError::new_err(format!(
-                "recording in {}: {e}",
-                self.directory.display()
-            ))),
-            _ => Ok(()),
-        }
+        self.finish(py, true)
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
 
-    #[pyo3(signature = (*_args))]
-    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<bool> {
-        self.close(py)?;
+    /// Leaving the `with` block closes the recording as `close()` does. If
+    /// the block is already raising an exception, a link drop is not raised
+    /// over it.
+    #[pyo3(signature = (exc_type, _exc, _tb))]
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        exc_type: &Bound<'_, PyAny>,
+        _exc: &Bound<'_, PyAny>,
+        _tb: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        self.finish(py, exc_type.is_none())?;
         Ok(false)
     }
 
@@ -469,6 +493,33 @@ impl PyRecording {
             "closed"
         };
         format!("Recording({:?}, {state})", self.directory)
+    }
+}
+
+impl PyRecording {
+    /// Close the recording (if open); with `report_drop`, raise
+    /// `Disconnected` if a link drop had ended it.
+    fn finish(&self, py: Python<'_>, report_drop: bool) -> PyResult<()> {
+        // Taken with the interpreter released: `mark` may hold the lock while
+        // the reader thread finishes a write.
+        let closed = py.detach(|| {
+            let handle = lock(&self.inner).take();
+            handle.map(|handle| {
+                let failure = handle.link_failure();
+                (handle.close(), failure)
+            })
+        });
+        match closed {
+            Some((Err(e), _)) => Err(PyOSError::new_err(format!(
+                "recording in {}: {e}",
+                self.directory.display()
+            ))),
+            Some((Ok(_), Some(failure))) if report_drop => Err(Disconnected::new_err(format!(
+                "{failure}; the recording in {} ended then, and its files are complete",
+                self.directory.display()
+            ))),
+            _ => Ok(()),
+        }
     }
 }
 

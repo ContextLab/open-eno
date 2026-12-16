@@ -62,6 +62,9 @@ class Session:
     error: BaseException | None
     after_end: BaseException | None
     existing_error: BaseException | None
+    closed_after_drop: bool | None
+    mark_after_drop: BaseException | None
+    close_error: BaseException | None
     port: str
     port_after_close: str
     sample_index_end: int
@@ -75,18 +78,30 @@ def session(tmp_path_factory):
     stream = hs.stream(1000)
     chunks = []
     existing = None
-    with hs.record(directory, participant="P01") as rec:
-        rec.mark("first")
-        rec.mark("second")
-        try:
-            hs.record(directory)
-        except BaseException as e:  # noqa: BLE001 - kept for the test
-            existing = e
-        error = None
-        try:
-            chunks.extend(stream)
-        except eno.Error as e:
-            error = e
+    closed_after_drop = None
+    mark_after_drop = None
+    close_error = None
+    try:
+        with hs.record(directory, participant="P01") as rec:
+            rec.mark("first")
+            rec.mark("second")
+            try:
+                hs.record(directory)
+            except BaseException as e:  # noqa: BLE001 - kept for the test
+                existing = e
+            error = None
+            try:
+                chunks.extend(stream)
+            except eno.Error as e:
+                error = e
+            closed_after_drop = rec.closed
+            try:
+                rec.mark("after the drop")
+            except BaseException as e:  # noqa: BLE001 - kept for the test
+                mark_after_drop = e
+    # Leaving the block after the link dropped raises `Disconnected`.
+    except BaseException as e:  # noqa: BLE001 - kept for the test
+        close_error = e
     after_end = None
     try:
         next(stream)
@@ -98,6 +113,9 @@ def session(tmp_path_factory):
         error,
         after_end,
         existing,
+        closed_after_drop,
+        mark_after_drop,
+        close_error,
         hs.port,
         "",
         hs.sample_index,
@@ -173,6 +191,89 @@ def test_chunk_fields(session):
 def test_the_stream_ends_with_disconnected_then_stops(session):
     assert isinstance(session.error, eno.Disconnected)
     assert isinstance(session.after_end, StopIteration)
+
+
+def test_a_marker_after_the_link_drop_raises_disconnected(session):
+    assert session.closed_after_drop is True
+    assert isinstance(session.mark_after_drop, eno.Disconnected)
+    # It was not saved.
+    labels = [m.label for m in eno.read_recording(session.directory).markers]
+    assert labels == ["first", "second"]
+
+
+def test_leaving_a_recording_ended_by_a_link_drop_raises_disconnected(session):
+    assert isinstance(session.close_error, eno.Disconnected)
+    # The files are complete and closed all the same.
+    rec = eno.read_recording(session.directory)
+    assert rec.meta["finished"] is True
+    assert rec.data.shape == (FIXTURE_ROWS, 4)
+    assert (session.directory / "recording.bdf").is_file()
+
+
+def test_a_record_only_script_learns_that_the_link_dropped(start_6s, tmp_path):
+    # Two seconds of data, then silence: the link drops 5 seconds later.
+    dev = PtyDevice.playing(start_6s[: PACKET * 500])
+    with eno.connect(dev.path) as hs:
+        rec = hs.record(tmp_path / "r")
+        assert rec.closed is False
+        rec.mark("start")
+        deadline = time.monotonic() + 15
+        while not rec.closed and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert rec.closed is True
+        with pytest.raises(eno.Disconnected):
+            rec.mark("late")
+        with pytest.raises(eno.Disconnected):
+            rec.close()
+        rec.close()  # closing again does nothing
+        assert rec.closed is True
+        # The same with a `with` block whose body ends normally.
+        with pytest.raises(eno.Disconnected), hs.record(tmp_path / "s"):
+            pass
+    recording = eno.read_recording(tmp_path / "r")
+    assert recording.meta["finished"] is True
+    assert [m.label for m in recording.markers] == ["start"]
+    assert recording.data.shape[0] > 0
+    dev.hang_up()
+    dev.check()
+
+
+def test_an_error_in_the_with_body_is_not_replaced_by_disconnected(start_6s, tmp_path):
+    dev = PtyDevice.playing(start_6s[: PACKET * 250])
+    with (
+        eno.connect(dev.path) as hs,
+        pytest.raises(KeyError),
+        hs.record(tmp_path / "r") as rec,
+    ):
+        deadline = time.monotonic() + 15
+        while not rec.closed and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert rec.closed is True
+        raise KeyError("the body's own error")
+    dev.hang_up()
+    dev.check()
+
+
+def test_a_stream_opened_after_a_pause_starts_at_sample_zero(device):
+    with eno.connect(device.path) as hs:
+        time.sleep(0.5)
+        assert hs.sample_index >= 100
+        first = next(hs.stream())
+        assert (first.index, first.first_sample, first.samples) == (0, 0, 25)
+        time.sleep(0.5)
+        # Only the first stream gets the chunks made before it: a later one
+        # starts at the present (one chunk may be completed but not yet
+        # handed out when it opens).
+        made = hs.sample_index
+        later = next(hs.stream())
+        assert later.first_sample == 25 * later.index
+        assert later.first_sample + 50 >= made >= 200
+
+
+def test_open_eno_exports_only_its_public_names():
+    assert not hasattr(eno, "annotations")
+    public = {name for name in dir(eno) if not name.startswith("_")}
+    assert public == set(eno.__all__) - {"__version__"}
 
 
 def test_headset_properties(session):
@@ -267,6 +368,11 @@ def test_closed_headset_stream_and_recording_raise_error(device, tmp_path):
         pass
     with pytest.raises(StopIteration):
         next(stream)
+    # Closed with the headset, not by a link drop: `Error`, not `Disconnected`.
+    assert rec.closed is True
+    with pytest.raises(eno.Error, match="closed") as refused:
+        rec.mark("after the headset closed")
+    assert not isinstance(refused.value, eno.Disconnected)
     rec.close()
     rec.close()  # harmless
     with pytest.raises(eno.Error, match="closed"):
@@ -277,7 +383,9 @@ def test_closed_headset_stream_and_recording_raise_error(device, tmp_path):
 def test_context_managers_close(device, tmp_path):
     with eno.connect(device.path) as hs:
         with hs.record(tmp_path / "r") as rec:
+            assert rec.closed is False
             rec.mark("x")
+        assert rec.closed is True
         with pytest.raises(eno.Error, match="closed"):
             rec.mark("y")
     with pytest.raises(eno.Error, match="closed"):

@@ -81,10 +81,24 @@ class Recording:
     @property
     def directory(self) -> Path:
         """The recording folder."""
+    @property
+    def closed(self) -> bool:
+        """True once the recording takes no more data: after `close()`, after the headset was closed, or after the link dropped."""
     def mark(self, label: str) -> int:
-        """Place a marker at the next sample of the recording; returns that sample number."""
+        """Place a marker at the next sample of the recording; returns that sample number.
+
+        Raises `Disconnected` if the link dropped (the recording ended then), and
+        `Error` once the recording is closed. A marker that raises is not saved.
+        """
     def close(self) -> None:
-        """Stop recording and complete the files. Closing again does nothing."""
+        """Stop recording and complete the files.
+
+        Raises `OSError` if any write failed, and `Disconnected` if the recording
+        had already been ended by a link drop (its files are complete and closed
+        all the same). Closing again does nothing. Leaving a `with` block closes
+        the recording the same way; if the block is already raising an exception,
+        a link drop is not raised over it.
+        """
     def __enter__(self) -> Self: ...
     def __exit__(
         self,
@@ -109,7 +123,12 @@ class Headset:
     def sample_index(self) -> int:
         """Index of the next sample: samples received plus samples lost."""
     def stream(self, maxsize: int = 100) -> Stream:
-        """A new iterator over chunks as they arrive."""
+        """A new iterator over chunks as they arrive.
+
+        The first stream of a connection begins with the chunks made before it
+        was opened (up to 60 seconds of them, as many as `maxsize` holds), so it
+        starts at sample 0. Later streams begin with the next chunk made.
+        """
     def record(
         self,
         directory: str | os.PathLike[str],

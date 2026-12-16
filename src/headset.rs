@@ -7,6 +7,11 @@
 //! [`Stream`]'s bounded queue without waiting: a chunk that does not fit is
 //! dropped for that stream only.
 //!
+//! Chunks made before the first [`Headset::stream`] call are kept, up to
+//! [`EARLY_CHUNKS_LIMIT`] (older ones are dropped first), and handed to that
+//! first stream, so it begins at sample 0 however late it is opened. Streams
+//! opened later begin with the next chunk made.
+//!
 //! The first recording opened gets every byte received after the start byte,
 //! exactly as received: until then the headset keeps those bytes, up to
 //! [`BACKLOG_LIMIT`]. A recording opened later, or after the limit was passed,
@@ -19,9 +24,11 @@
 
 use crate::chunk::{Chunk, Chunker};
 use crate::error::Error;
+use crate::packet::PACKET_LEN;
 use crate::record::{Meta, RecordingWriter};
 use crate::transport::Transport;
 use std::any::Any;
+use std::collections::VecDeque;
 use std::io;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
@@ -44,6 +51,9 @@ pub const NOT_READY_REPLY: [u8; 10] = [0xFF, 0x01, 0x00, 0x02, 0x00, 0x0A, 0x10,
 /// Bytes kept for the first recording until it is opened: 60 seconds of
 /// stream (20-byte packets, 250 a second).
 pub const BACKLOG_LIMIT: usize = 300_000;
+/// Chunks kept for the first stream until it is opened: the chunks of
+/// [`BACKLOG_LIMIT`] bytes of stream (60 seconds).
+pub const EARLY_CHUNKS_LIMIT: usize = BACKLOG_LIMIT / PACKET_LEN / SAMPLES_PER_CHUNK;
 
 const NOT_READY_MESSAGE: &str = "it answered as a headset in pairing mode does; \
      switch it off, switch it on normally (not into pairing mode) and connect again";
@@ -78,25 +88,27 @@ enum Slot {
     Closed {
         /// What closing gave, until the handle takes it.
         result: Option<io::Result<Meta>>,
-        /// Sample positions in the recording when it closed (0 on error).
-        end: u64,
+        /// The link failure that closed it; `None` if the headset or the
+        /// handle closed it.
+        link_failure: Option<Error>,
     },
 }
 
+const CLOSED_WITH_HEADSET: &str = "the recording was closed when the headset was closed";
+
 impl Slot {
-    /// Close the writer if it is still open, keeping the result.
-    fn close(&mut self) {
+    /// Close the writer if it is still open, keeping the result and, if a
+    /// link failure is the reason, that failure.
+    fn close(&mut self, link_failure: Option<Error>) {
         if matches!(self, Slot::Open(_)) {
             let closed = Slot::Closed {
                 result: None,
-                end: 0,
+                link_failure: link_failure.clone(),
             };
             if let Slot::Open(writer) = mem::replace(self, closed) {
-                let result = writer.close();
-                let end = result.as_ref().map_or(0, |meta| meta.samples);
                 *self = Slot::Closed {
-                    result: Some(result),
-                    end,
+                    result: Some(writer.close()),
+                    link_failure,
                 };
             }
         }
@@ -121,6 +133,9 @@ struct Recorders {
 
 struct Streams {
     senders: Vec<SyncSender<Chunk>>,
+    /// Chunks made before the first stream was opened, at most
+    /// [`EARLY_CHUNKS_LIMIT`]; `None` once the first stream took them.
+    early: Option<VecDeque<Chunk>>,
     /// The reader has ended; a new stream is closed at once.
     ended: bool,
     /// Why the reader ended, if the link failed. Set before the senders are
@@ -154,6 +169,7 @@ impl Shared {
             }),
             streams: Mutex::new(Streams {
                 senders: Vec::new(),
+                early: Some(VecDeque::new()),
                 ended: false,
                 failure: None,
             }),
@@ -182,12 +198,20 @@ impl Shared {
     }
 
     /// Offer each chunk to every stream that has room; forget streams that
-    /// were dropped.
+    /// were dropped. Before the first stream is opened, keep the chunks for
+    /// it.
     fn publish(&self, chunks: Vec<Chunk>) {
         if chunks.is_empty() {
             return;
         }
         let mut streams = lock(&self.streams);
+        if let Some(early) = streams.early.as_mut() {
+            early.extend(chunks);
+            while early.len() > EARLY_CHUNKS_LIMIT {
+                early.pop_front();
+            }
+            return;
+        }
         for chunk in chunks {
             streams
                 .senders
@@ -198,8 +222,12 @@ impl Shared {
         }
     }
 
-    /// Close every open recording; refuse new ones with `reason`.
-    fn close_recordings(&self, reason: Error) {
+    /// Close every open recording, noting `failure` (the link failure, if
+    /// that is why) in each; refuse new ones.
+    fn close_recordings(&self, failure: Option<Error>) {
+        let reason = failure
+            .clone()
+            .unwrap_or_else(|| Error::Disconnected("the headset was closed".to_string()));
         let slots = {
             let mut recorders = lock(&self.recorders);
             recorders.backlog = None;
@@ -207,7 +235,7 @@ impl Shared {
             mem::take(&mut recorders.slots)
         };
         for slot in slots {
-            lock(&slot).close();
+            lock(&slot).close(failure.clone());
         }
     }
 
@@ -258,10 +286,9 @@ fn run_reader(
             shared.publish(chunker.finish().into_iter().collect());
         }
     }));
-    let reason = failure
-        .clone()
-        .unwrap_or_else(|| Error::Disconnected("the headset was closed".to_string()));
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| shared.close_recordings(reason)));
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        shared.close_recordings(failure.clone())
+    }));
     let _ = panic::catch_unwind(AssertUnwindSafe(|| {
         if let Err(e) = transport.close() {
             *lock(&shared.close_error) = Some(e);
@@ -380,13 +407,27 @@ impl Headset {
     /// chunks (at least 1). A chunk that arrives while the queue is full is
     /// dropped for this stream only; the gap shows in [`Chunk::index`].
     ///
+    /// The first stream of a connection begins with the chunks made before
+    /// it was opened (the last [`EARLY_CHUNKS_LIMIT`] of them, as many as its
+    /// queue holds), so it starts at sample 0 unless more than that was
+    /// missed. Later streams begin with the next chunk made.
+    ///
     /// After [`Headset::close`] the stream ends once its queued chunks are
     /// read. After the link drops it yields [`Error::Disconnected`] once and
-    /// then ends. A stream opened after the link dropped does that at once.
+    /// then ends. A stream opened after the link dropped does that at once,
+    /// after any early chunks it was given.
     pub fn stream(&self, maxsize: usize) -> Stream {
         let (tx, rx) = mpsc::sync_channel(maxsize.max(1));
         {
             let mut streams = lock(&self.shared.streams);
+            if let Some(early) = streams.early.take() {
+                for chunk in early {
+                    // Full: the rest is dropped, as for a slow stream.
+                    if tx.try_send(chunk).is_err() {
+                        break;
+                    }
+                }
+            }
             if !streams.ended {
                 streams.senders.push(tx);
             }
@@ -528,13 +569,30 @@ pub struct RecordingHandle {
 
 impl RecordingHandle {
     /// Place a marker at the next sample of the recording and return that
-    /// sample number. Once the recording has been closed (by the headset
-    /// closing or the link dropping) the marker is not saved and the number
-    /// of sample positions the recording ended with is returned.
-    pub fn mark(&self, label: &str) -> u64 {
+    /// sample number. Once the recording has been closed the marker is not
+    /// saved: after a link drop this fails with that [`Error::Disconnected`],
+    /// after [`Headset::close`] with [`Error::Closed`].
+    pub fn mark(&self, label: &str) -> Result<u64, Error> {
         match &mut *lock(&self.slot) {
-            Slot::Open(writer) => writer.mark(label, now_unix()),
-            Slot::Closed { end, .. } => *end,
+            Slot::Open(writer) => Ok(writer.mark(label, now_unix())),
+            Slot::Closed { link_failure, .. } => Err(link_failure
+                .clone()
+                .unwrap_or_else(|| Error::Closed(CLOSED_WITH_HEADSET.to_string()))),
+        }
+    }
+
+    /// True once the recording takes no more bytes: the headset closed it,
+    /// or the link dropped. Its files are complete and closed.
+    pub fn is_closed(&self) -> bool {
+        matches!(*lock(&self.slot), Slot::Closed { .. })
+    }
+
+    /// The link failure ([`Error::Disconnected`]) that ended the recording,
+    /// if a link drop ended it.
+    pub fn link_failure(&self) -> Option<Error> {
+        match &*lock(&self.slot) {
+            Slot::Closed { link_failure, .. } => link_failure.clone(),
+            Slot::Open(_) => None,
         }
     }
 
@@ -549,7 +607,7 @@ impl RecordingHandle {
             .slots
             .retain(|s| !Arc::ptr_eq(s, &self.slot));
         let mut slot = lock(&self.slot);
-        slot.close();
+        slot.close(None);
         match &mut *slot {
             Slot::Closed { result, .. } => result
                 .take()
@@ -562,5 +620,84 @@ impl RecordingHandle {
 impl Drop for RecordingHandle {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::Chunker;
+
+    /// Chunks of a real capture (`tests/fixtures/desk_6min.bin`, 375 s).
+    fn desk_chunks() -> Vec<Chunk> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desk_6min.bin");
+        let bytes = std::fs::read(path).unwrap();
+        let mut chunker = Chunker::new(SAMPLES_PER_CHUNK);
+        let mut chunks = Vec::new();
+        for (k, part) in bytes.chunks(4000).enumerate() {
+            chunks.extend(chunker.push(part, 1.0e9 + 0.8 * k as f64));
+        }
+        chunks.extend(chunker.finish());
+        chunks
+    }
+
+    #[test]
+    fn early_chunks_are_bounded_and_go_to_the_first_stream_only() {
+        assert_eq!(EARLY_CHUNKS_LIMIT, 600);
+        let chunks = desk_chunks();
+        assert_eq!(chunks.len(), 3745);
+        let shared = Arc::new(Shared::new(1.0e9));
+        // No reader thread: chunks are published here as the reader would.
+        let headset = Headset {
+            shared: Arc::clone(&shared),
+            reader: None,
+        };
+        for batch in chunks.chunks(7) {
+            shared.publish(batch.to_vec());
+        }
+        let mut first = headset.stream(1000);
+        let mut second = headset.stream(1000);
+        let mut got = Vec::new();
+        while let Wait::Item(Ok(chunk)) = first.next_timeout(Duration::ZERO) {
+            got.push(chunk);
+        }
+        // The last 600 were kept; the older ones were dropped, which shows
+        // as the jump in `index` from 0 to 3145.
+        assert_eq!(got.len(), EARLY_CHUNKS_LIMIT);
+        assert_eq!(got, chunks[chunks.len() - EARLY_CHUNKS_LIMIT..].to_vec());
+        assert_eq!(got[0].index, 3145);
+        assert_eq!(second.next_timeout(Duration::ZERO), Wait::TimedOut);
+
+        // From now on both streams get each new chunk.
+        let extra = chunks[0].clone();
+        shared.publish(vec![extra.clone()]);
+        assert_eq!(
+            first.next_timeout(Duration::ZERO),
+            Wait::Item(Ok(extra.clone()))
+        );
+        assert_eq!(second.next_timeout(Duration::ZERO), Wait::Item(Ok(extra)));
+    }
+
+    #[test]
+    fn a_small_first_queue_takes_the_oldest_early_chunks_it_can_hold() {
+        let chunks = desk_chunks();
+        let shared = Arc::new(Shared::new(1.0e9));
+        let headset = Headset {
+            shared: Arc::clone(&shared),
+            reader: None,
+        };
+        shared.publish(chunks[..50].to_vec());
+        let mut first = headset.stream(10);
+        let mut got = Vec::new();
+        while let Wait::Item(Ok(chunk)) = first.next_timeout(Duration::ZERO) {
+            got.push(chunk.index);
+        }
+        assert_eq!(got, (0..10).collect::<Vec<u64>>());
+        // The next chunk made comes after a gap, as for any slow stream.
+        shared.publish(chunks[50..51].to_vec());
+        match first.next_timeout(Duration::ZERO) {
+            Wait::Item(Ok(chunk)) => assert_eq!(chunk.index, 50),
+            other => panic!("expected chunk 50, got {other:?}"),
+        }
     }
 }

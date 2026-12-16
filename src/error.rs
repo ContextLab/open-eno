@@ -18,6 +18,9 @@ pub enum Error {
     NoData,
     /// The link failed or went silent after the stream had started.
     Disconnected(String),
+    /// The object was already closed (for example a recording closed when
+    /// its headset was closed).
+    Closed(String),
 }
 
 impl fmt::Display for Error {
@@ -36,6 +39,7 @@ impl fmt::Display for Error {
                 "the headset was opened but sent no data within 5 seconds"
             ),
             Error::Disconnected(reason) => write!(f, "the headset disconnected: {reason}"),
+            Error::Closed(message) => write!(f, "{message}"),
         }
     }
 }

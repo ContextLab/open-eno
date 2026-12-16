@@ -9,8 +9,6 @@ back.
 The only byte this package writes to a headset is the start byte ``0xAA``.
 """
 
-from __future__ import annotations
-
 from ._core import (
     CHANNELS,
     SAMPLE_RATE,
