@@ -218,8 +218,8 @@ exactly as received; see "Where a recording starts" below), `meta.json`, `marker
 folder that already holds any of the files. A recording with no samples has
 no `recording.bdf` (standard readers refuse a BDF file with no data).
 
-Where a recording starts **(builder's call, amended 2026-12-16 during the
-build; not yet confirmed by the owner)**: the first recording opened on a
+Where a recording starts **(amended 2026-12-16 during the build; confirmed
+by the owner the same day)**: the first recording opened on a
 connection, if it is opened before 300,000 bytes (about 60 seconds) have
 arrived, starts at the first byte after the start byte was written, so its
 sample numbers are the stream's. Any other recording starts at the moment it
