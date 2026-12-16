@@ -36,3 +36,9 @@ required-features = ["serial"]
 
 [build-dependencies]
 pyo3-build-config = { version = "0.30.1", optional = true }
+
+# The RFCOMM probe (examples/rfcomm_probe.rs) talks to IOBluetooth directly.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDate", "NSObjCRuntime", "NSObject", "NSRunLoop", "NSString"] }
+objc2-io-bluetooth = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-foundation", "Bluetooth", "IOBluetoothDevice", "IOBluetoothObject", "IOBluetoothRFCOMMChannel", "IOBluetoothSDPServiceRecord", "IOBluetoothSDPUUID", "IOBluetoothUserLib"] }
