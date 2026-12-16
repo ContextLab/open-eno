@@ -856,7 +856,8 @@ mod mac {
             None => step!("no write was made"),
         }
         let mut decoder = Decoder::new();
-        let events = decoder.push(bytes);
+        let mut events = decoder.push(bytes);
+        events.extend(decoder.finish());
         let emitted = events
             .iter()
             .filter(|e| matches!(e, Event::Sample(_)))

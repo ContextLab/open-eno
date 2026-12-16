@@ -20,7 +20,7 @@ A direct open tried after those serial rounds, on the same Bluetooth service pro
 OI_RFCOMM_Connect failed (status=911)
 ```
 
-Earlier that day, on a service process that had had no serial session, 15 direct sessions in a row had worked. After a serial session, the data channel could not be connected again by either route until the Bluetooth service was restarted.
+Earlier that day, on a service process on which no serial session had returned data, 15 direct sessions in a row had worked, including one right after three serial attempts that returned no data. After the serial session that returned data, the data channel could not be connected again by either route; the next step taken was a restart of the Bluetooth service.
 
 ## Saved service list
 
@@ -93,7 +93,7 @@ The stream began with the byte `AA` (the echo of the start byte), as did every c
 
 (a) the native open works repeatedly.
 
-After a serial session, the data channel could not be connected again by either route until the Bluetooth service was restarted.
+After a serial session that returned data, the data channel could not be connected again by either route on the same Bluetooth service process.
 
 The library in this version still connects through the serial port path given to `connect(port)`. A native macOS transport is not implemented in this version.
 
@@ -102,7 +102,7 @@ The library in this version still connects through the serial port path given to
 - Why the serial port serves one session per start of the Bluetooth service.
 - Why the saved service list lacks the data service.
 - The shortest reliable wait before the open, and the proper readiness signal.
-- Why a serial session leaves the data channel unavailable.
+- Why a serial session that returned data leaves the data channel unavailable.
 
 ## Not run
 
