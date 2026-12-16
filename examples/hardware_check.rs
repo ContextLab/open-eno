@@ -1,6 +1,11 @@
 //! Check the library against a real headset over its serial port.
 //!
 //!     cargo run --features serial --example hardware_check -- <port> <rounds> <seconds>
+//!     cargo run --features serial --example hardware_check -- [rounds] [seconds]
+//!
+//! A first argument containing `/` is a serial port path. Otherwise there is
+//! no port, `Headset::connect(None)` is used (macOS), and the arguments are
+//! optional: rounds (default 1) and seconds (default 5).
 //!
 //! Each round opens the port, starts the headset (this writes the start byte,
 //! 0xAA, and nothing else), counts the samples and lost samples received for
@@ -17,7 +22,7 @@ use open_eno::headset::Headset;
 use open_eno::transport::SerialTransport;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: hardware_check <port> <rounds> <seconds>";
+const USAGE: &str = "usage: hardware_check <port> <rounds> <seconds> | [rounds] [seconds]";
 
 struct Round {
     samples: u64,
@@ -25,9 +30,11 @@ struct Round {
     rate: f64,
 }
 
-fn round(port: &str, seconds: f64) -> Result<Round, Error> {
-    let transport = SerialTransport::open(port)?;
-    let headset = Headset::start(Box::new(transport))?;
+fn round(port: Option<&str>, seconds: f64) -> Result<Round, Error> {
+    let headset = match port {
+        Some(port) => Headset::start(Box::new(SerialTransport::open(port)?))?,
+        None => Headset::connect(None)?,
+    };
     let began = Instant::now();
     let deadline = began + Duration::from_secs_f64(seconds);
     let (mut samples, mut lost) = (0u64, 0u64);
@@ -50,24 +57,37 @@ fn round(port: &str, seconds: f64) -> Result<Round, Error> {
     })
 }
 
+/// `(port, rounds, seconds)` from the arguments after the program name.
+fn parse(args: &[String]) -> Option<(Option<String>, u32, f64)> {
+    let (port, rest) = match args.first() {
+        Some(first) if first.contains('/') => (Some(first.clone()), &args[1..]),
+        _ => (None, args),
+    };
+    let (rounds, seconds) = match (port.is_some(), rest) {
+        (true, [rounds, seconds]) => (rounds.as_str(), seconds.as_str()),
+        (false, []) => ("1", "5"),
+        (false, [rounds]) => (rounds.as_str(), "5"),
+        (false, [rounds, seconds]) => (rounds.as_str(), seconds.as_str()),
+        _ => return None,
+    };
+    match (rounds.parse::<u32>(), seconds.parse::<f64>()) {
+        (Ok(rounds), Ok(seconds)) if seconds > 0.0 && seconds.is_finite() => {
+            Some((port, rounds, seconds))
+        }
+        _ => None,
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let parsed = match args.as_slice() {
-        [_, port, rounds, seconds] => match (rounds.parse::<u32>(), seconds.parse::<f64>()) {
-            (Ok(rounds), Ok(seconds)) if seconds > 0.0 && seconds.is_finite() => {
-                Some((port.clone(), rounds, seconds))
-            }
-            _ => None,
-        },
-        _ => None,
-    };
+    let parsed = parse(&args[1..]);
     let Some((port, rounds, seconds)) = parsed else {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
     let mut every_round_got_samples = rounds > 0;
     for k in 1..=rounds {
-        match round(&port, seconds) {
+        match round(port.as_deref(), seconds) {
             Ok(r) => {
                 println!(
                     "round {k}: samples {} lost {} rate {:.1}",

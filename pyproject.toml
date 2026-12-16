@@ -39,5 +39,7 @@ cache-keys = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
+addopts = "-m 'not hardware'"
+markers = ["hardware: needs a headset (run with -m hardware)"]
 # Remove each test's tmp_path after the run, also for failed tests.
 tmp_path_retention_policy = "none"

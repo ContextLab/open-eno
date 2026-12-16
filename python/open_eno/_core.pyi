@@ -107,6 +107,19 @@ class Recording:
         tb: TracebackType | None,
     ) -> bool: ...
 
+class HeadsetInfo:
+    """A paired headset found by `find_headsets`."""
+
+    @property
+    def name(self) -> str:
+        """The name the headset is paired under."""
+    @property
+    def address(self) -> str:
+        """Its Bluetooth address, six lowercase hex pairs separated by `-`."""
+    @property
+    def connected(self) -> bool:
+        """Whether the computer currently has a Bluetooth connection to it."""
+
 class Headset:
     """An open connection to a headset. Use `connect` to make one."""
 
@@ -117,8 +130,8 @@ class Headset:
     def sample_rate(self) -> float:
         """Samples per second."""
     @property
-    def port(self) -> str:
-        """The port given to `connect`."""
+    def port(self) -> str | None:
+        """The port given to `connect`; `None` for a direct connection."""
     @property
     def sample_index(self) -> int:
         """Index of the next sample: samples received plus samples lost."""
@@ -173,8 +186,16 @@ class RecordingData:
     def lost(self) -> list[tuple[int, int]]:
         """Lost samples as a list of `(sample, count)`."""
 
-def connect(port: str) -> Headset:
-    """Open the headset on the serial port `port`."""
+def connect(port: str | None = None, *, address: str | None = None) -> Headset:
+    """Open the headset on the serial port `port`, or directly on macOS.
+
+    Without `port`, macOS opens the paired headset (`address` picks one of
+    several); other platforms raise `OpenError`. Both given raises
+    `ValueError`; a malformed `address` raises `OpenError`.
+    """
+
+def find_headsets() -> list[HeadsetInfo]:
+    """The paired headsets (macOS only; an empty list elsewhere)."""
 
 def replay(directory: str | os.PathLike[str], realtime: bool = False) -> Replay:
     """Open the recording in `directory` as chunks of 25 samples; the last chunk can be shorter."""

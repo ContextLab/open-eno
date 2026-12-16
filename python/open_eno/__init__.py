@@ -1,6 +1,7 @@
 """Streaming and recording for the Enophone EEG headset.
 
-``connect`` opens a headset on its Bluetooth serial port; ``Headset.stream``
+``connect`` opens a headset on a Bluetooth serial port, or, on macOS with no
+port, directly; ``find_headsets`` lists the paired ones; ``Headset.stream``
 yields ``Chunk`` objects and ``Headset.record`` writes a recording folder
 (``raw.bin``, ``meta.json``, ``markers.jsonl``, ``clock.jsonl``,
 ``recording.bdf``). ``replay`` and ``read_recording`` read a recording folder
@@ -16,6 +17,7 @@ from ._core import (
     Disconnected,
     Error,
     Headset,
+    HeadsetInfo,
     Marker,
     NoData,
     NoHeadset,
@@ -28,6 +30,7 @@ from ._core import (
     Stream,
     __version__,
     connect,
+    find_headsets,
     read_recording,
     replay,
 )
@@ -39,6 +42,7 @@ __all__ = [
     "Disconnected",
     "Error",
     "Headset",
+    "HeadsetInfo",
     "Marker",
     "NoData",
     "NoHeadset",
@@ -51,6 +55,7 @@ __all__ = [
     "Stream",
     "__version__",
     "connect",
+    "find_headsets",
     "read_recording",
     "replay",
 ]

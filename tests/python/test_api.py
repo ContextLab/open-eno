@@ -151,11 +151,6 @@ def test_errors_are_subclasses_of_error():
     assert issubclass(eno.Error, Exception)
 
 
-def test_connect_needs_a_port():
-    with pytest.raises(TypeError):
-        eno.connect()  # ty: ignore[missing-argument]
-
-
 def test_the_stream_has_1409_float64_rows(session):
     data = rows(session.chunks)
     assert data.shape == (FIXTURE_ROWS, 4)
@@ -505,3 +500,31 @@ def test_every_public_name_has_a_docstring():
         if name in ("__version__", "CHANNELS", "SAMPLE_RATE"):
             continue
         assert getattr(eno, name).__doc__, name
+
+
+def test_connect_port_and_address_is_value_error():
+    with pytest.raises(ValueError):
+        eno.connect("/dev/null", address="00-11-22-33-44-55")
+
+
+def test_connect_bad_address_is_open_error():
+    with pytest.raises(eno.OpenError):
+        eno.connect(address="nonsense")
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="only Linux has no native transport"
+)
+def test_connect_without_port_is_open_error():
+    with pytest.raises(eno.OpenError, match="serial port"):
+        eno.connect()
+
+
+def test_find_headsets_returns_list():
+    found = eno.find_headsets()
+    assert isinstance(found, list)
+    for info in found:
+        assert isinstance(info, eno.HeadsetInfo)
+        assert isinstance(info.name, str)
+        assert isinstance(info.address, str)
+        assert isinstance(info.connected, bool)

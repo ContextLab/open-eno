@@ -9,6 +9,11 @@ The Python package is `open_eno`. Version string: `open_eno.__version__`. Consta
       heading_level: 3
       filters: ["!^_"]
 
+::: open_eno.find_headsets
+    options:
+      heading_level: 3
+      filters: ["!^_"]
+
 ::: open_eno.replay
     options:
       heading_level: 3
@@ -22,6 +27,11 @@ The Python package is `open_eno`. Version string: `open_eno.__version__`. Consta
 ## Classes
 
 ::: open_eno.Headset
+    options:
+      heading_level: 3
+      filters: ["!^_"]
+
+::: open_eno.HeadsetInfo
     options:
       heading_level: 3
       filters: ["!^_"]
@@ -63,7 +73,7 @@ The Python package is `open_eno`. Version string: `open_eno.__version__`. Consta
       heading_level: 3
       filters: ["!^_"]
 
-`NoHeadset` and `SeveralHeadsets` are not raised in this version: `connect(port)` does not produce them.
+`NoHeadset` and `SeveralHeadsets` are not raised in this version: `connect()` reports an absent or ambiguous paired headset as `OpenError`.
 
 ::: open_eno.NoHeadset
     options:

@@ -362,6 +362,25 @@ pub struct Headset {
 }
 
 impl Headset {
+    /// Connect without a serial port: macOS opens the paired headset directly
+    /// ([`crate::transport::MacTransport::open`], `address` picks one of
+    /// several); elsewhere this fails with [`Error::OpenError`] asking for a
+    /// serial port path.
+    #[cfg(target_os = "macos")]
+    pub fn connect(address: Option<&str>) -> Result<Headset, Error> {
+        let transport = crate::transport::MacTransport::open(address)?;
+        Headset::start(Box::new(transport))
+    }
+
+    /// Connect without a serial port: macOS opens the paired headset directly;
+    /// elsewhere this fails with [`Error::OpenError`] asking for a serial
+    /// port path.
+    #[cfg(not(target_os = "macos"))]
+    pub fn connect(address: Option<&str>) -> Result<Headset, Error> {
+        let _ = address;
+        Err(Error::OpenError("give a serial port path".to_string()))
+    }
+
     /// Write the start byte, start the reader thread and return once the
     /// first sample has been decoded.
     ///

@@ -28,6 +28,7 @@ use crate::headset::{Headset, RecordingHandle, Stream, Wait, SAMPLES_PER_CHUNK};
 use crate::packet::{CHANNELS, SAMPLE_RATE};
 use crate::record::{Marker, FILES};
 use crate::replay::{ReadError, Replay};
+use crate::transport::rules::normalize_address;
 use crate::transport::SerialTransport;
 
 /// Longest a `next()` waits before checking for Ctrl-C.
@@ -235,7 +236,7 @@ enum RecordFailure {
 #[pyclass(frozen, name = "Headset", module = "open_eno")]
 pub struct PyHeadset {
     inner: Mutex<Option<Headset>>,
-    port: String,
+    port: Option<String>,
 }
 
 impl PyHeadset {
@@ -267,9 +268,9 @@ impl PyHeadset {
         SAMPLE_RATE
     }
 
-    /// The port given to `connect`.
+    /// The port given to `connect`; `None` for a direct connection.
     #[getter]
-    fn port(&self) -> String {
+    fn port(&self) -> Option<String> {
         self.port.clone()
     }
 
@@ -368,7 +369,10 @@ impl PyHeadset {
         } else {
             "closed"
         };
-        format!("Headset(port={:?}, {state})", self.port)
+        match &self.port {
+            Some(port) => format!("Headset(port={port:?}, {state})"),
+            None => format!("Headset(port=None, {state})"),
+        }
     }
 }
 
@@ -638,17 +642,98 @@ impl PyRecordingData {
     }
 }
 
-/// Open the headset on the serial port `port`: write the start byte and wait
-/// for the first sample (at most 5 seconds).
+/// A paired headset found by `find_headsets`.
+#[pyclass(frozen, name = "HeadsetInfo", module = "open_eno")]
+pub struct PyHeadsetInfo {
+    name: String,
+    address: String,
+    connected: bool,
+}
+
+#[pymethods]
+impl PyHeadsetInfo {
+    /// The name the headset is paired under.
+    #[getter]
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    /// Its Bluetooth address, six lowercase hex pairs separated by `-`.
+    #[getter]
+    fn address(&self) -> String {
+        self.address.clone()
+    }
+
+    /// Whether the computer currently has a Bluetooth connection to it.
+    #[getter]
+    fn connected(&self) -> bool {
+        self.connected
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "HeadsetInfo(name={:?}, address={:?}, connected={})",
+            self.name,
+            self.address,
+            if self.connected { "True" } else { "False" }
+        )
+    }
+}
+
+/// The paired headsets. macOS only; an empty list elsewhere.
+#[pyfunction]
+fn find_headsets(py: Python<'_>) -> PyResult<Vec<PyHeadsetInfo>> {
+    #[cfg(target_os = "macos")]
+    {
+        let found = py
+            .detach(crate::transport::find_headsets)
+            .map_err(link_error)?;
+        Ok(found
+            .into_iter()
+            .map(|info| PyHeadsetInfo {
+                name: info.name,
+                address: info.address,
+                connected: info.connected,
+            })
+            .collect())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = py;
+        Ok(Vec::new())
+    }
+}
+
+/// Open the headset: write the start byte and wait for the first sample (at
+/// most 5 seconds).
+///
+/// With `port`, the headset is opened on that serial port. Without it, on
+/// macOS, the paired headset is opened directly (`address` picks one when
+/// several are paired); on other platforms that raises `OpenError`. Giving
+/// both raises `ValueError`; a malformed `address` raises `OpenError`.
 ///
 /// Raises `NotReady` if the headset answers as in pairing mode, `NoData` if
-/// nothing arrives, and `OpenError` if the port cannot be opened.
+/// nothing arrives, and `OpenError` if the link cannot be opened or no single
+/// paired headset can be chosen.
 #[pyfunction]
-fn connect(py: Python<'_>, port: String) -> PyResult<PyHeadset> {
+#[pyo3(signature = (port = None, *, address = None))]
+fn connect(py: Python<'_>, port: Option<String>, address: Option<String>) -> PyResult<PyHeadset> {
+    if port.is_some() && address.is_some() {
+        return Err(PyValueError::new_err(
+            "give a serial port or a Bluetooth address, not both",
+        ));
+    }
+    let address = address
+        .map(|a| normalize_address(&a))
+        .transpose()
+        .map_err(link_error)?;
     let headset = py
-        .detach(|| {
-            let transport = SerialTransport::open(&port)?;
-            Headset::start(Box::new(transport))
+        .detach(|| match &port {
+            Some(port) => {
+                let transport = SerialTransport::open(port)?;
+                Headset::start(Box::new(transport))
+            }
+            None => Headset::connect(address.as_deref()),
         })
         .map_err(link_error)?;
     Ok(PyHeadset {
@@ -703,11 +788,13 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMarker>()?;
     m.add_class::<PyChunk>()?;
     m.add_class::<PyHeadset>()?;
+    m.add_class::<PyHeadsetInfo>()?;
     m.add_class::<PyStream>()?;
     m.add_class::<PyRecording>()?;
     m.add_class::<PyReplay>()?;
     m.add_class::<PyRecordingData>()?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
+    m.add_function(wrap_pyfunction!(find_headsets, m)?)?;
     m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add_function(wrap_pyfunction!(read_recording, m)?)?;
     Ok(())
