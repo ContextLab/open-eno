@@ -26,7 +26,7 @@
 ## Review Focus
 
 1. The open is issued before the framework's Bluetooth manager is powered on → the caller gets data anyway (the transport waits and retries), or `OpenError` within 15 s. Never a hang. (Task 3, hardware test `open_right_after_process_start`.)
-2. Two enophones are paired and both are connected → `connect()` fails with a message that lists both and names the `address` argument; it never picks one silently. (Task 2, `choose_two_connected`.)
+2. Two enophones are paired and both are connected → `connect()` raises `SeveralHeadsets` with a message that lists both and names the `address` argument; it never picks one silently. (Task 2, `choose_two_connected`.)
 3. The Mac's saved service list has no `SPP Dev` record (the usual state observed) → channel 1 is used; a list in which `SPP Dev` names channel 2 or a GAIA record's channel → refused. (Task 2, `select_channel_*`.)
 4. The headset is switched off mid-stream → `read` returns `Disconnected` (channel-closed callback), the worker thread ends, and `close` returns within 5 s. (Task 3, hardware test `power_off_mid_stream`, run with the owner.)
 5. `connect()` → close → `connect()` in one Python process, ten times → data every time; the worker thread of each closed transport has ended. (Task 5 milestone.)
@@ -75,9 +75,10 @@ pub fn is_enophone_name(name: &str) -> bool;
 /// that is not six hex pairs.
 pub fn normalize_address(address: &str) -> Result<String, Error>;
 
-/// `wanted` = Some(address): that one or OpenError ("no paired enophone with address ...").
-/// None: the only connected enophone; OpenError listing names and addresses
-/// if none is connected or more than one is.
+/// (Corrected after Task 4 to follow the design.)
+/// `wanted` = Some(address): that one, or Error::NoHeadset.
+/// None: no entry -> NoHeadset; one entry -> it, connected or not; several ->
+/// the only connected one, else Error::SeveralHeadsets(["<name> (<address>)", ...]).
 pub fn choose_headset(found: &[HeadsetInfo], wanted: Option<&str>) -> Result<HeadsetInfo, Error>;
 ```
 
