@@ -44,7 +44,10 @@ fn positions(bytes: &[u8]) -> Vec<[f64; 4]> {
     rows
 }
 
-fn assert_values(path: &Path, expected: &[[f64; 4]]) {
+/// Checks the file against the decoder's microvolts; returns the largest
+/// difference seen.
+fn assert_values(path: &Path, expected: &[[f64; 4]]) -> f64 {
+    let mut largest = 0.0f64;
     let bdf = read_bdf(path);
     assert_eq!(bdf.signals, 5);
     assert_eq!(bdf.spr, 250);
@@ -56,8 +59,10 @@ fn assert_values(path: &Path, expected: &[[f64; 4]]) {
         let physical = bdf.physical(ch);
         assert_eq!(physical.len(), bdf.records * 250);
         for (i, want) in expected.iter().enumerate() {
+            let diff = (physical[i] - want[ch]).abs();
+            largest = largest.max(diff);
             assert!(
-                (physical[i] - want[ch]).abs() <= MICROVOLTS_PER_COUNT / 2.0,
+                diff <= 1e-9,
                 "signal {ch} sample {i}: {} vs {}",
                 physical[i],
                 want[ch]
@@ -65,6 +70,7 @@ fn assert_values(path: &Path, expected: &[[f64; 4]]) {
         }
     }
     assert_eq!(bdf.labels[4], "BDF Annotations");
+    largest
 }
 
 #[test]
@@ -78,7 +84,8 @@ fn start_6s_exports_four_signals_and_both_markers() {
 
     let expected = positions(&input);
     assert_eq!(expected.len(), 1409);
-    assert_values(&path, &expected);
+    let largest = assert_values(&path, &expected);
+    eprintln!("largest difference, start_6s: {largest:e} uV");
 
     let bdf = read_bdf(&path);
     assert_eq!(&bdf.header[..8], b"\xffBIOSEMI");
@@ -129,7 +136,8 @@ fn damaged_capture_exports_lost_annotations_and_every_position() {
 
     let expected = positions(&input);
     assert_eq!(expected.len(), 9996);
-    assert_values(&path, &expected);
+    let largest = assert_values(&path, &expected);
+    eprintln!("largest difference, damaged worn_cues: {largest:e} uV");
 
     let labels = all_labels(&read_bdf(&path));
     let lost: Vec<_> = labels
@@ -229,7 +237,7 @@ fn a_failed_export_leaves_the_other_files_whole() {
 }
 
 #[test]
-fn header_ranges_are_the_24_bit_range_in_microvolts() {
+fn header_ranges_give_the_exact_microvolt_scale() {
     let dir = TempDir::new("bdf-ranges");
     write_recording(&dir, &fixture("start_6s.bin"));
     let bytes = std::fs::read(dir.join("recording.bdf")).unwrap();
@@ -242,10 +250,10 @@ fn header_ranges_are_the_24_bit_range_in_microvolts() {
         String::from_utf8(bytes[at..at + widths[f]].to_vec()).unwrap()
     };
     for s in 0..4 {
-        assert_eq!(field(3, s), "-50000  ", "physical minimum of signal {s}");
-        assert_eq!(field(4, s), "49999.99", "physical maximum of signal {s}");
-        assert_eq!(field(5, s), "-8388608", "digital minimum of signal {s}");
-        assert_eq!(field(6, s), "8388607 ", "digital maximum of signal {s}");
+        assert_eq!(field(3, s), "-46875  ", "physical minimum of signal {s}");
+        assert_eq!(field(4, s), "46875   ", "physical maximum of signal {s}");
+        assert_eq!(field(5, s), "-7864320", "digital minimum of signal {s}");
+        assert_eq!(field(6, s), "7864320 ", "digital maximum of signal {s}");
     }
 }
 
@@ -326,4 +334,29 @@ fn a_run_of_thousands_of_lost_samples_exports_correctly() {
     assert!(bdf.data[0][1000..7000]
         .iter()
         .all(|&v| v == bdf.data[0][999]));
+}
+
+#[test]
+fn full_scale_counts_export_and_read_back_as_stored() {
+    // Real packets of worn_cues_40s.bin (600 of them, from byte 7), with two
+    // sample words overwritten, their tag bytes kept: packet 100's first word
+    // becomes 7f ff ff (count 8388607) and its second 80 00 00 (count
+    // -8388608).
+    let mut bytes = fixture("worn_cues_40s.bin");
+    bytes.truncate(7 + 20 * 600);
+    let packet = 7 + 20 * 100;
+    bytes[packet + 4..packet + 7].copy_from_slice(&[0x7f, 0xff, 0xff]);
+    bytes[packet + 8..packet + 11].copy_from_slice(&[0x80, 0x00, 0x00]);
+    let dir = TempDir::new("bdf-full-scale");
+    write_recording(&dir, &bytes);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.lost_runs, vec![]);
+    let path = dir.join("recording.bdf");
+    let bdf = read_bdf(&path);
+    assert_eq!(bdf.data[0][100], 8_388_607);
+    assert_eq!(bdf.data[1][100], -8_388_608);
+    let physical = [bdf.physical(0)[100], bdf.physical(1)[100]];
+    assert!((physical[0] - 8_388_607.0 * MICROVOLTS_PER_COUNT).abs() <= 1e-9);
+    assert!((physical[1] + 8_388_608.0 * MICROVOLTS_PER_COUNT).abs() <= 1e-9);
+    assert_values(&path, &positions(&bytes));
 }

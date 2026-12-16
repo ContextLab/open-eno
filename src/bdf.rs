@@ -6,12 +6,13 @@
 //! bytes) per record. The first annotation in every record is the empty
 //! time-keeping one, as EDF+ requires.
 //!
-//! The header declares the full 24-bit digital range, -8388608 to 8388607,
-//! against the physical range -50000 to 49999.99 uV (the largest the 8-byte
-//! header field holds). A reader's microvolts therefore differ slightly from
-//! count x [`MICROVOLTS_PER_COUNT`]: by 0 at the digital minimum, about 0.002
-//! uV at zero and at most about 0.004 uV at the digital maximum (the exact
-//! value there is 49999.994 uV). The stored counts are the raw counts.
+//! The header declares, for each EEG signal, the digital range -7864320 to
+//! 7864320 against the physical range -46875 to 46875 uV. One count is
+//! 3125 / 524288 uV exactly, so a reader's gain is exactly
+//! [`MICROVOLTS_PER_COUNT`], its offset is zero, and every field fits its
+//! 8 characters. The stored values are the raw counts, unchanged: a count
+//! beyond +-7864320 (beyond +-46875 uV, which only a saturated input reaches)
+//! is stored as is, outside the declared range.
 //!
 //! Notes on behavior:
 //! * Samples are written by position. Lost samples repeat the previous sample
@@ -43,9 +44,12 @@ const ANNOTATION_BYTES: usize = ANNOTATION_SAMPLES * 3;
 pub const MAX_LABEL_BYTES: usize = 80;
 const DIGITAL_MIN: i32 = -8_388_608;
 const DIGITAL_MAX: i32 = 8_388_607;
-/// Physical range in the header, as written in its 8-byte fields.
-const PHYSICAL_MIN: &str = "-50000";
-const PHYSICAL_MAX: &str = "49999.99";
+/// The EEG signals' ranges in the header (see the module docs): 15 x 2^19
+/// counts are exactly 46875 uV.
+const EEG_DIGITAL_MIN: &str = "-7864320";
+const EEG_DIGITAL_MAX: &str = "7864320";
+const PHYSICAL_MIN: &str = "-46875";
+const PHYSICAL_MAX: &str = "46875";
 
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -235,10 +239,11 @@ impl<'a> Positions<'a> {
 }
 
 /// Write `rec` as a BDF+ file at `path`, replacing any file there. Fails with
-/// `InvalidInput`, creating nothing, if the recording has no samples. The 8-byte
-/// physical maximum `49999.99` makes a reader's microvolts differ from
-/// count x `MICROVOLTS_PER_COUNT` by at most about 0.004 uV (at the positive
-/// full scale, 0 at the negative one, linearly between).
+/// `InvalidInput`, creating nothing, if the recording has no samples. The
+/// header's EEG range is +-46875 uV for +-7864320 counts, so a reader's
+/// microvolts are exactly count x `MICROVOLTS_PER_COUNT`; the stored values are
+/// the raw counts, and one beyond +-7864320 (a saturated input) is stored as
+/// is, outside the declared range.
 pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
     let meta = &rec.meta;
     let rate = meta.sample_rate;
@@ -325,8 +330,8 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
         fields[2].push(pad("uV", 8));
         fields[3].push(pad(PHYSICAL_MIN, 8));
         fields[4].push(pad(PHYSICAL_MAX, 8));
-        fields[5].push(pad(&int_min, 8));
-        fields[6].push(pad(&int_max, 8));
+        fields[5].push(pad(EEG_DIGITAL_MIN, 8));
+        fields[6].push(pad(EEG_DIGITAL_MAX, 8));
         fields[7].push(pad("", 80));
         fields[8].push(pad(&spr.to_string(), 8));
         fields[9].push(pad("", 32));
