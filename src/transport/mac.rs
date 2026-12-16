@@ -15,16 +15,20 @@
 //! and closes the channel with `closeChannel`. It never closes the baseband
 //! connection, never pairs or unpairs, and writes no other byte.
 //!
+//! The caller never waits on the worker without a bound: `open` returns
+//! within [`OPEN_DEADLINE`] and `close` within [`CLOSE_LIMIT`]. A worker
+//! still inside a framework call at that point is abandoned (detached); it
+//! ends by itself if the call ever returns.
+//!
 //! Not yet run on a headset: whether IOBluetooth delivers the channel's
 //! callbacks to a run loop on a thread other than the main one is not known.
 
-use super::rules::{
-    choose_headset, is_enophone_name, normalize_address, select_channel, HeadsetInfo, ServiceRecord,
-};
+use super::rules::{choose_headset, is_enophone_name, select_channel, HeadsetInfo, ServiceRecord};
 use super::{Transport, START_BYTE};
 use crate::error::Error;
 
 use std::ffi::c_void;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Mutex;
@@ -45,21 +49,36 @@ use objc2_io_bluetooth::{
 // thread an open issued about 0.1 s after program start failed, and opens
 // after 0.3 to 3 s of run-loop pumping worked (docs/macos-connection.md).
 
-/// Run-loop pumping before the first open. Provisional.
-const FIRST_WAIT: Duration = Duration::from_millis(1000);
-/// Each wait before a retry is this many times the one before it (1 s, 2 s,
-/// 4 s, ...). Provisional.
-const WAIT_GROWTH: u32 = 2;
-/// Give up when the next wait would end later than this after `open` was
-/// called. Provisional.
+/// Run-loop pumping before each open attempt: 1 s before the first, 2 s and
+/// 4 s before the two retries. Provisional.
+const OPEN_WAITS: [Duration; 3] = [
+    Duration::from_millis(1000),
+    Duration::from_millis(2000),
+    Duration::from_millis(4000),
+];
+/// `open` returns, with the channel or with [`Error::OpenError`], no later
+/// than this after it was called. Provisional.
 const OPEN_DEADLINE: Duration = Duration::from_secs(15);
+/// Time kept free for one synchronous open attempt when deciding whether
+/// another attempt fits before [`OPEN_DEADLINE`] (a failed open took 3.1 s
+/// on the main thread). Provisional.
+const OPEN_ALLOWANCE: Duration = Duration::from_millis(3500);
+/// The worker stops waiting for an open to be confirmed this long before
+/// [`OPEN_DEADLINE`], so its answer reaches `open` in time.
+const OPEN_MARGIN: Duration = Duration::from_millis(500);
 
-/// The name of the worker thread.
+/// The name of the transport's worker thread.
 pub const WORKER_THREAD_NAME: &str = "open-eno-mac";
+/// The name of [`find_headsets`]'s short-lived thread.
+const LIST_THREAD_NAME: &str = "open-eno-mac-list";
+/// How long [`find_headsets`] waits for its thread.
+const LIST_LIMIT: Duration = Duration::from_secs(5);
 /// Longest single run-loop slice; commands are served between slices.
 const SLICE: Duration = Duration::from_millis(50);
 /// How long, after `closeChannel`, the worker waits for the closed callback.
-const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const CLOSE_WAIT: Duration = Duration::from_millis(3500);
+/// `close` returns no later than this after it was called.
+const CLOSE_LIMIT: Duration = Duration::from_millis(4500);
 /// How long [`Transport::write_start_byte`] waits for the worker's answer.
 const WRITE_WAIT: Duration = Duration::from_secs(5);
 
@@ -77,6 +96,14 @@ fn io(code: IOReturn) -> String {
         _ => "",
     };
     format!("0x{:08x}{name}", code as u32)
+}
+
+/// The run-loop wait before open attempt `attempt` (0, 1, 2), given the time
+/// since `open` was called; `None` when no attempt is left or when the wait
+/// plus one open ([`OPEN_ALLOWANCE`]) would end after [`OPEN_DEADLINE`].
+fn next_wait(attempt: usize, elapsed: Duration) -> Option<Duration> {
+    let wait = *OPEN_WAITS.get(attempt)?;
+    (elapsed + wait + OPEN_ALLOWANCE <= OPEN_DEADLINE).then_some(wait)
 }
 
 // ------------------------------------------------------------------ delegate
@@ -195,6 +222,37 @@ impl MacDelegate {
     }
 }
 
+/// Release the delegate and the channel objects that were given it.
+///
+/// IOBluetooth does not retain an RFCOMM channel's delegate (macOS 10.6 and
+/// later, per the header), so the delegate must not be freed while the
+/// framework may still call it. Each channel is first told to drop its
+/// delegate (`setDelegate:` nil). If every channel was also confirmed closed
+/// (`all_confirmed`), the delegate is released. Otherwise, a failed open may
+/// have left a channel object this code never received, or a close callback
+/// may still be on its way. In that case the delegate is leaked on purpose:
+/// it is one small object, and its data sender is dropped first, so `read`
+/// still sees the end.
+fn release(
+    delegate: Retained<MacDelegate>,
+    channels: Vec<Retained<IOBluetoothRFCOMMChannel>>,
+    all_confirmed: bool,
+) {
+    delegate.end_data();
+    for channel in channels {
+        // SAFETY: a channel object this worker opened, on the worker thread.
+        // nil is how a delegate is removed; the header does not say nil is
+        // refused (unverified on the device).
+        unsafe { channel.setDelegate(None) };
+        drop(channel);
+    }
+    if all_confirmed {
+        drop(delegate);
+    } else {
+        std::mem::forget(delegate);
+    }
+}
+
 /// Pump the current thread's run loop in slices of at most [`SLICE`] until
 /// `done()` or `limit`. Returns whether `done()` became true.
 fn pump(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -217,6 +275,38 @@ fn pump(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
             // it, but keep to the time limit without spinning.
             thread::sleep(slice);
         }
+    }
+}
+
+// ------------------------------------------------------------------- threads
+
+/// Start `f` on a thread named `name`. Its result (or a panic, as an error)
+/// arrives on the returned receiver, so callers can wait with a bound.
+fn spawn_worker<T: Send + 'static>(
+    name: &str,
+    panic_result: T,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<(JoinHandle<()>, Receiver<T>), Error> {
+    let (done_tx, done_rx) = mpsc::channel();
+    let handle = thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            let result = panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or(panic_result);
+            let _ = done_tx.send(result);
+        })
+        .map_err(|e| Error::OpenError(format!("could not start the Bluetooth thread: {e}")))?;
+    Ok((handle, done_rx))
+}
+
+/// Wait up to `limit` for the worker's result; join it if it came (the
+/// thread is then ending), otherwise leave the thread detached.
+fn finish_within<T>(handle: JoinHandle<()>, done: &Receiver<T>, limit: Duration) -> Option<T> {
+    match done.recv_timeout(limit) {
+        Ok(result) => {
+            let _ = handle.join();
+            Some(result)
+        }
+        Err(_) => None,
     }
 }
 
@@ -288,42 +378,32 @@ fn saved_records(device: &IOBluetoothDevice) -> Vec<ServiceRecord> {
         .collect()
 }
 
-/// `choose_headset`'s messages list paired addresses. Keep only an address
-/// the caller passed in; replace the others.
-fn hide_addresses(e: Error, found: &[HeadsetInfo], wanted: Option<&str>) -> Error {
-    let Error::OpenError(mut message) = e else {
-        return e;
-    };
-    let wanted = wanted.and_then(|w| normalize_address(w).ok());
-    for h in found {
-        let same = normalize_address(&h.address).ok() == wanted && wanted.is_some();
-        if !same {
-            message = message.replace(&format!(" ({})", h.address), "");
-            message = message.replace(&h.address, "<address>");
-        }
-    }
-    Error::OpenError(message)
-}
-
 /// Paired devices whose name passes `is_enophone_name`.
 ///
-/// The list is read on a short-lived thread named [`WORKER_THREAD_NAME`],
-/// made the same way as a transport's worker: whether `pairedDevices` may be
-/// called from any thread is not documented, and this keeps every
-/// IOBluetooth call of this module on a thread of its own.
+/// The list is read on a short-lived thread named `open-eno-mac-list`:
+/// whether `pairedDevices` may be called from any thread is not documented,
+/// and this keeps every IOBluetooth call of this module on a thread of its
+/// own. Fails with [`Error::OpenError`] if the thread gives no answer within
+/// 5 s (the thread is then abandoned).
 pub fn find_headsets() -> Result<Vec<HeadsetInfo>, Error> {
-    let handle = thread::Builder::new()
-        .name(WORKER_THREAD_NAME.to_string())
-        .spawn(|| {
+    let (handle, done) = spawn_worker(LIST_THREAD_NAME, None, || {
+        Some(
             paired_enophones()
                 .into_iter()
                 .map(|(info, _)| info)
-                .collect::<Vec<_>>()
-        })
-        .map_err(|e| Error::OpenError(format!("could not start the Bluetooth thread: {e}")))?;
-    handle
-        .join()
-        .map_err(|_| Error::OpenError("the Bluetooth thread panicked".to_string()))
+                .collect::<Vec<_>>(),
+        )
+    })?;
+    match finish_within(handle, &done, LIST_LIMIT) {
+        Some(Some(found)) => Ok(found),
+        Some(None) => Err(Error::OpenError(
+            "the Bluetooth thread panicked while listing paired devices".to_string(),
+        )),
+        None => Err(Error::OpenError(format!(
+            "listing paired devices did not finish within {} s",
+            LIST_LIMIT.as_secs()
+        ))),
+    }
 }
 
 // -------------------------------------------------------------------- worker
@@ -335,33 +415,35 @@ enum Command {
     Close,
 }
 
-/// Open `channel_id` per the readiness policy. A failed open's channel object,
-/// if any, is closed and retired before the retry; retired objects are kept
-/// in `retired` until the worker ends, so their addresses are not reused.
+/// Open `channel_id` per the readiness policy ([`next_wait`]). The channel is
+/// accepted only when the open is confirmed: `rfcommChannelOpenComplete`
+/// with status 0, or `isOpen()`. A failed or unconfirmed attempt's channel
+/// object, if any, gets `closeChannel` and is moved to `retired` (its
+/// callbacks are ignored from then on; it is kept alive until the worker
+/// ends, so its address is not reused). Returns the channel and the number
+/// of attempts that failed before it.
 fn open_channel(
     device: &IOBluetoothDevice,
     delegate: &MacDelegate,
     channel_id: u8,
     began: Instant,
     retired: &mut Vec<Retained<IOBluetoothRFCOMMChannel>>,
-) -> Result<Retained<IOBluetoothRFCOMMChannel>, Error> {
-    let mut wait = FIRST_WAIT;
-    let mut tries = 0;
+) -> Result<(Retained<IOBluetoothRFCOMMChannel>, usize), Error> {
     let mut last = String::from("no open was tried");
-    loop {
-        if began.elapsed() + wait > OPEN_DEADLINE {
+    for attempt in 0.. {
+        let Some(wait) = next_wait(attempt, began.elapsed()) else {
             return Err(Error::OpenError(format!(
-                "RFCOMM channel {channel_id} did not open within {} s ({tries} tries; last: {last})",
+                "RFCOMM channel {channel_id} did not open within {} s ({attempt} tries; last: {last})",
                 OPEN_DEADLINE.as_secs()
             )));
-        }
+        };
         pump(wait, || false);
-        tries += 1;
         delegate.ivars().closed.store(false, Ordering::SeqCst);
         let mut channel: Option<Retained<IOBluetoothRFCOMMChannel>> = None;
-        // SAFETY: `channel` is a valid out-pointer; the delegate implements
-        // IOBluetoothRFCOMMChannelDelegate and outlives the channel (it lives
-        // until the worker ends, after the channel is closed).
+        // SAFETY: `channel` is a valid out-pointer and the delegate
+        // implements IOBluetoothRFCOMMChannelDelegate. The framework does not
+        // retain the delegate; `release` keeps it alive (or leaks it) for as
+        // long as any channel may call it.
         let ret = unsafe {
             device.openRFCOMMChannelSync_withChannelID_delegate(
                 Some(&mut channel),
@@ -373,20 +455,24 @@ fn open_channel(
             (_, r) if r != 0 => Err(format!("open returned {}", io(r))),
             (None, _) => Err("open returned success but no channel object".to_string()),
             (Some(c), _) => {
-                let remaining = OPEN_DEADLINE.saturating_sub(began.elapsed());
-                // SAFETY: plain getter.
-                pump(remaining, || {
+                let limit = OPEN_DEADLINE
+                    .saturating_sub(OPEN_MARGIN)
+                    .saturating_sub(began.elapsed());
+                // SAFETY (both closures): plain getter on the channel object.
+                let confirmed = || delegate.open_status_of(c) == Some(0) || unsafe { c.isOpen() };
+                pump(limit, || {
                     delegate.open_status_of(c).is_some() || unsafe { c.isOpen() }
                 });
                 match delegate.open_status_of(c) {
                     Some(s) if s != 0 => Err(format!("open completed with {}", io(s))),
                     _ if delegate.closed() => Err("the channel closed as it opened".to_string()),
-                    _ => Ok(()),
+                    _ if confirmed() => Ok(()),
+                    _ => Err("the open was not confirmed in time".to_string()),
                 }
             }
         };
         match outcome {
-            Ok(()) => return Ok(channel.expect("checked above")),
+            Ok(()) => return Ok((channel.expect("checked above"), attempt)),
             Err(reason) => {
                 if let Some(c) = channel.take() {
                     lock(&delegate.ivars().retired).push(channel_key(&c));
@@ -395,18 +481,20 @@ fn open_channel(
                     retired.push(c);
                 }
                 last = reason;
-                wait *= WAIT_GROWTH;
             }
         }
     }
+    unreachable!("the loop returns once next_wait gives None")
 }
 
-/// Everything up to an open channel. Returns the channel's objects and the
-/// headset's name.
+/// An open channel and what must outlive it.
 struct Session {
     delegate: Retained<MacDelegate>,
     channel: Retained<IOBluetoothRFCOMMChannel>,
     retired: Vec<Retained<IOBluetoothRFCOMMChannel>>,
+    /// Some open attempt failed: the framework may hold a channel object
+    /// with this delegate that was never confirmed closed.
+    had_failure: bool,
     // Held so the device object lives as long as its channel.
     _device: Retained<IOBluetoothDevice>,
 }
@@ -418,7 +506,7 @@ fn connect(
 ) -> Result<(Session, String), Error> {
     let found = paired_enophones();
     let infos: Vec<HeadsetInfo> = found.iter().map(|(h, _)| h.clone()).collect();
-    let chosen = choose_headset(&infos, wanted).map_err(|e| hide_addresses(e, &infos, wanted))?;
+    let chosen = choose_headset(&infos, wanted)?;
     let device = found
         .into_iter()
         .find(|(h, _)| h.address == chosen.address)
@@ -428,17 +516,22 @@ fn connect(
     let delegate = MacDelegate::new(data);
     let mut retired = Vec::new();
     match open_channel(&device, &delegate, channel_id, began, &mut retired) {
-        Ok(channel) => Ok((
-            Session {
-                delegate,
-                channel,
-                retired,
-                _device: device,
-            },
-            chosen.name,
-        )),
+        Ok((channel, failed_attempts)) => {
+            let had_failure = failed_attempts > 0;
+            Ok((
+                Session {
+                    delegate,
+                    channel,
+                    retired,
+                    had_failure,
+                    _device: device,
+                },
+                chosen.name,
+            ))
+        }
         Err(e) => {
-            delegate.end_data();
+            // At least one open was tried and none was confirmed closed.
+            release(delegate, retired, false);
             Err(e)
         }
     }
@@ -455,6 +548,8 @@ fn worker(
 ) -> Result<(), Error> {
     let session = match connect(wanted.as_deref(), data, began) {
         Ok((session, name)) => {
+            // If `open` has given up, the command sender is gone and the
+            // loop below closes the channel at once.
             let _ = opened.send(Ok(name));
             session
         }
@@ -467,7 +562,8 @@ fn worker(
     let Session {
         delegate,
         channel,
-        retired,
+        mut retired,
+        had_failure,
         _device,
     } = session;
     let mut written = false;
@@ -475,8 +571,8 @@ fn worker(
         pump(SLICE, || delegate.closed());
         if delegate.closed() {
             // Closed by the headset or the system: nothing to close.
-            delegate.end_data();
-            drop(retired);
+            retired.push(channel);
+            release(delegate, retired, !had_failure);
             return Ok(());
         }
         loop {
@@ -513,9 +609,9 @@ fn worker(
     // SAFETY: closing the channel this worker opened. `closeChannel` only;
     // the baseband connection is left as it is.
     let ret = unsafe { channel.closeChannel() };
-    pump(CLOSE_WAIT, || delegate.closed());
-    delegate.end_data();
-    drop(retired);
+    let confirmed = pump(CLOSE_WAIT, || delegate.closed());
+    retired.push(channel);
+    release(delegate, retired, confirmed && !had_failure);
     if ret == 0 {
         Ok(())
     } else {
@@ -540,7 +636,9 @@ pub struct MacTransport {
     /// The unread tail of the last block received.
     pending: Vec<u8>,
     pending_at: usize,
-    worker: Option<JoinHandle<Result<(), Error>>>,
+    worker: Option<JoinHandle<()>>,
+    /// The worker's result, sent as it ends.
+    done: Receiver<Result<(), Error>>,
     start_byte_written: bool,
     closed: bool,
 }
@@ -556,22 +654,23 @@ impl MacTransport {
     /// connected enophone), waits for the framework to be ready, and opens
     /// the channel `select_channel` picks from the saved service records.
     ///
-    /// Fails with [`Error::OpenError`] if no headset can be chosen, if the
-    /// channel rule refuses, or if the channel does not open by the deadline
-    /// (15 s after the call, give or take one open attempt, which the
-    /// framework itself bounds).
+    /// Returns within 15 s. Fails with [`Error::OpenError`] if no headset can
+    /// be chosen, if the channel rule refuses, or if no open is confirmed in
+    /// that time. If the worker is still inside a framework call at 15 s, it
+    /// is abandoned; it closes anything it opened if that call ever returns.
     pub fn open(address: Option<&str>) -> Result<MacTransport, Error> {
         let began = Instant::now();
         let wanted = address.map(str::to_string);
         let (opened_tx, opened_rx) = mpsc::channel();
         let (command_tx, command_rx) = mpsc::channel();
         let (data_tx, data_rx) = mpsc::channel();
-        let handle = thread::Builder::new()
-            .name(WORKER_THREAD_NAME.to_string())
-            .spawn(move || worker(wanted, began, opened_tx, command_rx, data_tx))
-            .map_err(|e| Error::OpenError(format!("could not start the Bluetooth thread: {e}")))?;
-        let opened = opened_rx.recv();
-        match opened {
+        let panicked = Err(Error::Disconnected(
+            "the Bluetooth thread panicked".to_string(),
+        ));
+        let (handle, done) = spawn_worker(WORKER_THREAD_NAME, panicked, move || {
+            worker(wanted, began, opened_tx, command_rx, data_tx)
+        })?;
+        match opened_rx.recv_timeout(OPEN_DEADLINE.saturating_sub(began.elapsed())) {
             Ok(Ok(name)) => Ok(MacTransport {
                 name,
                 commands: Some(command_tx),
@@ -579,15 +678,21 @@ impl MacTransport {
                 pending: Vec::new(),
                 pending_at: 0,
                 worker: Some(handle),
+                done,
                 start_byte_written: false,
                 closed: false,
             }),
             Ok(Err(e)) => {
-                let _ = handle.join();
+                // The worker returns right after answering.
+                let _ = finish_within(handle, &done, CLOSE_LIMIT);
                 Err(e)
             }
-            Err(_) => {
-                let _ = handle.join();
+            Err(RecvTimeoutError::Timeout) => Err(Error::OpenError(format!(
+                "the channel did not open within {} s",
+                OPEN_DEADLINE.as_secs()
+            ))),
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = finish_within(handle, &done, CLOSE_LIMIT);
                 Err(Error::OpenError(
                     "the Bluetooth thread ended before the channel opened".to_string(),
                 ))
@@ -652,6 +757,8 @@ impl Transport for MacTransport {
         Ok(n)
     }
 
+    /// Refuses a second call with [`Error::OpenError`], as
+    /// `SerialTransport` does.
     fn write_start_byte(&mut self) -> Result<(), Error> {
         if self.start_byte_written {
             return Err(Error::OpenError(
@@ -680,6 +787,10 @@ impl Transport for MacTransport {
         }
     }
 
+    /// Returns within 5 s. Unread data is discarded. If the worker has not
+    /// finished closing the channel by then (a framework call that does not
+    /// return), it is abandoned and the result is `Ok`: the transport is
+    /// closed from the caller's side.
     fn close(&mut self) -> Result<(), Error> {
         if self.closed {
             return Ok(());
@@ -690,12 +801,9 @@ impl Transport for MacTransport {
         if let Some(commands) = self.commands.take() {
             let _ = commands.send(Command::Close);
         }
-        match self.worker.take().map(JoinHandle::join) {
+        match self.worker.take() {
             None => Ok(()),
-            Some(Ok(result)) => result,
-            Some(Err(_)) => Err(Error::Disconnected(
-                "the Bluetooth thread panicked".to_string(),
-            )),
+            Some(handle) => finish_within(handle, &self.done, CLOSE_LIMIT).unwrap_or(Ok(())),
         }
     }
 
@@ -707,5 +815,73 @@ impl Transport for MacTransport {
 impl Drop for MacTransport {
     fn drop(&mut self) {
         let _ = self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(s: f64) -> Duration {
+        Duration::from_secs_f64(s)
+    }
+
+    #[test]
+    fn three_attempts_with_waits_of_one_two_and_four_seconds() {
+        assert_eq!(next_wait(0, Duration::ZERO), Some(secs(1.0)));
+        assert_eq!(next_wait(1, secs(1.1)), Some(secs(2.0)));
+        assert_eq!(next_wait(2, secs(3.2)), Some(secs(4.0)));
+        assert_eq!(next_wait(3, secs(7.3)), None);
+        assert_eq!(next_wait(4, Duration::ZERO), None);
+    }
+
+    #[test]
+    fn an_attempt_never_ends_past_the_deadline() {
+        // Every attempt allowed leaves room for its wait and one open.
+        for attempt in 0..5 {
+            for tenths in 0..200 {
+                let elapsed = secs(f64::from(tenths) / 10.0);
+                if let Some(wait) = next_wait(attempt, elapsed) {
+                    assert!(elapsed + wait + OPEN_ALLOWANCE <= OPEN_DEADLINE);
+                }
+            }
+        }
+        // Opens of 3 s, as observed when one failed: the third attempt would
+        // end at about 16 s, so it is not made.
+        let after_two = secs(1.0 + 3.0 + 2.0 + 3.0);
+        assert_eq!(next_wait(2, after_two), None);
+    }
+
+    #[test]
+    fn finish_within_gives_up_on_a_thread_that_does_not_end() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (handle, done) = spawn_worker("open-eno-test-stuck", (), move || {
+            let _ = release_rx.recv();
+        })
+        .unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            finish_within(handle, &done, Duration::from_millis(200)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(release_tx);
+    }
+
+    #[test]
+    fn finish_within_returns_the_result_and_a_panic_as_given() {
+        let (handle, done) = spawn_worker("open-eno-test-ok", 0, || 7).unwrap();
+        assert_eq!(
+            finish_within(handle, &done, Duration::from_secs(5)),
+            Some(7)
+        );
+        let (handle, done) = spawn_worker("open-eno-test-panic", -1, || -> i32 {
+            panic!("test panic")
+        })
+        .unwrap();
+        assert_eq!(
+            finish_within(handle, &done, Duration::from_secs(5)),
+            Some(-1)
+        );
     }
 }
