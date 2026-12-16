@@ -7,13 +7,16 @@ use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBit
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A Bluetooth serial port ignores the rate; 115200 is a standard one that
 /// every serial driver accepts.
 const BAUD_RATE: u32 = 115_200;
 /// Timeout of the port until the first `read` sets its own.
 const INITIAL_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long [`Transport::write_start_byte`] waits for the byte to leave the
+/// computer's output queue.
+const START_BYTE_LEAVES: Duration = Duration::from_secs(1);
 
 /// Whether `path` names a pseudo-terminal: macOS `/dev/ttys<N>` or Linux
 /// `/dev/pts/<N>`. Only the name is examined.
@@ -115,9 +118,19 @@ impl Transport for SerialTransport {
         };
         // Set before writing: even a failed write is never tried again.
         self.start_byte_written = true;
+        // The write is bounded by the port's timeout.
         port.write_all(&[START_BYTE])
-            .and_then(|()| port.flush())
-            .map_err(|e| Error::Disconnected(e.to_string()))
+            .map_err(|e| Error::Disconnected(e.to_string()))?;
+        // Wait, for a bounded time, until the byte has left the output queue,
+        // so a close soon after (which discards queued output) cannot drop
+        // it. Not `flush`: that waits (tcdrain) without a bound, and a busy
+        // port can hold it for tens of seconds. Asking the queue length
+        // writes nothing.
+        let deadline = Instant::now() + START_BYTE_LEAVES;
+        while port.bytes_to_write().is_ok_and(|n| n > 0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
     }
 
     fn close(&mut self) -> Result<(), Error> {
