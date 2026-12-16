@@ -22,14 +22,14 @@ No code or assets from the app are in this repository.
 
 Whether the stream would start without the byte `0xAA` is not known.
 
-The library opens the serial port that the operating system makes for the paired headset. It writes the single byte `0xAA` and nothing else. It does not open the `CSR GAIA` control channel.
+The library opens only the serial port path it is given and writes only the byte `0xAA` to it, once. Which RFCOMM channel that port is mapped to is decided by the operating system.
 
 ## Signal
 
 |Fact|How known|
 |-|-|
 |Four channels, in the order A2, A1, C4, C3.|BrainFlow, app. Not checked against the hardware; a blink and jaw-clench recording is consistent with two ear and two scalp sensors but does not show left from right.|
-|250 samples a second.|BrainFlow, app. Live: 249.3 over 40 s by host clock.|
+|250 samples a second.|BrainFlow, app. Live: 9,996 packets arrived during a read of about 40 s, which is 249.3 a second (packets divided by the read time on the host clock, not a measurement of the headset's clock); see also [macOS connection](macos-connection.md).|
 |Microvolts = sample x 5 / 2^23 / 100 x 10^6.|BrainFlow, app. Not independently calibrated.|
 |The stream has no battery, motion or heart fields.|App.|
 

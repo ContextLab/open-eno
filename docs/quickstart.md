@@ -12,7 +12,7 @@ The package is not published to PyPI.
 
 ## Connect
 
-`connect` takes the path of the serial port. On macOS a paired headset appears as a `/dev/cu.*` port. There is no headset discovery in this version.
+`connect` takes the path of the serial port. On macOS a paired headset appears as a `/dev/cu.*` port. On the one Mac this was tested on, the serial port returned data for one session per start of the Bluetooth service; see [macOS connection](macos-connection.md). There is no headset discovery in this version.
 
 The Python snippets below are run by `tests/python/test_docs_snippets.py`, which reads them from this file. In that test the port literal `"/dev/cu.XXXX"` is replaced by a pseudo-terminal that plays a captured recording. With the headset, `"/dev/cu.XXXX"` stands for its serial port.
 
@@ -33,7 +33,9 @@ with eno.connect("/dev/cu.XXXX") as headset:
 
 A stream that falls behind drops chunks for that stream only, and a dropped chunk shows as a gap in `chunk.index`. A recording still gets every byte.
 
-No data for 5 seconds ends the streams with `Disconnected` and closes an open recording.
+The first stream opened on a connection begins with the chunks made before it was opened (up to 60 seconds of them, as many as its queue holds), so it starts at sample 0. A stream opened later begins with the next chunk.
+
+No data for 5 seconds ends the streams with `Disconnected` and closes an open recording. After that, `recording.mark` raises `Disconnected`, `recording.closed` is `True`, and `recording.close()` (or leaving its `with` block) raises `Disconnected`; the recording's files are complete.
 
 ## Record
 

@@ -11,7 +11,7 @@ This page is a dated account of connecting to the headset from one Mac (macOS on
 ## Saved service list
 
 - The Mac reported a service list without the `SPP Dev` record while the headset was switched on normally. The same list was reported after the Bluetooth service restart. Earlier the same day the list had included `SPP Dev` on channel 1.
-- Throughout the direct sessions the list held one channel, the one used for GAIA (channel 2). The `--channel 1` option of the probe was used to open channel 1.
+- Throughout the direct sessions the list held 11 records. One was of the serial port class (0x1101): `CSR GAIA`, on channel 2. The others were three `Headset` records on channel 11, one `Hands-Free unit` record on channel 10, and six unnamed records with no RFCOMM channel. The `--channel 1` option of the probe was used to open channel 1.
 
 ## Direct open
 
@@ -53,7 +53,9 @@ Ten rounds of connect, read for 5 seconds, close, in a row on the same Bluetooth
 |9|1102|0|
 |10|1108|0|
 
-In 3 of the 10 rounds (3, 5 and 10) the decoder counted 1 framing error. In the rounds examined, it was a stale packet cut short right before the counter restart at the start of the stream.
+In 3 of the 10 rounds (3, 5 and 10) the probe's decoder counted 1 framing error. In the rounds examined, it was a stale packet cut short right before the counter restart at the start of the stream. The decoder in this version does not count damage before sample 0, so it reports 0 framing errors for these captures. The capture of round 3 is the test fixture `tests/fixtures/restart_cut_packet_5s.bin`.
+
+By the same arithmetic as the rate in the table below, these rounds give 1,099 to 1,114 samples in 5 seconds of read time, 220 to 223 a second.
 
 ### 375-second capture
 
@@ -67,9 +69,11 @@ The headset lay on a desk, not worn.
 |Samples decoded|93,620|
 |Lost|0|
 |Framing errors|0|
-|Rate by host clock|249.67 samples/s|
+|Whole packets per second of read time|249.67 (93,627 / 375)|
 
-The stream began with the byte `AA` (the echo of the start byte), as in every capture of the day. The first packet counter was 1114 at byte offset 8 (stale packets), then the counter restarted at 0. All later counter steps were 1. The counter wrapped from 65535 to 0 once, with no loss. This capture is the test fixture `tests/fixtures/desk_6min.bin`.
+The rate in the table is whole packets divided by the 375-second read time on the host clock, not a measurement of the headset's clock. At 250 a second, 375 seconds would hold 93,750 packets; 93,627 arrived, 123 fewer.
+
+The stream began with the byte `AA` (the echo of the start byte), as did every capture of the day that was saved from its first byte. The first packet counter was 1114 at byte offset 8 (stale packets), then the counter restarted at 0. All later counter steps were 1. The counter wrapped from 65535 to 0 once, with no loss. This capture is the test fixture `tests/fixtures/desk_6min.bin`.
 
 ## Outcome
 

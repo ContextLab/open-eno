@@ -4,8 +4,8 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 
 ## What works in this version
 
-- `connect(port)` opens the headset on a serial port. On macOS a paired headset appears as a `/dev/cu.*` port. There is no headset discovery in this version.
-- `Headset.stream()` yields `Chunk` objects of 25 samples: a NumPy array in microvolts with four columns, 250 samples a second.
+- `connect(port)` opens the headset on a serial port. On macOS a paired headset appears as a `/dev/cu.*` port. On the one Mac this was tested on, the serial port returned data for one session per start of the Bluetooth service; see [macOS connection](macos-connection.md). There is no headset discovery in this version.
+- `Headset.stream()` yields `Chunk` objects of 25 samples (the last chunk of a stream can be shorter): a NumPy array in microvolts with four columns, 250 samples a second.
 - `Headset.record(directory)` writes a recording folder (see [Recordings](recordings.md)).
 - `read_recording` and `replay` read a recording folder back.
 - The only byte the library writes to the headset is `0xAA`, once, to start the stream. The library makes no network connection.
