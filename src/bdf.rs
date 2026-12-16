@@ -19,8 +19,10 @@
 //!   sample.
 //! * Markers become annotations at `sample / sample_rate` seconds.
 //! * A last record that is not full is padded by repeating the last sample
-//!   and annotated `padding` at the first padded sample. A recording with no
-//!   samples has no data records, unless a marker needs one.
+//!   and annotated `padding` at the first padded sample.
+//! * A recording with no sample positions is refused with
+//!   [`io::ErrorKind::InvalidInput`] and no file is created: a BDF without
+//!   data records is refused by standard readers.
 //! * An annotation that does not fit in its record goes into the next record
 //!   with room (onsets are absolute). Any still queued after the data get
 //!   extra padded records.
@@ -232,7 +234,8 @@ impl<'a> Positions<'a> {
     }
 }
 
-/// Write `rec` as a BDF+ file at `path`, replacing any file there. The 8-byte
+/// Write `rec` as a BDF+ file at `path`, replacing any file there. Fails with
+/// `InvalidInput`, creating nothing, if the recording has no samples. The 8-byte
 /// physical maximum `49999.99` makes a reader's microvolts differ from
 /// count x `MICROVOLTS_PER_COUNT` by at most about 0.004 uV (at the positive
 /// full scale, 0 at the negative one, linearly between).
@@ -252,6 +255,9 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
         )));
     }
     let total = check_positions(rec)?;
+    if total == 0 {
+        return Err(invalid("there are no samples to export".to_string()));
+    }
     let data_records = total.div_ceil(spr as u64);
 
     let mut pending: Vec<(u64, String)> = rec

@@ -151,29 +151,48 @@ fn damaged_capture_exports_lost_annotations_and_every_position() {
 }
 
 #[test]
-fn recording_with_no_samples_exports_a_header_and_no_records() {
+fn recording_with_no_samples_gets_no_bdf_and_keeps_the_other_files() {
     let dir = TempDir::new("bdf-empty");
     RecordingWriter::create(&dir, None, STARTED)
         .unwrap()
         .close()
         .unwrap();
-    let bdf = read_bdf(&dir.join("recording.bdf"));
-    assert_eq!(bdf.records, 0);
-    assert_eq!(bdf.signals, 5);
-    assert_eq!(bdf.labels[0], "EEG A2");
-    assert!(bdf.data.iter().all(Vec::is_empty));
+    assert!(!dir.join("recording.bdf").exists());
+    assert!(!dir.join("recording.bdf.tmp").exists());
+    for name in ["raw.bin", "meta.json", "markers.jsonl", "clock.jsonl"] {
+        assert!(dir.join(name).is_file(), "{name} missing");
+    }
+    let rec = read_recording(&dir).unwrap();
+    assert!(rec.meta.finished);
+    assert_eq!(rec.meta.samples, 0);
+    assert!(rec.data.is_empty());
 }
 
 #[test]
-fn marker_before_any_sample_gets_a_record_of_its_own() {
+fn marker_before_any_sample_stays_in_markers_jsonl_and_gets_no_bdf() {
     let dir = TempDir::new("bdf-early");
     let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
     writer.mark("early", STARTED);
     writer.close().unwrap();
-    let bdf = read_bdf(&dir.join("recording.bdf"));
-    assert_eq!(bdf.records, 1);
-    assert_eq!(bdf.real_len(250.0), 0);
-    assert_eq!(all_labels(&bdf)[0], (0.0, "early".to_string()));
+    assert!(!dir.join("recording.bdf").exists());
+    assert!(!dir.join("recording.bdf.tmp").exists());
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.markers.len(), 1);
+    assert_eq!(rec.markers[0].label, "early");
+}
+
+#[test]
+fn write_bdf_of_a_recording_with_no_samples_is_invalid_input_and_creates_nothing() {
+    let dir = TempDir::new("bdf-direct-empty");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.mark("early", STARTED);
+    writer.close().unwrap();
+    let rec = read_recording(&dir).unwrap();
+    let out = dir.join("direct.bdf");
+    let e = write_bdf(&out, &rec).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(e.to_string().contains("no samples"), "{e}");
+    assert!(!out.exists());
 }
 
 #[test]

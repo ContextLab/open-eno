@@ -4,7 +4,7 @@
 //! exactly as received), `meta.json` ([`Meta`]), `markers.jsonl` (one
 //! [`Marker`] per line), `clock.jsonl` (about one `{"sample", "unix_time"}`
 //! line a second) and `recording.bdf`, the BDF+ export that `close` derives from
-//! the other files ([`crate::bdf`]).
+//! the other files ([`crate::bdf`]); a recording with no samples has none.
 //! `raw.bin` with `meta.json` is the source of truth; the rest is derived.
 //!
 //! `raw.bin`, `markers.jsonl` and `clock.jsonl` are written on every call, so a
@@ -252,7 +252,8 @@ impl RecordingWriter {
     }
 
     /// Write the last clock line, rewrite `meta.json` with `finished: true`,
-    /// write `recording.bdf` and return the metadata. If the export fails the
+    /// write `recording.bdf` (not for a recording with no samples) and return the
+    /// metadata. If the export fails the
     /// other files stay as written and the error is returned. A write error from earlier calls is returned first, before
     /// anything else is written.
     pub fn close(mut self) -> io::Result<Meta> {
@@ -267,7 +268,10 @@ impl RecordingWriter {
         self.meta.samples = end;
         self.meta.lost = self.decoder.lost();
         write_meta(&self.dir, &self.meta)?;
-        self.export_bdf()?;
+        // A recording without samples has nothing to export.
+        if end > 0 {
+            self.export_bdf()?;
+        }
         Ok(self.meta)
     }
 
