@@ -135,9 +135,15 @@ impl Transport for SerialTransport {
 
     fn close(&mut self) -> Result<(), Error> {
         if let Some(port) = self.port.take() {
-            // Discard anything still queued for the device (this sends
-            // nothing), so closing cannot wait on it.
-            let _ = port.clear(ClearBuffer::Output);
+            // If the start byte is still queued, discard it (this sends
+            // nothing), so closing cannot wait on it. Only then: on Linux a
+            // pty reports an empty queue as soon as the byte is written, yet
+            // flushing the output also drops it from the other end's unread
+            // input, so an unconditional flush loses a byte already sent. If
+            // the queue cannot be read, flush, so close stays bounded.
+            if port.bytes_to_write().map_or(true, |n| n > 0) {
+                let _ = port.clear(ClearBuffer::Output);
+            }
         }
         Ok(())
     }
