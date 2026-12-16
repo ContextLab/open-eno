@@ -162,3 +162,97 @@ fn recording_dropped_without_close_keeps_every_byte() {
     assert_eq!(read_meta(&dir)["finished"], false);
     assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
 }
+
+/// Byte offset of packet `n` of `worn_cues_40s.bin` (packet n is sample n).
+fn worn_at(n: usize) -> usize {
+    7 + 20 * n
+}
+
+/// The decoder's rows for `bytes`, held packets released at the end.
+fn all_rows(bytes: &[u8]) -> Vec<[f64; 4]> {
+    let mut d = Decoder::new();
+    let mut events = d.push(bytes);
+    events.extend(d.finish());
+    events
+        .into_iter()
+        .filter_map(|e| match e {
+            open_eno::packet::Event::Sample(s) => Some(s.microvolts),
+            open_eno::packet::Event::Lost { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_short_recording_joined_mid_stream_keeps_every_sample() {
+    // Starts inside packet 3000 of a stream and holds the next 100 whole
+    // packets: fewer than the 250 the decoder holds back at a joined start.
+    let bytes = fixture("worn_cues_40s.bin");
+    let input = &bytes[worn_at(3000) + 5..worn_at(3101)];
+    let dir = TempDir::new("record-short-joined");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    for (i, piece) in input.chunks(400).enumerate() {
+        writer.write(piece, STARTED + 0.1 * (i + 1) as f64);
+    }
+    let meta = writer.close().unwrap();
+    assert_eq!(meta.samples, 100);
+    assert_eq!(meta.lost, 0);
+
+    let expected = all_rows(input);
+    assert_eq!(expected.len(), 100);
+    let rec = open_eno::replay::read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 100);
+    assert_eq!(rec.data, expected);
+    assert!(rec.lost_runs.is_empty());
+
+    let replayed: Vec<[f64; 4]> = open_eno::replay::replay(&dir, false, 25)
+        .unwrap()
+        .flat_map(|c| c.data)
+        .collect();
+    assert_eq!(replayed, expected);
+
+    // The BDF holds the 100 samples, then padding to a whole second.
+    let bdf = common::bdf::read_bdf(&dir.join("recording.bdf"));
+    assert_eq!(bdf.records, 1);
+    assert_eq!(bdf.real_len(250.0), 100);
+    for (ch, column) in bdf.data.iter().enumerate() {
+        for (row, value) in expected.iter().enumerate() {
+            let count = (value[ch] / open_eno::packet::MICROVOLTS_PER_COUNT).round() as i32;
+            assert_eq!(column[row], count, "channel {ch} row {row}");
+        }
+    }
+
+    // The clock file ends at the last sample position.
+    let text = std::fs::read_to_string(dir.join("clock.jsonl")).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(last["sample"], 100);
+}
+
+#[test]
+fn marks_in_the_first_second_of_a_joined_recording_get_their_sample() {
+    // Joined inside packet 3000; a marker after 100, 200, 300 and 400 whole
+    // packets. The first three fall while the decoder holds packets back.
+    let bytes = fixture("worn_cues_40s.bin");
+    let start = worn_at(3000) + 5;
+    let dir = TempDir::new("record-joined-marks");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&bytes[start..worn_at(3001)], STARTED);
+    let mut returned = Vec::new();
+    for k in 0..4 {
+        let from = worn_at(3001 + 100 * k);
+        writer.write(&bytes[from..from + 2000], STARTED + 0.4 * (k + 1) as f64);
+        returned.push(writer.mark(&format!("after {}", 100 * (k + 1)), STARTED + 1.0));
+    }
+    assert_eq!(returned, vec![100, 200, 300, 400]);
+    let meta = writer.close().unwrap();
+    assert_eq!(meta.samples, 400);
+
+    let rec = open_eno::replay::read_recording(&dir).unwrap();
+    let at: Vec<u64> = rec.markers.iter().map(|m| m.sample).collect();
+    assert_eq!(at, vec![100, 200, 300, 400]);
+    assert_eq!(rec.data.len(), 400);
+    // Marker k sits on the packet that came right after it.
+    let reference = all_rows(&bytes);
+    for &sample in &at[..3] {
+        assert_eq!(rec.data[sample as usize], reference[3001 + sample as usize]);
+    }
+}

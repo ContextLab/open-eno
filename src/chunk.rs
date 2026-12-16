@@ -26,6 +26,8 @@ pub struct Chunker {
     first_sample: u64,
     lost: u64,
     last_time: f64,
+    /// Host time of the last read, for the samples `finish` releases.
+    last_received: f64,
     rows: Vec<[f64; 4]>,
 }
 
@@ -40,6 +42,7 @@ impl Chunker {
             first_sample: 0,
             lost: 0,
             last_time: f64::NEG_INFINITY,
+            last_received: f64::NAN,
             rows: Vec::new(),
         }
     }
@@ -47,7 +50,12 @@ impl Chunker {
     /// Feed bytes read from the device at host time `received_at`. Returns
     /// the chunks completed by them.
     pub fn push(&mut self, bytes: &[u8], received_at: f64) -> Vec<Chunk> {
+        self.last_received = received_at;
         let events = self.decoder.push(bytes);
+        self.take(events, received_at)
+    }
+
+    fn take(&mut self, events: Vec<Event>, received_at: f64) -> Vec<Chunk> {
         // Observe every sample of the read before stamping any chunk: the
         // newest sample waited least, so it places the others.
         for event in &events {
@@ -79,13 +87,22 @@ impl Chunker {
         self.decoder.samples()
     }
 
-    /// The partial last chunk, if any rows are waiting.
-    pub fn finish(&mut self) -> Option<Chunk> {
-        if self.rows.is_empty() {
-            None
-        } else {
-            Some(self.cut())
+    /// True until the decoder has emitted sample 0 (see
+    /// [`Decoder::before_first_sample`]).
+    pub fn before_first_sample(&self) -> bool {
+        self.decoder.before_first_sample()
+    }
+
+    /// The input has ended: the samples the decoder still held back (see
+    /// [`Decoder::finish`]) cut into chunks, then the partial last chunk if
+    /// any rows are waiting. Empty if there is nothing left.
+    pub fn finish(&mut self) -> Vec<Chunk> {
+        let events = self.decoder.finish();
+        let mut done = self.take(events, self.last_received);
+        if !self.rows.is_empty() {
+            done.push(self.cut());
         }
+        done
     }
 
     fn cut(&mut self) -> Chunk {

@@ -125,6 +125,8 @@ pub struct RecordingWriter {
     clock: ClockModel,
     /// Samples received so far (lost ones not counted).
     received: u64,
+    /// Host time of the last write, for the samples `close` releases.
+    last_received: f64,
     /// Sample of the next periodic clock line; `None` before the first.
     next_clock_line: Option<u64>,
     last_clock_line: Option<(u64, f64)>,
@@ -166,6 +168,7 @@ impl RecordingWriter {
             decoder: Decoder::new(),
             clock: ClockModel::new(),
             received: 0,
+            last_received: f64::NAN,
             next_clock_line: None,
             last_clock_line: None,
             error: None,
@@ -192,9 +195,16 @@ impl RecordingWriter {
             let r = self.raw.write_all(bytes);
             self.keep(r);
         }
+        self.last_received = received_at;
         let events = self.decoder.push(bytes);
+        self.take(&events, received_at);
+    }
+
+    /// Count the samples of `events`, read at `received_at`, and write the
+    /// clock lines they complete.
+    fn take(&mut self, events: &[Event], received_at: f64) {
         // Every sample of the read is observed before any time is taken.
-        for event in &events {
+        for event in events {
             if let Event::Sample(s) = event {
                 self.clock.observe(s.index, received_at);
                 self.received += 1;
@@ -234,7 +244,9 @@ impl RecordingWriter {
     }
 
     /// Place a marker at the next sample index, seen at host time
-    /// `unix_time`; returns that sample number.
+    /// `unix_time`; returns that sample number. Packets the decoder still
+    /// holds back at the start of a recording that began part-way through the
+    /// stream count (see [`Decoder::samples`]).
     pub fn mark(&mut self, label: &str, unix_time: f64) -> u64 {
         let sample = self.decoder.samples();
         if self.error.is_none() {
@@ -257,6 +269,11 @@ impl RecordingWriter {
     /// other files stay as written and the error is returned. A write error from earlier calls is returned first, before
     /// anything else is written.
     pub fn close(mut self) -> io::Result<Meta> {
+        // A recording that started part-way through the stream and ended
+        // within its first second still has its packets held back: they are
+        // samples too.
+        let events = self.decoder.finish();
+        self.take(&events, self.last_received);
         let end = self.decoder.samples();
         if self.received > 0 && self.last_clock_line.is_some_and(|(last, _)| last < end) {
             self.write_clock(end);

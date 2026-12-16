@@ -180,6 +180,14 @@ pub fn read_recording(dir: &Path) -> Result<Recording, ReadError> {
             }
         }
     }
+    // Packets still held back at the end (a recording that started part-way
+    // through the stream and is shorter than a second) are samples too.
+    for event in decoder.finish() {
+        match event {
+            Event::Sample(s) => data.push(s.microvolts),
+            Event::Lost { at_index, count } => lost_runs.push((at_index, count)),
+        }
+    }
     Ok(Recording {
         meta,
         markers,
@@ -306,13 +314,10 @@ impl Replay {
             }
         };
         if n == 0 {
-            return match self.chunker.finish() {
-                Some(chunk) => {
-                    self.queue.push_back(chunk);
-                    true
-                }
-                None => false,
-            };
+            let rest = self.chunker.finish();
+            let any = !rest.is_empty();
+            self.queue.extend(rest);
+            return any;
         }
         // The chunker's own times are replaced in `stamp`.
         let chunks = self.chunker.push(&buf[..n], self.meta.started_unix);

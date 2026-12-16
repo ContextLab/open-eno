@@ -88,16 +88,31 @@ pub enum Event {
 
 enum State {
     /// Before sample 0: ordinary packets held back; `in_run` once a start-up
-    /// packet has been seen.
+    /// packet has been seen. `errors` counts the damaged stretches seen while
+    /// holding: they become framing errors only if the held packets become
+    /// samples.
     Holding {
         held: Vec<Packet>,
         in_run: bool,
+        errors: u64,
     },
     Running,
 }
 
-/// Incremental decoder: push bytes as they arrive, get events back. The
-/// events do not depend on how the bytes are split between calls.
+/// Incremental decoder: push bytes as they arrive, get events back, and call
+/// [`Decoder::finish`] when the input ends. The events do not depend on how
+/// the bytes are split between calls.
+///
+/// Start rule: a start-up packet (tags 0x50..0x53) clears whatever came
+/// before it, and the first ordinary packet after the start-up packets is
+/// sample 0. A stream joined part-way has no start-up packets: the decoder
+/// holds back up to 250 ordinary packets (1 second) in case start-up packets
+/// follow, then releases them as samples 0, 1, ... If the input ends first,
+/// [`Decoder::finish`] releases them the same way.
+///
+/// Framing errors are counted from sample 0 on: damage before sample 0 (such
+/// as a stale packet cut short just before the stream restarts) is not
+/// counted.
 pub struct Decoder {
     buf: Vec<u8>,
     state: State,
@@ -122,6 +137,7 @@ impl Decoder {
             state: State::Holding {
                 held: Vec::new(),
                 in_run: false,
+                errors: 0,
             },
             accepted_any: false,
             in_error: false,
@@ -160,7 +176,10 @@ impl Decoder {
             }
             // Refused window: skip one byte and look for the next header.
             if self.accepted_any && !self.in_error {
-                self.framing_errors += 1;
+                match &mut self.state {
+                    State::Running => self.framing_errors += 1,
+                    State::Holding { errors, .. } => *errors += 1,
+                }
                 self.in_error = true;
             }
             pos += 1;
@@ -172,10 +191,17 @@ impl Decoder {
     fn accept(&mut self, p: Packet, events: &mut Vec<Event>) {
         match &mut self.state {
             State::Running => self.emit(p, events),
-            State::Holding { held, in_run } => match p.kind {
+            State::Holding {
+                held,
+                in_run,
+                errors,
+            } => match p.kind {
+                // Everything before the start-up packets is discarded, damage
+                // included.
                 PacketKind::StartUp => {
                     held.clear();
                     *in_run = true;
+                    *errors = 0;
                 }
                 PacketKind::Ordinary if *in_run => {
                     self.state = State::Running;
@@ -184,15 +210,41 @@ impl Decoder {
                 PacketKind::Ordinary => {
                     held.push(p);
                     if held.len() == HOLD_PACKETS {
-                        let held = std::mem::take(held);
-                        self.state = State::Running;
-                        for q in held {
-                            self.emit(q, events);
-                        }
+                        self.release(events);
                     }
                 }
             },
         }
+    }
+
+    /// Emit the held packets as samples 0, 1, ... and start running; the
+    /// damage seen among them counts as framing errors.
+    fn release(&mut self, events: &mut Vec<Event>) {
+        let previous = std::mem::replace(&mut self.state, State::Running);
+        if let State::Holding { held, errors, .. } = previous {
+            self.framing_errors += errors;
+            for q in held {
+                self.emit(q, events);
+            }
+        }
+    }
+
+    /// The input has ended: release the packets still held back (a stream
+    /// joined part-way that ended within its first 250 packets) as samples,
+    /// as the hold-back would have. Bytes of a packet cut short are dropped.
+    /// Returns the events released; empty if nothing was held. The decoder
+    /// can take more bytes afterwards; they continue the stream.
+    pub fn finish(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        match &self.state {
+            State::Holding {
+                held,
+                in_run: false,
+                ..
+            } if !held.is_empty() => self.release(&mut events),
+            _ => {}
+        }
+        events
     }
 
     fn emit(&mut self, p: Packet, events: &mut Vec<Event>) {
@@ -216,14 +268,33 @@ impl Decoder {
         self.next_index += 1;
     }
 
-    /// Refused windows after the first accepted packet; one per damaged stretch.
+    /// Damaged stretches (refused windows, one per stretch) from sample 0 on;
+    /// damage before sample 0 is not counted (see [`Decoder`]).
     pub fn framing_errors(&self) -> u64 {
         self.framing_errors
     }
 
-    /// Index the next sample will get (samples emitted plus samples lost).
+    /// Index the next sample will get: samples emitted plus samples lost,
+    /// and, while packets are held back at the start of a stream joined
+    /// part-way, the positions those packets will take (they become samples
+    /// 0, 1, ... with counter gaps counted as lost). This is the position a
+    /// marker placed now belongs at.
     pub fn samples(&self) -> u64 {
-        self.next_index
+        match &self.state {
+            State::Holding { held, .. } => match (held.first(), held.last()) {
+                (Some(first), Some(last)) => {
+                    u64::from(last.counter.wrapping_sub(first.counter)) + 1
+                }
+                _ => 0,
+            },
+            State::Running => self.next_index,
+        }
+    }
+
+    /// True until sample 0 has been emitted: the decoder is still looking for
+    /// the start of the stream or holding packets back.
+    pub fn before_first_sample(&self) -> bool {
+        matches!(self.state, State::Holding { .. })
     }
 
     /// Total samples reported lost.

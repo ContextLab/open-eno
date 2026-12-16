@@ -113,19 +113,224 @@ fn joined_midstream() {
     assert_eq!(d.framing_errors(), 0);
 }
 
+/// Events (with `finish`) and the three counters of a decoder fed `bytes`
+/// in pieces of `size` bytes.
+fn decode_in_pieces(bytes: &[u8], size: usize) -> (Vec<Event>, (u64, u64, u64)) {
+    let mut d = Decoder::new();
+    let mut ev = Vec::new();
+    for piece in bytes.chunks(size) {
+        ev.extend(d.push(piece));
+    }
+    ev.extend(d.finish());
+    (ev, (d.samples(), d.lost(), d.framing_errors()))
+}
+
+fn microvolts_of(events: &[Event]) -> Vec<[f64; 4]> {
+    samples_of(events).iter().map(|s| s.microvolts).collect()
+}
+
 #[test]
 fn split_invariance() {
-    let bytes = fixture("worn_cues_40s.bin");
-    let whole = Decoder::new().push_all(bytes.clone());
-    for size in [1usize, 7, 4096] {
-        let mut d = Decoder::new();
-        let mut ev = Vec::new();
-        for piece in bytes.chunks(size) {
-            ev.extend(d.push(piece));
+    // A clean capture joined mid-stream, a damaged one (lost samples and
+    // framing errors), and one with start-up packets.
+    for (name, bytes) in [
+        ("worn_cues_40s.bin", fixture("worn_cues_40s.bin")),
+        ("damaged capture", damaged_capture()),
+        ("start_6s.bin", fixture("start_6s.bin")),
+    ] {
+        let (whole, counters) = decode_in_pieces(&bytes, bytes.len());
+        for size in [1usize, 7, 4096] {
+            let (ev, c) = decode_in_pieces(&bytes, size);
+            assert_eq!(ev, whole, "{name}: events, pieces of {size} bytes");
+            assert_eq!(
+                microvolts_of(&ev),
+                microvolts_of(&whole),
+                "{name}: microvolts, pieces of {size} bytes"
+            );
+            assert_eq!(
+                c, counters,
+                "{name}: (samples, lost, framing_errors), pieces of {size} bytes"
+            );
         }
-        assert_eq!(ev, whole, "pieces of {size} bytes");
+        match name {
+            "worn_cues_40s.bin" => assert_eq!(counters, (9996, 0, 0)),
+            "damaged capture" => {
+                assert_eq!((counters.0, counters.1), (9996, 5));
+                assert!(counters.2 >= 1);
+            }
+            _ => assert_eq!(counters, (1409, 0, 0)),
+        }
     }
-    assert_eq!(samples_of(&whole).len(), 9996);
+}
+
+/// Start offsets of the whole packets the decoder's framing finds: a window
+/// that parses is a packet, otherwise the search moves on by one byte.
+fn packet_starts(bytes: &[u8]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 20 <= bytes.len() {
+        let window: &[u8; 20] = bytes[i..i + 20].try_into().unwrap();
+        if parse_packet(window).is_some() {
+            starts.push(i);
+            i += 20;
+        } else {
+            i += 1;
+        }
+    }
+    starts
+}
+
+#[test]
+fn bs_inside_sample_data_is_never_taken_as_a_header() {
+    // Every `62 53` that lies inside a whole packet of a real capture (in the
+    // counter or the sample bytes, not at the packet's start). A decoder
+    // started one byte before it must skip it while searching, join at the
+    // next packet, and give exactly what a decoder started at that packet
+    // gives: no framing error, no loss, consecutive counters.
+    let mut cases = 0;
+    for name in ["start_6s.bin", "worn_cues_40s.bin", "desk_6min.bin"] {
+        let bytes = fixture(name);
+        let starts = packet_starts(&bytes);
+        for w in starts.windows(2) {
+            let (j, next) = (w[0], w[1]);
+            for e in j + 1..j + 19 {
+                if bytes[e] != 0x62 || bytes[e + 1] != 0x53 {
+                    continue;
+                }
+                cases += 1;
+                // 600 packets after the next start: past the 250-packet
+                // hold-back, and the end of the input is reached by `finish`.
+                let end = (next + 600 * 20).min(bytes.len());
+                let aligned = &bytes[next..end];
+                let (expected, expected_counters) = decode_in_pieces(aligned, aligned.len());
+                let searching = &bytes[e - 1..end];
+                for size in [searching.len(), 1, 7] {
+                    let (ev, counters) = decode_in_pieces(searching, size);
+                    let at = format!("{name}: `62 53` at byte {e}, pieces of {size}");
+                    assert_eq!(ev, expected, "{at}");
+                    assert_eq!(counters, expected_counters, "{at}");
+                    assert!(lost_of(&ev).is_empty(), "{at}");
+                    assert_eq!(counters.1, 0, "{at}");
+                    assert_eq!(counters.2, 0, "{at}");
+                    let s = samples_of(&ev);
+                    assert!(!s.is_empty(), "{at}");
+                    for pair in s.windows(2) {
+                        assert_eq!(pair[1].counter, pair[0].counter.wrapping_add(1), "{at}");
+                    }
+                }
+            }
+        }
+    }
+    // 1 in start_6s.bin (byte 133) and 6 in desk_6min.bin. (The `62 53` at
+    // byte 1,872,548 of desk_6min.bin is the header of the cut-short last
+    // packet, not sample data.)
+    assert!(cases >= 1, "no embedded `62 53` found");
+    assert_eq!(cases, 7);
+}
+
+/// Byte offset of packet `n` of `worn_cues_40s.bin` (packet n is sample n).
+fn worn_at(n: usize) -> usize {
+    7 + 20 * n
+}
+
+#[test]
+fn held_packets_count_in_samples_and_finish_releases_them() {
+    let bytes = fixture("worn_cues_40s.bin");
+    let reference = Decoder::new().push_all(bytes.clone());
+    let reference = samples_of(&reference);
+    // Joined inside packet 3000: 100 whole packets follow, fewer than the
+    // 250 the decoder holds back.
+    let joined = &bytes[worn_at(3000) + 5..worn_at(3101)];
+    let mut d = Decoder::new();
+    let mut held = Vec::new();
+    for (k, piece) in joined.chunks(20).enumerate() {
+        held.extend(d.push(piece));
+        // Whole packets seen so far: the position a marker would get.
+        let whole = (20 * (k + 1)).saturating_sub(15) / 20;
+        assert_eq!(d.samples(), whole as u64, "after {} bytes", 20 * (k + 1));
+    }
+    assert!(held.is_empty(), "nothing is emitted while holding");
+    assert!(d.before_first_sample());
+    assert_eq!(d.samples(), 100);
+    let released = d.finish();
+    assert!(!d.before_first_sample());
+    let s = samples_of(&released);
+    assert_eq!(s.len(), 100);
+    for (i, x) in s.iter().enumerate() {
+        assert_eq!(x.index, i as u64);
+        assert_eq!(x.counter, reference[3001 + i].counter);
+        assert_eq!(x.microvolts, reference[3001 + i].microvolts);
+    }
+    assert!(lost_of(&released).is_empty());
+    assert_eq!(d.samples(), 100);
+    assert_eq!(d.lost(), 0);
+    assert_eq!(d.framing_errors(), 0);
+    assert!(d.finish().is_empty(), "a second finish releases nothing");
+}
+
+#[test]
+fn held_packets_with_a_counter_gap_count_the_lost_samples() {
+    // Packets 990..=999 and 1003..=1009 of a joined stream: 17 packets over
+    // 20 positions.
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut input = bytes[worn_at(990)..worn_at(1000)].to_vec();
+    input.extend_from_slice(&bytes[worn_at(1003)..worn_at(1010)]);
+    let mut d = Decoder::new();
+    assert!(d.push(&input).is_empty());
+    assert_eq!(d.samples(), 20);
+    let ev = d.finish();
+    assert_eq!(samples_of(&ev).len(), 17);
+    assert_eq!(lost_of(&ev), vec![(10, 3)]);
+    assert_eq!((d.samples(), d.lost()), (20, 3));
+}
+
+#[test]
+fn finish_after_a_resolved_start_releases_nothing() {
+    let mut d = Decoder::new();
+    let ev = d.push_all(fixture("start_6s.bin"));
+    assert_eq!(samples_of(&ev).len(), 1409);
+    assert!(d.finish().is_empty());
+    assert_eq!(d.samples(), 1409);
+}
+
+#[test]
+fn damage_between_held_packets_is_counted_once_they_are_samples() {
+    // Joined at packet 100; 30 bytes removed inside packet 150; input ends
+    // before the hold-back resolves.
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut input = bytes[worn_at(100)..worn_at(150) + 4].to_vec();
+    input.extend_from_slice(&bytes[worn_at(150) + 4 + 30..worn_at(200)]);
+    let mut d = Decoder::new();
+    assert!(d.push(&input).is_empty());
+    let ev = d.finish();
+    assert_eq!(lost_of(&ev), vec![(50, 2)]);
+    assert_eq!(samples_of(&ev).len(), 98);
+    assert_eq!(d.framing_errors(), 1);
+}
+
+#[test]
+fn a_stale_packet_cut_short_before_the_restart_is_not_a_framing_error() {
+    // restart_cut_packet_5s.bin: the echoed start byte, one whole stale
+    // packet (counter 0x045F), a stale packet cut short after 10 bytes, then
+    // the start-up packets from counter 0.
+    let bytes = fixture("restart_cut_packet_5s.bin");
+    assert_eq!(bytes.len(), 22_112);
+    assert_eq!(bytes[0], 0xAA);
+    assert_eq!(&bytes[1..5], &[0x62, 0x53, 0x04, 0x5F]);
+    assert_eq!(&bytes[21..25], &[0x62, 0x53, 0x04, 0x60]);
+    assert_eq!(&bytes[31..35], &[0x62, 0x53, 0x00, 0x00]);
+    assert!(matches!(
+        parse_packet(bytes[31..51].try_into().unwrap()).map(|p| p.kind),
+        Some(PacketKind::StartUp)
+    ));
+    for size in [bytes.len(), 1, 7] {
+        let (ev, (samples, lost, framing_errors)) = decode_in_pieces(&bytes, size);
+        assert_eq!(samples_of(&ev).len(), 1099, "pieces of {size}");
+        assert_eq!(samples, 1099);
+        assert_eq!(lost, 0);
+        assert_eq!(framing_errors, 0, "pieces of {size}");
+        assert_eq!(samples_of(&ev)[0].index, 0);
+    }
 }
 
 #[test]

@@ -83,3 +83,27 @@ fn chunk_times_never_decrease_when_the_offset_moves_down() {
     // earlier than the late start implies.
     assert!(chunks[399].time > chunks[0].time);
 }
+
+#[test]
+fn a_joined_stream_shorter_than_the_hold_back_is_chunked_by_finish() {
+    // 100 whole packets of a stream joined part-way: the decoder still holds
+    // them when the input ends.
+    let bytes = fixture("worn_cues_40s.bin");
+    let input = &bytes[7 + 20 * 3000 + 5..7 + 20 * 3101];
+    let mut chunker = Chunker::new(25);
+    let mut chunks = Vec::new();
+    for (k, part) in input.chunks(400).enumerate() {
+        chunks.extend(chunker.push(part, 1.0e9 + 0.08 * (k + 1) as f64));
+    }
+    assert!(chunks.is_empty());
+    assert_eq!(chunker.samples(), 100);
+    chunks.extend(chunker.finish());
+    assert_eq!(chunks.len(), 4);
+    for (k, c) in chunks.iter().enumerate() {
+        assert_eq!(c.index, k as u64);
+        assert_eq!(c.first_sample, 25 * k as u64);
+        assert_eq!(c.data.len(), 25);
+        assert!(c.time.is_finite());
+    }
+    assert!(chunker.finish().is_empty());
+}

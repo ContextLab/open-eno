@@ -302,7 +302,7 @@ fn read_loop(
             if started.is_some() {
                 let room = (NOT_READY_REPLY.len() + 1).saturating_sub(early.len());
                 early.extend_from_slice(&bytes[..n.min(room)]);
-                if chunker.samples() > 0 {
+                if !chunker.before_first_sample() {
                     if let Some(tx) = started.take() {
                         let _ = tx.send(Ok(()));
                     }
