@@ -48,6 +48,7 @@ print([marker.label for marker in data.markers])
 - [Device](docs/device.md)
 - [Protocol](docs/protocol.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [macOS connection](docs/macos-connection.md)
 
 ## License
 

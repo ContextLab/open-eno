@@ -19,6 +19,7 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 - [Device](device.md): what is known about the headset, and how each fact is known.
 - [Protocol](protocol.md): the byte stream.
 - [Troubleshooting](troubleshooting.md): pairing mode, the "not ready" bytes, macOS observations.
+- [macOS connection](macos-connection.md): a dated account of connecting from one Mac.
 
 ## License
 

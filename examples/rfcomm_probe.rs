@@ -6,6 +6,7 @@
 //! cargo run --example rfcomm_probe -- read --seconds N [--address XX-XX-XX-XX-XX-XX]
 //!                                          [--close-connection] [--out FILE]
 //!                                          [--channel 1] [--no-sdp | --sdp-uuid HEX]
+//!                                          [--settle S]
 //! ```
 //!
 //! `list` prints each paired device whose name contains `enophone`
@@ -17,7 +18,11 @@
 //! and no such record, channel 1; see `select_channel`; `--no-sdp` skips the
 //! query and uses the saved records),
 //! writes the start byte `0xAA` once, reads for N seconds, closes the channel
-//! and reports what arrived.
+//! and reports what arrived. `--settle S` (0 to 60 seconds, default 0) pumps
+//! the run loop for S seconds before the open. It exists because an open
+//! issued right after program start fails: the framework's own Bluetooth
+//! manager is not yet in its powered-on state, and the open returns
+//! `0xe00002bc`.
 //!
 //! Safety rules kept by this program: the only byte ever written to the
 //! device is `0xAA`, once per run, and only in `read` (see
@@ -501,6 +506,9 @@ mod mac {
         channel: Option<u8>,
         no_sdp: bool,
         sdp_uuid: Option<u16>,
+        /// `--settle S`: seconds to pump the run loop before the open, so the
+        /// framework's own Bluetooth manager can reach its powered-on state.
+        settle: f64,
     }
 
     fn parse_uuid16(v: &str) -> Result<u16, String> {
@@ -525,6 +533,7 @@ mod mac {
         let mut channel = None;
         let mut no_sdp = false;
         let mut sdp_uuid = None;
+        let mut settle = 0.0;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -548,6 +557,14 @@ mod mac {
                     channel = Some(DATA_CHANNEL);
                 }
                 "--no-sdp" => no_sdp = true,
+                "--settle" => {
+                    let v = it.next().ok_or("--settle needs a value")?;
+                    let s: f64 = v.parse().map_err(|_| format!("bad --settle {v:?}"))?;
+                    if !(0.0..=60.0).contains(&s) {
+                        return Err(format!("bad --settle {v:?}"));
+                    }
+                    settle = s;
+                }
                 "--sdp-uuid" => {
                     sdp_uuid = Some(parse_uuid16(it.next().ok_or("--sdp-uuid needs a value")?)?)
                 }
@@ -562,6 +579,7 @@ mod mac {
             channel,
             no_sdp,
             sdp_uuid,
+            settle,
         })
         .and_then(|a| {
             if a.no_sdp && a.sdp_uuid.is_some() {
@@ -681,6 +699,13 @@ mod mac {
 
         // SAFETY: plain getter.
         let connected = unsafe { device.isConnected() };
+        if args.settle > 0.0 {
+            run_loop_until(Duration::from_secs_f64(args.settle), || false);
+            step!(
+                "waited {} s on the run loop before the open (--settle)",
+                args.settle
+            );
+        }
         step!("isConnected {connected} (before the open)");
         // Open the channel on the main thread with the delegate.
         let mut channel: Option<Retained<IOBluetoothRFCOMMChannel>> = None;
@@ -839,7 +864,7 @@ mod mac {
         eprintln!(
             "usage: rfcomm_probe list [--sdp-uuid HEX]\n       rfcomm_probe read --seconds N \
              [--address XX-XX-XX-XX-XX-XX] [--close-connection] [--out FILE]\n                \
-             [--channel 1] [--no-sdp | --sdp-uuid HEX]"
+             [--channel 1] [--no-sdp | --sdp-uuid HEX] [--settle S]"
         );
         EXIT_USAGE
     }

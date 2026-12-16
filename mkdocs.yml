@@ -10,6 +10,7 @@ nav:
   - Device: device.md
   - Protocol: protocol.md
   - Troubleshooting: troubleshooting.md
+  - macOS connection: macos-connection.md
 theme:
   name: material
 plugins:

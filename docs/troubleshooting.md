@@ -19,4 +19,4 @@ After a connection has started, no byte for 5 seconds ends every stream with `Di
 
 ## macOS
 
-One observation, on one Mac (macOS on Apple silicon, December 2026): after the first connection to the headset was closed, later connections returned no data. Disconnecting and reconnecting the headset, turning the Mac's Bluetooth off and on, and switching the headset off and on did not bring data back; restarting the Mac's Bluetooth service process (`bluetoothd`) did. The cause is not known. The investigation is not finished.
+On one Mac (macOS on Apple silicon, 2026-12-16), connections through the serial port returned data for one session per start of the Bluetooth service, while opening the RFCOMM channel directly through Apple's IOBluetooth framework worked repeatedly (10 of 10 rounds in a row). The account of what was tried and observed is on the [macOS connection](macos-connection.md) page.

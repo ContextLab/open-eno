@@ -138,3 +138,38 @@ fn removed_bytes_are_reported_as_loss() {
     assert_eq!(d.lost(), 5);
     assert!(d.framing_errors() >= 1);
 }
+
+#[test]
+fn wrap_in_real_capture() {
+    // desk_6min.bin: 375 s, 93,627 whole packets. The counter wraps from
+    // 65535 to 0 once, after the restart to 0 at the stream's start.
+    let bytes = fixture("desk_6min.bin");
+    assert_eq!(bytes.len(), 1_872_561);
+
+    // Find the wrap in the raw bytes: a whole packet with counter 65535
+    // directly followed by a whole packet with counter 0, after the stream's
+    // start (the first counter-0 packet is the restart at the start).
+    let packet_at = |at: usize| {
+        let chunk: &[u8; 20] = bytes[at..at + 20].try_into().unwrap();
+        parse_packet(chunk)
+    };
+    let first_zero = (0..bytes.len() - 20)
+        .find(|&i| packet_at(i).is_some_and(|p| p.counter == 0))
+        .expect("no packet with counter 0");
+    let wraps: Vec<usize> = (first_zero + 1..bytes.len() - 40)
+        .filter(|&i| {
+            matches!(
+                (packet_at(i), packet_at(i + 20)),
+                (Some(a), Some(b)) if a.counter == 65535 && b.counter == 0
+            )
+        })
+        .collect();
+    assert_eq!(wraps.len(), 1, "wrap offsets: {wraps:?}");
+
+    let mut d = Decoder::new();
+    let ev = d.push_all(bytes);
+    assert!(lost_of(&ev).is_empty());
+    assert_eq!(d.lost(), 0);
+    assert_eq!(d.samples(), 93_620);
+    assert_eq!(d.framing_errors(), 0);
+}
