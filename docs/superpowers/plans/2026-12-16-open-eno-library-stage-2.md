@@ -71,7 +71,7 @@ pub fn select_channel(records: &[ServiceRecord]) -> Result<u8, Error>;
 /// True for names that start with "enophone", case-insensitive.
 pub fn is_enophone_name(name: &str) -> bool;
 
-/// "f4:0E:..." or "F4-0e-..." -> lowercase, '-' separated; Err on anything
+/// "AA:0B:..." or "AA-0b-..." -> lowercase, '-' separated; Err on anything
 /// that is not six hex pairs.
 pub fn normalize_address(address: &str) -> Result<String, Error>;
 

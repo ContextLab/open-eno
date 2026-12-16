@@ -72,12 +72,12 @@ fn enophone_names() {
 #[test]
 fn normalize_address_forms() {
     assert_eq!(
-        normalize_address("F4:0E:11:22:33:44").unwrap(),
-        "f4-0e-11-22-33-44"
+        normalize_address("AA:0B:11:22:33:44").unwrap(),
+        "aa-0b-11-22-33-44"
     );
     assert_eq!(
-        normalize_address("F4-0e-11-22-33-44").unwrap(),
-        "f4-0e-11-22-33-44"
+        normalize_address("AA-0b-11-22-33-44").unwrap(),
+        "aa-0b-11-22-33-44"
     );
 }
 

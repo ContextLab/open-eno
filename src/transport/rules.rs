@@ -59,7 +59,7 @@ pub fn is_enophone_name(name: &str) -> bool {
         .is_some_and(|p| p.eq_ignore_ascii_case("enophone"))
 }
 
-/// Turn `F4:0E:...` or `F4-0e-...` into lowercase, `-` separated form.
+/// Turn `AA:0B:...` or `AA-0b-...` into lowercase, `-` separated form.
 /// Fails with [`Error::OpenError`] on anything that is not six hex pairs.
 pub fn normalize_address(address: &str) -> Result<String, Error> {
     let parts: Vec<&str> = address.trim().split([':', '-']).collect();
