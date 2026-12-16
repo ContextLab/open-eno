@@ -8,6 +8,20 @@ This page is a dated account of connecting to the headset from one Mac (macOS on
 - Disconnecting and reconnecting the headset, turning the Mac's Bluetooth off and on, and switching the headset off and on did not bring data back. Restarting the Bluetooth service (`bluetoothd`) did.
 - After the direct sessions described below, three serial attempts (`hardware_check`, 3 rounds of 4 seconds) each opened the port and returned no data within 5 seconds. A direct session right after still worked (356 samples in 2 seconds).
 
+## Serial port first
+
+After a further restart of the Bluetooth service (14:48 that day), the library's serial path was run as the first session: `hardware_check` on the serial port, 3 rounds of 6 seconds. Round 1 gave 1500 samples, 0 lost, and a rate of 247.7 a second. Rounds 2 and 3 opened the port and returned no data within 5 seconds. Before that restart, a plain read of the serial port that used none of the library's code also returned 0 bytes in 4 seconds.
+
+## Direct open after a serial session
+
+A direct open tried after those serial rounds, on the same Bluetooth service process, failed twice (waits of 1 s and 3 s before the open) with the returned code `0xe00002bc`. This time the Bluetooth service logged the request and refused it:
+
+```text
+OI_RFCOMM_Connect failed (status=911)
+```
+
+Earlier that day, on a service process that had had no serial session, 15 direct sessions in a row had worked. After a serial session, the data channel could not be connected again by either route until the Bluetooth service was restarted.
+
 ## Saved service list
 
 - The Mac reported a service list without the `SPP Dev` record while the headset was switched on normally. The same list was reported after the Bluetooth service restart. Earlier the same day the list had included `SPP Dev` on channel 1.
@@ -79,6 +93,8 @@ The stream began with the byte `AA` (the echo of the start byte), as did every c
 
 (a) the native open works repeatedly.
 
+After a serial session, the data channel could not be connected again by either route until the Bluetooth service was restarted.
+
 The library in this version still connects through the serial port path given to `connect(port)`. A native macOS transport is not implemented in this version.
 
 ## Not known
@@ -86,7 +102,8 @@ The library in this version still connects through the serial port path given to
 - Why the serial port serves one session per start of the Bluetooth service.
 - Why the saved service list lacks the data service.
 - The shortest reliable wait before the open, and the proper readiness signal.
+- Why a serial session leaves the data channel unavailable.
 
 ## Not run
 
-- Two serial-first experiments, planned for after a second restart of the Bluetooth service.
+- An experiment with the serial port held open by one process while a second process opens it. (The serial-first experiment was run; see [Serial port first](#serial-port-first).)
