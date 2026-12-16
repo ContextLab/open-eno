@@ -49,6 +49,7 @@ fn closed_recording_has_the_files_and_the_bytes() {
     for name in FILES {
         assert!(dir.join(name).is_file(), "{name} missing");
     }
+    assert!(dir.join("recording.bdf").is_file(), "recording.bdf missing");
     assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
 
     let on_disk = read_meta(&dir);

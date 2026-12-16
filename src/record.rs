@@ -3,7 +3,8 @@
 //! The folder holds `raw.bin` (every byte passed to [`RecordingWriter::write`],
 //! exactly as received), `meta.json` ([`Meta`]), `markers.jsonl` (one
 //! [`Marker`] per line), `clock.jsonl` (about one `{"sample", "unix_time"}`
-//! line a second) and, once the BDF+ export exists, `recording.bdf`.
+//! line a second) and `recording.bdf`, the BDF+ export that `close` derives from
+//! the other files ([`crate::bdf`]).
 //! `raw.bin` with `meta.json` is the source of truth; the rest is derived.
 //!
 //! `raw.bin`, `markers.jsonl` and `clock.jsonl` are written on every call, so a
@@ -20,7 +21,9 @@
 //! sample the decoder emits from `raw.bin`, the same index
 //! [`crate::replay`] gives; lost samples count.
 
+use crate::bdf::write_bdf;
 use crate::packet::{Decoder, Event, CHANNELS, MICROVOLTS_PER_COUNT, SAMPLE_RATE};
+use crate::replay::{read_recording, ReadError};
 use crate::timing::ClockModel;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -248,8 +251,10 @@ impl RecordingWriter {
         sample
     }
 
-    /// Write the last clock line, rewrite `meta.json` with `finished: true`
-    /// and return it. Returns the first write error if there was one.
+    /// Write the last clock line, rewrite `meta.json` with `finished: true`,
+    /// write `recording.bdf` and return the metadata. If the export fails the
+    /// other files stay as written and the error is returned. A write error from earlier calls is returned first, before
+    /// anything else is written.
     pub fn close(mut self) -> io::Result<Meta> {
         let end = self.decoder.samples();
         if self.received > 0 && self.last_clock_line.is_some_and(|(last, _)| last < end) {
@@ -262,6 +267,24 @@ impl RecordingWriter {
         self.meta.samples = end;
         self.meta.lost = self.decoder.lost();
         write_meta(&self.dir, &self.meta)?;
+        self.export_bdf()?;
         Ok(self.meta)
+    }
+
+    /// Write `recording.bdf` from the files already on disk. It is written
+    /// under another name and renamed, so a failure leaves no partial
+    /// `recording.bdf` and touches none of the other files.
+    fn export_bdf(&self) -> io::Result<()> {
+        let rec = read_recording(&self.dir).map_err(|e| match e {
+            ReadError::Io(e) => e,
+            other => io::Error::other(other),
+        })?;
+        let tmp = self.dir.join("recording.bdf.tmp");
+        let result =
+            write_bdf(&tmp, &rec).and_then(|()| fs::rename(&tmp, self.dir.join("recording.bdf")));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 }
