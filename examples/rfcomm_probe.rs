@@ -2,14 +2,20 @@
 //! directly through Apple's IOBluetooth framework.
 //!
 //! ```text
-//! cargo run --example rfcomm_probe -- list
+//! cargo run --example rfcomm_probe -- list [--sdp-uuid HEX]
 //! cargo run --example rfcomm_probe -- read --seconds N [--address XX-XX-XX-XX-XX-XX]
 //!                                          [--close-connection] [--out FILE]
+//!                                          [--channel 1] [--no-sdp | --sdp-uuid HEX]
 //! ```
 //!
 //! `list` prints each paired device whose name contains `enophone`
 //! (case-insensitive) and its service records; it opens no channel and writes
-//! nothing. `read` opens the channel named by the `SPP Dev` serial-port record,
+//! nothing. Each SDP query waits until the device's service list has really
+//! been refreshed (its last-update date moves), and says whether it was;
+//! `--sdp-uuid 1101` asks only for the Serial Port class. `read` opens the
+//! channel named by the `SPP Dev` serial-port record (or, with `--channel 1`
+//! and no such record, channel 1; see `select_channel`; `--no-sdp` skips the
+//! query and uses the saved records),
 //! writes the start byte `0xAA` once, reads for N seconds, closes the channel
 //! and reports what arrived.
 //!
@@ -55,6 +61,8 @@ mod mac {
     type IOReturn = i32;
 
     const SERIAL_PORT_CLASS: u16 = 0x1101;
+    /// The only channel `--channel` accepts (see `select_channel`).
+    const DATA_CHANNEL: u8 = 1;
     const DATA_SERVICE_NAME: &str = "SPP Dev";
     const START_BYTE: u8 = 0xAA;
     const NOT_READY: [u8; 10] = [0xFF, 0x01, 0x00, 0x02, 0x00, 0x0A, 0x10, 0x05, 0x01, 0x00];
@@ -295,12 +303,7 @@ mod mac {
     }
 
     fn records(device: &IOBluetoothDevice) -> Vec<Record> {
-        // SAFETY: class method with a scalar argument.
-        let spp_uuid = unsafe { IOBluetoothSDPUUID::uuid16(SERIAL_PORT_CLASS) };
-        let spp_array: Option<Retained<NSArray>> = spp_uuid.map(|u| {
-            let any: Retained<AnyObject> = u.into_super().into_super().into();
-            NSArray::from_retained_slice(&[any])
-        });
+        let spp_array = uuid_array(SERIAL_PORT_CLASS);
         // SAFETY: plain getter.
         let Some(services) = (unsafe { device.services() }) else {
             return Vec::new();
@@ -343,26 +346,123 @@ mod mac {
         );
     }
 
-    /// Ask the device for its services; waits on the run loop up to 10 s.
-    fn sdp_query(device: &IOBluetoothDevice, delegate: &ProbeDelegate) -> Option<IOReturn> {
-        delegate.ivars().sdp_status.set(None);
-        // SAFETY: the target implements sdpQueryComplete:status: and lives
-        // for the whole program.
-        let ret = unsafe { device.performSDPQuery(Some(delegate.as_any())) };
-        step!("performSDPQuery: {}", io(ret));
-        if ret != 0 {
-            return None;
+    /// Seconds since 1970 of the device's last service-list update, if any.
+    fn last_services_update(device: &IOBluetoothDevice) -> Option<f64> {
+        // SAFETY: plain getter.
+        unsafe { device.getLastServicesUpdate() }.map(|d| d.timeIntervalSince1970())
+    }
+
+    fn describe_last_update(device: &IOBluetoothDevice) -> String {
+        // SAFETY: plain getter.
+        match unsafe { device.getLastServicesUpdate() } {
+            Some(d) => format!(
+                "{} ({:.1} s ago)",
+                d.description(),
+                -d.timeIntervalSinceNow()
+            ),
+            None => "never".to_string(),
         }
+    }
+
+    fn uuid_array(uuid16: u16) -> Option<Retained<NSArray>> {
+        // SAFETY: class method with a scalar argument.
+        let uuid = unsafe { IOBluetoothSDPUUID::uuid16(uuid16) };
+        uuid.map(|u| {
+            let any: Retained<AnyObject> = u.into_super().into_super().into();
+            NSArray::from_retained_slice(&[any])
+        })
+    }
+
+    /// Ask the device for its services (all of them, or only those with the
+    /// given 16-bit class UUID). After the call returns, pump the run loop
+    /// until both the completion callback has fired and the device's
+    /// last-services-update date has moved past its value before the query,
+    /// up to 15 s; then say whether the service list is fresh or stale.
+    fn sdp_query(device: &IOBluetoothDevice, delegate: &ProbeDelegate, uuid16: Option<u16>) {
         let state = delegate.ivars();
-        if !run_loop_until(Duration::from_secs(10), || state.sdp_status.get().is_some()) {
-            step!("sdpQueryComplete:status: not received within 10 s");
+        state.sdp_status.set(None);
+        let before = last_services_update(device);
+        // SAFETY: plain getter.
+        if let Some(d) = unsafe { device.getLastServicesUpdate() } {
+            if -d.timeIntervalSinceNow() < 1.0 {
+                step!(
+                    "note: the last-update date is within 1 s of now before the query; \
+                     it may track the current time and cannot show freshness alone"
+                );
+            }
         }
-        state.sdp_status.get()
+        step!(
+            "last service update before the query: {}",
+            describe_last_update(device)
+        );
+        let ret = match uuid16 {
+            Some(u) => {
+                let Some(array) = uuid_array(u) else {
+                    step!("IOBluetoothSDPUUID uuid16:0x{u:04x} returned nil; no query made");
+                    return;
+                };
+                // SAFETY: the target implements sdpQueryComplete:status: and
+                // lives for the whole call; the array holds one
+                // IOBluetoothSDPUUID.
+                let ret =
+                    unsafe { device.performSDPQuery_uuids(Some(delegate.as_any()), Some(&array)) };
+                step!("performSDPQuery:uuids:[0x{u:04x}]: {}", io(ret));
+                ret
+            }
+            None => {
+                // SAFETY: as above.
+                let ret = unsafe { device.performSDPQuery(Some(delegate.as_any())) };
+                step!("performSDPQuery: {}", io(ret));
+                ret
+            }
+        };
+        if ret != 0 {
+            step!(
+                "service list not refreshed; last update {}",
+                describe_last_update(device)
+            );
+            return;
+        }
+        let refreshed = || match (before, last_services_update(device)) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(b), Some(a)) => a > b,
+        };
+        run_loop_until(Duration::from_secs(15), || {
+            state.sdp_status.get().is_some() && refreshed()
+        });
+        let status = state.sdp_status.get();
+        match status {
+            Some(st) => step!("sdpQueryComplete:status: received ({})", io(st)),
+            None => step!("sdpQueryComplete:status: not received within 15 s"),
+        }
+        // The list counts as fresh only if the query completed successfully
+        // AND the last-update date moved. On this Mac the date was once seen
+        // to equal the current time even with no completion, so the date
+        // alone proves nothing.
+        if status == Some(0) && refreshed() {
+            // SAFETY: plain getter.
+            let ago = unsafe { device.getLastServicesUpdate() }
+                .map(|d| -d.timeIntervalSinceNow())
+                .unwrap_or(f64::NAN);
+            step!("service list fresh: updated {ago:.3} s ago");
+        } else {
+            step!(
+                "service list not refreshed (completion {}, date moved {}); last update {}",
+                if status == Some(0) {
+                    "ok"
+                } else {
+                    "missing or failed"
+                },
+                refreshed(),
+                describe_last_update(device)
+            );
+        }
     }
 
     // ------------------------------------------------------------- commands
 
-    fn list(mtm: MainThreadMarker) -> i32 {
+    fn list(mtm: MainThreadMarker, sdp_uuid: Option<u16>) -> i32 {
         let devices = enophones();
         if devices.is_empty() {
             step!("no paired device whose name contains \"enophone\"");
@@ -374,7 +474,7 @@ mod mac {
             // SAFETY: plain getter.
             let connected = unsafe { device.isConnected() };
             step!("device {name:?} address {address} isConnected {connected}");
-            sdp_query(device, &delegate);
+            sdp_query(device, &delegate, sdp_uuid);
             let recs = records(device);
             step!("{} service record(s)", recs.len());
             for r in &recs {
@@ -397,6 +497,24 @@ mod mac {
         address: Option<String>,
         close_connection: bool,
         out: Option<String>,
+        /// `--channel 1`: the explicit data-channel override.
+        channel: Option<u8>,
+        no_sdp: bool,
+        sdp_uuid: Option<u16>,
+    }
+
+    fn parse_uuid16(v: &str) -> Result<u16, String> {
+        let t = v.trim_start_matches("0x").trim_start_matches("0X");
+        u16::from_str_radix(t, 16)
+            .map_err(|_| format!("bad --sdp-uuid {v:?} (16-bit hex, e.g. 1101)"))
+    }
+
+    fn parse_list_args(args: &[String]) -> Result<Option<u16>, String> {
+        match args {
+            [] => Ok(None),
+            [flag, v] if flag == "--sdp-uuid" => parse_uuid16(v).map(Some),
+            _ => Err(format!("unexpected list arguments {args:?}")),
+        }
     }
 
     fn parse_read_args(args: &[String]) -> Result<ReadArgs, String> {
@@ -404,6 +522,9 @@ mod mac {
         let mut address = None;
         let mut close_connection = false;
         let mut out = None;
+        let mut channel = None;
+        let mut no_sdp = false;
+        let mut sdp_uuid = None;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -418,6 +539,18 @@ mod mac {
                 "--address" => address = Some(it.next().ok_or("--address needs a value")?.clone()),
                 "--close-connection" => close_connection = true,
                 "--out" => out = Some(it.next().ok_or("--out needs a value")?.clone()),
+                "--channel" => {
+                    let v = it.next().ok_or("--channel needs a value")?;
+                    // Only 1 is accepted; see `select_channel`.
+                    if v != "1" {
+                        return Err(format!("--channel accepts only 1, not {v:?}"));
+                    }
+                    channel = Some(DATA_CHANNEL);
+                }
+                "--no-sdp" => no_sdp = true,
+                "--sdp-uuid" => {
+                    sdp_uuid = Some(parse_uuid16(it.next().ok_or("--sdp-uuid needs a value")?)?)
+                }
                 other => return Err(format!("unknown option {other:?}")),
             }
         }
@@ -426,7 +559,66 @@ mod mac {
             address,
             close_connection,
             out,
+            channel,
+            no_sdp,
+            sdp_uuid,
         })
+        .and_then(|a| {
+            if a.no_sdp && a.sdp_uuid.is_some() {
+                Err("--no-sdp and --sdp-uuid exclude each other".to_string())
+            } else {
+                Ok(a)
+            }
+        })
+    }
+
+    /// Choose the RFCOMM channel to open, and say which rule chose it.
+    ///
+    /// Rules:
+    /// 1. A record named exactly `SPP Dev` with the Serial Port class 0x1101
+    ///    and an RFCOMM channel id: its channel. If `--channel 1` was also
+    ///    given and differs, refuse.
+    /// 2. Otherwise, only with `--channel 1`: channel 1, the data channel
+    ///    observed live on this device and used by the vendor's app and
+    ///    BrainFlow. 1 is the only value accepted (enforced in
+    ///    `parse_read_args`), and it is refused if any listed record whose
+    ///    name contains `GAIA` has channel 1.
+    /// 3. Otherwise refuse. Never a GAIA service; never a guessed channel.
+    fn select_channel(recs: &[Record], flag: Option<u8>) -> Result<(u8, String), String> {
+        let is_gaia = |r: &Record| r.name.to_uppercase().contains("GAIA");
+        let spp = recs
+            .iter()
+            .find(|r| r.name == DATA_SERVICE_NAME && r.serial_port && !is_gaia(r))
+            .and_then(|r| r.channel);
+        match (spp, flag) {
+            (Some(c), Some(f)) if c != f => Err(format!(
+                "the {DATA_SERVICE_NAME:?} record names channel {c} but --channel {f} was given; refusing"
+            )),
+            (Some(c), _) => Ok((
+                c,
+                format!("rule 1: the {DATA_SERVICE_NAME:?} record with class 0x1101 names channel {c}"),
+            )),
+            (None, Some(f)) => {
+                assert_eq!(f, DATA_CHANNEL, "only channel 1 may be given");
+                if let Some(g) = recs.iter().find(|r| is_gaia(r) && r.channel == Some(f)) {
+                    return Err(format!(
+                        "--channel {f} refused: record {:?} (GAIA) has channel {f}",
+                        g.name
+                    ));
+                }
+                Ok((
+                    f,
+                    format!(
+                        "rule 2: --channel {f} override (no {DATA_SERVICE_NAME:?} record; \
+                         no GAIA record has channel {f})"
+                    ),
+                ))
+            }
+            (None, None) => Err(format!(
+                "no {DATA_SERVICE_NAME:?} record with class 0x1101 and an RFCOMM channel, \
+                 and no --channel 1; refusing to open anything"
+            )),
+        }
     }
 
     fn read(mtm: MainThreadMarker, args: ReadArgs) -> i32 {
@@ -463,24 +655,33 @@ mod mac {
             step!("openConnection: {}", io(ret));
         }
 
-        sdp_query(&device, &delegate);
-        let recs = records(&device);
-        let chosen = recs
-            .iter()
-            .find(|r| r.name == DATA_SERVICE_NAME && r.serial_port && !r.name.contains("GAIA"));
-        let Some(channel_id) = chosen.and_then(|r| r.channel) else {
+        if args.no_sdp {
             step!(
-                "no {DATA_SERVICE_NAME:?} record with class 0x1101 and an RFCOMM channel; \
-                 refusing to open anything. Records seen ({}):",
-                recs.len()
+                "SDP query skipped (--no-sdp); using saved records, last update {}",
+                describe_last_update(&device)
             );
-            for r in &recs {
-                print_record(r);
+        } else {
+            sdp_query(&device, &delegate, args.sdp_uuid);
+        }
+        let recs = records(&device);
+        step!("{} service record(s)", recs.len());
+        for r in &recs {
+            print_record(r);
+        }
+        let channel_id = match select_channel(&recs, args.channel) {
+            Ok((c, rule)) => {
+                step!("channel {c} selected by {rule}");
+                c
             }
-            return EXIT_OPEN_FAILED;
+            Err(e) => {
+                step!("{e}");
+                return EXIT_OPEN_FAILED;
+            }
         };
-        step!("using service {DATA_SERVICE_NAME:?} RFCOMM channel {channel_id}");
 
+        // SAFETY: plain getter.
+        let connected = unsafe { device.isConnected() };
+        step!("isConnected {connected} (before the open)");
         // Open the channel on the main thread with the delegate.
         let mut channel: Option<Retained<IOBluetoothRFCOMMChannel>> = None;
         // SAFETY: the delegate implements IOBluetoothRFCOMMChannelDelegate and
@@ -536,10 +737,16 @@ mod mac {
                 step!("rfcommChannelClosed: not received within 5 s");
             }
         }
+        // SAFETY: plain getter.
+        let connected = unsafe { device.isConnected() };
+        step!("isConnected {connected} (after the channel close)");
         if args.close_connection {
             // SAFETY: closes the baseband connection; writes no data.
             let ret = unsafe { device.closeConnection() };
             step!("closeConnection: {}", io(ret));
+            // SAFETY: plain getter.
+            let connected = unsafe { device.isConnected() };
+            step!("isConnected {connected} (after closeConnection)");
         }
 
         let bytes = state.bytes.borrow();
@@ -630,8 +837,9 @@ mod mac {
 
     fn usage() -> i32 {
         eprintln!(
-            "usage: rfcomm_probe list\n       rfcomm_probe read --seconds N \
-             [--address XX-XX-XX-XX-XX-XX] [--close-connection] [--out FILE]"
+            "usage: rfcomm_probe list [--sdp-uuid HEX]\n       rfcomm_probe read --seconds N \
+             [--address XX-XX-XX-XX-XX-XX] [--close-connection] [--out FILE]\n                \
+             [--channel 1] [--no-sdp | --sdp-uuid HEX]"
         );
         EXIT_USAGE
     }
@@ -644,7 +852,13 @@ mod mac {
         };
         let args: Vec<String> = std::env::args().skip(1).collect();
         match args.first().map(String::as_str) {
-            Some("list") if args.len() == 1 => list(mtm),
+            Some("list") => match parse_list_args(&args[1..]) {
+                Ok(u) => list(mtm, u),
+                Err(e) => {
+                    eprintln!("rfcomm_probe: {e}");
+                    usage()
+                }
+            },
             Some("read") => match parse_read_args(&args[1..]) {
                 Ok(a) => read(mtm, a),
                 Err(e) => {
