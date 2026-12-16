@@ -229,3 +229,82 @@ fn header_ranges_are_the_24_bit_range_in_microvolts() {
         assert_eq!(field(6, s), "8388607 ", "digital maximum of signal {s}");
     }
 }
+
+fn export_error(rec: &open_eno::replay::Recording, name: &str) -> std::io::Error {
+    let dir = TempDir::new(name);
+    write_bdf(&dir.join("x.bdf"), rec).unwrap_err()
+}
+
+#[test]
+fn a_huge_samples_field_in_meta_json_is_refused_without_allocating() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("bdf-huge-meta");
+    write_recording(&dir, &input);
+    let good = dir.join("good.bdf");
+    write_bdf(&good, &read_recording(&dir).unwrap()).unwrap();
+    assert_eq!(
+        std::fs::read(&good).unwrap(),
+        std::fs::read(dir.join("recording.bdf")).unwrap()
+    );
+
+    let text = std::fs::read_to_string(dir.join("meta.json")).unwrap();
+    assert!(text.contains("\"samples\": 1409"));
+    std::fs::write(
+        dir.join("meta.json"),
+        text.replace("\"samples\": 1409", "\"samples\": 1000000000000000"),
+    )
+    .unwrap();
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.meta.samples, 1_000_000_000_000_000);
+    let e = export_error(&rec, "bdf-huge-out");
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn lost_runs_out_of_order_overlapping_or_past_the_end_are_refused() {
+    let input = common::damaged_capture();
+    let dir = TempDir::new("bdf-bad-runs");
+    write_recording(&dir, &input);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.lost_runs, vec![(1000, 3), (5000, 2)]);
+    let cases: [(&str, Vec<(u64, u64)>); 4] = [
+        ("order", vec![(5000, 2), (1000, 3)]),
+        ("overlap", vec![(1000, 3), (1001, 2)]),
+        ("past", vec![(1000, 3), (5000, 2), (20000, 1)]),
+        ("huge", vec![(1000, u64::MAX), (5000, 2)]),
+    ];
+    for (name, runs) in cases {
+        let mut bad = rec.clone();
+        bad.lost_runs = runs;
+        let e = export_error(&bad, &format!("bdf-bad-{name}"));
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{name}");
+    }
+}
+
+#[test]
+fn a_run_of_thousands_of_lost_samples_exports_correctly() {
+    let bytes = fixture("worn_cues_40s.bin");
+    let at = |n: usize| 7 + 20 * n;
+    let whole = positions(&bytes);
+    // 6000 whole packets removed in one stretch.
+    let mut damaged = bytes[..at(1000)].to_vec();
+    damaged.extend_from_slice(&bytes[at(7000)..]);
+    let dir = TempDir::new("bdf-big-loss");
+    write_recording(&dir, &damaged);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.lost_runs, vec![(1000, 6000)]);
+    assert_eq!(rec.meta.samples as usize, whole.len());
+    let bdf_path = dir.join("recording.bdf");
+    let expected = positions(&damaged);
+    assert_eq!(expected.len(), whole.len());
+    assert_values(&bdf_path, &expected);
+    let labels = all_labels(&read_bdf(&bdf_path));
+    assert!(
+        labels.contains(&(4.0, "lost 6000".to_string())),
+        "{labels:?}"
+    );
+    let bdf = read_bdf(&bdf_path);
+    assert!(bdf.data[0][1000..7000]
+        .iter()
+        .all(|&v| v == bdf.data[0][999]));
+}

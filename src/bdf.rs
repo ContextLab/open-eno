@@ -112,11 +112,16 @@ fn put24(out: &mut Vec<u8>, v: i32) {
     out.extend_from_slice(&v.clamp(DIGITAL_MIN, DIGITAL_MAX).to_le_bytes()[..3]);
 }
 
-/// The annotation block of every record: `data_records` records of data, then
-/// as many more as annotations that did not fit need.
-fn pack_annotations(pending: &[(u64, String)], data_records: u64, spr: u64) -> Vec<Vec<u8>> {
+/// Calls `each(k, block)` with the annotation block of every record in turn:
+/// `data_records` records of data, then as many more as annotations that did
+/// not fit need. Returns the number of records. Holds one block at a time.
+fn for_each_block(
+    pending: &[(u64, String)],
+    data_records: u64,
+    spr: u64,
+    mut each: impl FnMut(u64, &[u8]) -> io::Result<()>,
+) -> io::Result<u64> {
     let mut pending = pending.to_vec();
-    let mut blocks = Vec::new();
     let mut k = 0u64;
     while k < data_records || !pending.is_empty() {
         let drain = k >= data_records;
@@ -136,38 +141,95 @@ fn pack_annotations(pending: &[(u64, String)], data_records: u64, spr: u64) -> V
         }
         pending = kept;
         ann.resize(ANNOTATION_BYTES, 0);
-        blocks.push(ann);
+        each(k, &ann)?;
         k += 1;
     }
-    blocks
+    Ok(k)
 }
 
-/// Every sample position's counts: received samples in order, with the
-/// previous sample repeated over each lost run.
-fn position_counts(rec: &Recording) -> io::Result<Vec<[i32; 4]>> {
-    let total = rec.meta.samples;
-    let mut rows: Vec<[i32; 4]> = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
-    let mut data = rec.data.iter();
-    let mut runs = rec.lost_runs.iter().peekable();
-    let mut last = [0; 4];
-    while (rows.len() as u64) < total {
-        if let Some(&&(at, count)) = runs.peek() {
-            if at == rows.len() as u64 {
-                rows.extend((0..count).map(|_| last));
-                runs.next();
-                continue;
-            }
-        }
-        let Some(row) = data.next() else {
-            return Err(invalid(format!(
-                "recording says {total} samples but holds fewer"
+fn bad_data(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// The number of sample positions the data rows and lost runs make up, after
+/// checking that the runs are in order, do not overlap, lie within the data
+/// and that `meta.samples` agrees. Allocates nothing.
+fn check_positions(rec: &Recording) -> io::Result<u64> {
+    let received = rec.data.len() as u64;
+    let mut lost = 0u64;
+    let mut consumed = 0u64;
+    for &(at, count) in &rec.lost_runs {
+        // Position `at` must come after `consumed` rows and `lost` lost samples.
+        let rows_before = at.checked_sub(lost).filter(|&r| r >= consumed);
+        let Some(rows_before) = rows_before.filter(|&r| r <= received) else {
+            return Err(bad_data(format!(
+                "lost run at {at} is out of order, overlaps another or is past the end"
             )));
         };
-        // Exact: the value is a 24-bit count times the scale.
-        last = row.map(|v| (v / MICROVOLTS_PER_COUNT).round() as i32);
-        rows.push(last);
+        consumed = rows_before;
+        lost = lost
+            .checked_add(count)
+            .ok_or_else(|| bad_data("lost counts overflow".to_string()))?;
     }
-    Ok(rows)
+    let total = received
+        .checked_add(lost)
+        .ok_or_else(|| bad_data("sample count overflows".to_string()))?;
+    if total != rec.meta.samples {
+        return Err(bad_data(format!(
+            "meta.json says {} samples, the data and lost runs make {total}",
+            rec.meta.samples
+        )));
+    }
+    Ok(total)
+}
+
+/// The counts of consecutive sample positions: received samples in order,
+/// the previous sample repeated over each lost run and after the end.
+struct Positions<'a> {
+    rec: &'a Recording,
+    row: usize,
+    run: usize,
+    position: u64,
+    lost_left: u64,
+    last: [i32; 4],
+}
+
+impl<'a> Positions<'a> {
+    fn new(rec: &'a Recording) -> Self {
+        Positions {
+            rec,
+            row: 0,
+            run: 0,
+            position: 0,
+            lost_left: 0,
+            last: [0; 4],
+        }
+    }
+
+    fn next(&mut self) -> [i32; 4] {
+        loop {
+            if self.lost_left > 0 {
+                self.lost_left -= 1;
+                self.position += 1;
+                return self.last;
+            }
+            match self.rec.lost_runs.get(self.run) {
+                Some(&(at, count)) if at == self.position => {
+                    self.lost_left = count;
+                    self.run += 1;
+                }
+                _ => break,
+            }
+        }
+        let Some(row) = self.rec.data.get(self.row) else {
+            return self.last;
+        };
+        self.row += 1;
+        self.position += 1;
+        // Exact: the value is a 24-bit count times the scale.
+        self.last = row.map(|v| (v / MICROVOLTS_PER_COUNT).round() as i32);
+        self.last
+    }
 }
 
 /// Write `rec` as a BDF+ file at `path`, replacing any file there. The 8-byte
@@ -189,8 +251,7 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
             meta.channels.len()
         )));
     }
-    let rows = position_counts(rec)?;
-    let total = rows.len() as u64;
+    let total = check_positions(rec)?;
     let data_records = total.div_ceil(spr as u64);
 
     let mut pending: Vec<(u64, String)> = rec
@@ -204,11 +265,11 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
             .map(|&(at, count)| (at, format!("lost {count}"))),
     );
     pending.sort_by_key(|(sample, _)| *sample);
-    let mut blocks = pack_annotations(&pending, data_records, spr as u64);
-    if blocks.len() as u64 * spr as u64 > total {
+    let mut records = for_each_block(&pending, data_records, spr as u64, |_, _| Ok(()))?;
+    if records.saturating_mul(spr as u64) > total {
         pending.push((total, "padding".to_string()));
         pending.sort_by_key(|(sample, _)| *sample);
-        blocks = pack_annotations(&pending, data_records, spr as u64);
+        records = for_each_block(&pending, data_records, spr as u64, |_, _| Ok(()))?;
     }
 
     let secs = meta.started_unix.floor() as i64;
@@ -244,7 +305,7 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
     ));
     h.extend(pad(&(256 * (signals + 1)).to_string(), 8));
     h.extend(pad("BDF+C", 44));
-    h.extend(pad(&blocks.len().to_string(), 8));
+    h.extend(pad(&records.to_string(), 8));
     h.extend(pad("1", 8));
     h.extend(pad(&signals.to_string(), 4));
     debug_assert_eq!(h.len(), 256);
@@ -283,19 +344,21 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
 
     let mut out = BufWriter::new(File::create(path)?);
     out.write_all(&h)?;
-    let last = rows.last().copied().unwrap_or([0; 4]);
+    let mut positions = Positions::new(rec);
+    let mut rows = vec![[0i32; 4]; spr];
     let mut bytes = Vec::with_capacity(4 * spr * 3 + ANNOTATION_BYTES);
-    for (k, block) in blocks.iter().enumerate() {
+    for_each_block(&pending, data_records, spr as u64, |_, block| {
+        for row in rows.iter_mut() {
+            *row = positions.next();
+        }
         bytes.clear();
         for ch in 0..4 {
-            for i in 0..spr {
-                // Past the last position the last sample repeats.
-                let v = rows.get(k * spr + i).map_or(last[ch], |row| row[ch]);
-                put24(&mut bytes, v);
+            for row in &rows {
+                put24(&mut bytes, row[ch]);
             }
         }
         bytes.extend_from_slice(block);
-        out.write_all(&bytes)?;
-    }
+        out.write_all(&bytes)
+    })?;
     out.flush()
 }
