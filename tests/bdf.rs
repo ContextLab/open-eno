@@ -360,3 +360,121 @@ fn full_scale_counts_export_and_read_back_as_stored() {
     assert!((physical[1] + 8_388_608.0 * MICROVOLTS_PER_COUNT).abs() <= 1e-9);
     assert_values(&path, &positions(&bytes));
 }
+
+/// Records `bytes` in 400-byte pieces, placing `marks[i]` (labels) just
+/// before piece `at[i]`, or after the last piece for `at[i] == usize::MAX`.
+/// Returns the sample number each marker got.
+fn record_with_marks(dir: &Path, bytes: &[u8], marks: &[(usize, String)]) -> Vec<u64> {
+    let mut writer = RecordingWriter::create(dir, None, STARTED).unwrap();
+    let mut placed = Vec::new();
+    let pieces: Vec<&[u8]> = bytes.chunks(400).collect();
+    for (i, piece) in pieces.iter().enumerate() {
+        for (at, label) in marks {
+            if *at == i {
+                placed.push(writer.mark(label, STARTED + 1.0));
+            }
+        }
+        writer.write(piece, STARTED + 0.5 + i as f64 * 0.1);
+    }
+    for (at, label) in marks {
+        if *at == usize::MAX {
+            placed.push(writer.mark(label, STARTED + 9.0));
+        }
+    }
+    writer.close().unwrap();
+    placed
+}
+
+#[test]
+fn many_markers_in_one_second_overflow_into_later_and_extra_records() {
+    // start_6s.bin: 1409 samples, 6 one-second records. Twelve markers at one
+    // sample in the second second, and ten at the very end: more than one
+    // record's 120 annotation bytes can hold.
+    let bytes = fixture("start_6s.bin");
+    let dir = TempDir::new("bdf-overflow");
+    let mut marks: Vec<(usize, String)> = (0..12)
+        .map(|k| (20, format!("cue {k:02} in second two")))
+        .collect();
+    marks.extend((0..10).map(|k| (usize::MAX, format!("end marker {k:02} at the end"))));
+    let placed = record_with_marks(&dir, &bytes, &marks);
+    assert!(placed[..12]
+        .iter()
+        .all(|&s| s == placed[0] && (250..500).contains(&s)));
+    assert!(placed[12..].iter().all(|&s| s == 1409));
+
+    let bdf = read_bdf(&dir.join("recording.bdf"));
+    // More records than the 6 the data needs; each has the time-keeping
+    // annotation first (checked by `all_labels`).
+    assert!(bdf.records > 6, "{} records", bdf.records);
+    let labels = all_labels(&bdf);
+    for ((_, label), &sample) in marks.iter().zip(&placed) {
+        let found: Vec<&(f64, String)> = labels.iter().filter(|(_, t)| t == label).collect();
+        assert_eq!(found.len(), 1, "{label}");
+        // Onsets are absolute, whichever record the annotation landed in.
+        assert!((found[0].0 - sample as f64 / 250.0).abs() < 1e-6, "{label}");
+    }
+    assert!(labels.iter().any(|(_, t)| t == "padding"));
+    // Some of the first twelve did not fit in their own record.
+    let in_record = |r: usize| common::bdf::tals(&bdf.annotations[r]).len() - 1;
+    let second = placed[0] as usize / 250;
+    assert!(in_record(second) < 12);
+    // The extra records hold padding: the last sample, repeated.
+    let rows = positions(&bytes);
+    let last = rows.last().unwrap();
+    for (ch, column) in bdf.data.iter().enumerate() {
+        let count = (last[ch] / MICROVOLTS_PER_COUNT).round() as i32;
+        assert!(column[1409..].iter().all(|&v| v == count));
+        assert_eq!(column.len(), 250 * bdf.records);
+    }
+}
+
+#[test]
+fn long_non_ascii_and_control_byte_labels() {
+    // A label longer than MAX_LABEL_BYTES (80) is cut to at most 80 bytes at
+    // a character boundary; 0x00, 0x14 and 0x15 become spaces; other text,
+    // non-ASCII included, is kept as UTF-8. markers.jsonl keeps the label
+    // as given.
+    let cases: Vec<(String, String)> = vec![
+        ("x".repeat(200), "x".repeat(80)),
+        ("é".repeat(100), "é".repeat(40)),
+        (
+            format!("a{}", "é".repeat(100)),
+            format!("a{}", "é".repeat(39)),
+        ),
+        ("🙂".repeat(30), "🙂".repeat(20)),
+        (
+            "Augen geöffnet – Ω".to_string(),
+            "Augen geöffnet – Ω".to_string(),
+        ),
+        ("a\u{14}b\u{15}c\0d".to_string(), "a b c d".to_string()),
+    ];
+    let bytes = fixture("start_6s.bin");
+    let dir = TempDir::new("bdf-labels");
+    let marks: Vec<(usize, String)> = cases
+        .iter()
+        .enumerate()
+        .map(|(k, (label, _))| (5 + 8 * k, label.clone()))
+        .collect();
+    record_with_marks(&dir, &bytes, &marks);
+
+    let rec = read_recording(&dir).unwrap();
+    let saved: Vec<&str> = rec.markers.iter().map(|m| m.label.as_str()).collect();
+    let given: Vec<&str> = cases.iter().map(|(g, _)| g.as_str()).collect();
+    assert_eq!(saved, given);
+
+    let bdf = read_bdf(&dir.join("recording.bdf"));
+    // An 80-byte label fills most of a record, so some land in a later
+    // record than their own (onsets stay absolute): compare as sorted lists.
+    let mut labels: Vec<String> = all_labels(&bdf)
+        .into_iter()
+        .map(|(_, t)| t)
+        .filter(|t| t != "padding")
+        .collect();
+    let mut expected: Vec<String> = cases.iter().map(|(_, e)| e.clone()).collect();
+    labels.sort();
+    expected.sort();
+    assert_eq!(labels, expected);
+    assert!(labels
+        .iter()
+        .all(|l| l.len() <= open_eno::bdf::MAX_LABEL_BYTES));
+}

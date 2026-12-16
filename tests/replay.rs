@@ -214,3 +214,45 @@ fn clean_replay_has_no_read_error() {
     while replay.next().is_some() {}
     assert!(replay.read_error().is_none());
 }
+
+#[test]
+fn an_unclosed_recording_with_a_cut_short_clock_line_replays_every_row() {
+    // As after a crash: the writer is never closed, and the last line of
+    // clock.jsonl was cut short in the middle.
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("replay-cut-clock");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    for (i, piece) in input.chunks(400).enumerate() {
+        writer.write(piece, STARTED + 0.08 * (i + 1) as f64);
+    }
+    drop(writer);
+    let clock = dir.join("clock.jsonl");
+    let text = std::fs::read_to_string(&clock).unwrap();
+    let whole_lines = text.lines().count();
+    assert!(whole_lines >= 3, "{text}");
+    let cut = &text[..text.len() - 1 - text.lines().last().unwrap().len() / 2];
+    assert!(!cut.ends_with('\n'));
+    std::fs::write(&clock, cut).unwrap();
+
+    let expected = decoded_rows(&input);
+    assert_eq!(expected.len(), 1409);
+    let mut replay = replay(&dir, false, 25).unwrap();
+    assert!(!replay.meta().finished);
+    assert_eq!(
+        replay.clock_error(),
+        Some(format!("line {whole_lines}: cut short").as_str())
+    );
+    let chunks: Vec<_> = replay.by_ref().collect();
+    assert!(replay.read_error().is_none());
+    let rows: Vec<[f64; 4]> = chunks.iter().flat_map(|c| c.data.clone()).collect();
+    assert_eq!(rows, expected);
+    assert!(chunks.windows(2).all(|w| w[0].time <= w[1].time));
+    // The lines before the cut still give the times.
+    for c in &chunks {
+        let nominal = STARTED + 0.08 + c.first_sample as f64 / 250.0;
+        assert!((c.time - nominal).abs() < 0.2, "{} vs {nominal}", c.time);
+    }
+
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data, expected);
+}

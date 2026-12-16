@@ -44,3 +44,34 @@ def test_mne_reads_the_recording_bdf(tmp_path):
         volts[:, : data.shape[0]].T, data * 1e-6, rtol=0, atol=1e-12
     )
     assert "padding" in set(raw.annotations.description)
+
+
+def test_mne_reads_overflowing_long_and_non_ascii_markers(tmp_path):
+    """Many markers in one second, a long label and a non-ASCII one."""
+    directory = tmp_path / "markers"
+    labels = [f"cue {k:02} in one second" for k in range(15)]
+    labels += ["x" * 200, "Augen geöffnet – Ω"]
+    dev = PtyDevice.playing(fixture("start_6s.bin"))
+    with eno.connect(dev.path) as hs, hs.record(directory) as rec:
+        for label in labels:
+            rec.mark(label)
+        seen = 0
+        for chunk in hs.stream():
+            seen += chunk.samples
+            if seen >= 500:
+                break
+    dev.hang_up()
+    dev.check()
+
+    saved = eno.read_recording(directory)
+    assert [m.label for m in saved.markers] == labels
+    raw = mne.io.read_raw_bdf(
+        directory / "recording.bdf", preload=True, verbose="error"
+    )
+    found = sorted(d for d in raw.annotations.description if d != "padding")
+    expected = sorted(labels[:15] + ["x" * 80, "Augen geöffnet – Ω"])
+    assert found == expected
+    for label, onset in zip(raw.annotations.description, raw.annotations.onset):
+        if label.startswith("cue"):
+            # Absolute onsets, whichever record the annotation landed in.
+            assert onset < 1.0

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -268,6 +269,27 @@ def test_a_stream_opened_after_a_pause_starts_at_sample_zero(device):
         later = next(hs.stream())
         assert later.first_sample == 25 * later.index
         assert later.first_sample + 50 >= made >= 200
+
+
+def test_other_threads_are_not_held_while_the_headset_closes(start_6s):
+    # One second of data, then silence: each read then waits its full 200 ms,
+    # so closing waits for the read in progress. Meanwhile `repr` from this
+    # thread must not wait for the close.
+    dev = PtyDevice.playing(start_6s[: PACKET * 250])
+    hs = eno.connect(dev.path)
+    time.sleep(1.5)
+    closer = threading.Thread(target=hs.close)
+    waits = []
+    closer.start()
+    while closer.is_alive():
+        began = time.monotonic()
+        repr(hs)
+        waits.append(time.monotonic() - began)
+    closer.join()
+    assert max(waits, default=0.0) < 0.05, max(waits)
+    assert repr(hs).endswith("closed)")
+    dev.hang_up()
+    dev.check()
 
 
 def test_open_eno_exports_only_its_public_names():
