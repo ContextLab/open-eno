@@ -143,7 +143,10 @@ def test_quickstart_snippets_run(tmp_path, monkeypatch):
     assert re.fullmatch(r"\[\('start', \d+\)\]", read[2])
     assert int(re.findall(r"\d+", read[2])[0]) < 50
     assert read[3] == "P01 True"
-    assert int(replay[0]) == int(rows) // 25
+    # Chunks of 25 samples; the last one can be shorter.
+    count, total = (int(v) for v in replay[0].split())
+    assert total == int(rows)
+    assert count == -(-int(rows) // 25)
     assert replay[1] == "25 4"
     assert bdf[0] == "250.0"
     assert len(bdf) == 2 and "A2" in bdf[1]

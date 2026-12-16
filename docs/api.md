@@ -63,6 +63,8 @@ The Python package is `open_eno`. Version string: `open_eno.__version__`. Consta
       heading_level: 3
       filters: ["!^_"]
 
+`NoHeadset` and `SeveralHeadsets` are not raised in this version: `connect(port)` does not produce them.
+
 ::: open_eno.NoHeadset
     options:
       heading_level: 3

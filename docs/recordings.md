@@ -45,10 +45,10 @@ Each line is `{"label", "sample", "unix_time"}`: the text, the sample number, an
 
 ## recording.bdf
 
-A BDF+ file with four signals, `EEG A2`, `EEG A1`, `EEG C4` and `EEG C3`, at 250 Hz, 24 bits a sample, unit uV. The header declares digital values of plus and minus 7864320 for physical values of plus and minus 46875 uV, which makes the scale exactly 5 / 2^23 / 100 x 10^6 microvolts per count. A count beyond that range is stored unchanged. Lost samples repeat the previous value and are marked by a `lost <n>` annotation. The last one-second record is padded and marked by a `padding` annotation.
+A BDF+ file with four EEG signals, `EEG A2`, `EEG A1`, `EEG C4` and `EEG C3`, plus one `BDF Annotations` signal. The EEG signals are at 250 Hz, 24 bits a sample, unit uV. The header declares digital values of plus and minus 7864320 for physical values of plus and minus 46875 uV, which makes the scale exactly 5 / 2^23 / 100 x 10^6 microvolts per count. A count beyond that range is stored unchanged. Lost samples repeat the previous value and are marked by a `lost <n>` annotation. When the sample count is not a whole number of seconds, the last one-second record is padded and marked by a `padding` annotation.
 
 The files were opened with MNE and pyedflib during development and gave the same microvolts as the raw data.
 
 ## Reading
 
-`read_recording` returns the recording whole: `data` has one row per sample received, in microvolts. `replay` yields chunks of 25 samples. Both are in [API](api.md).
+`read_recording` returns the recording whole: `data` has one row per sample received, in microvolts. `replay` yields chunks of 25 samples; the last chunk can be shorter. Both are in [API](api.md).

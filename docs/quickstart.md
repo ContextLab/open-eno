@@ -72,13 +72,13 @@ print(recording.meta["participant"], recording.meta["finished"])
 
 ## Replay a recording
 
-`replay` reads a recording folder as chunks of 25 samples. `realtime=True` delivers them at the recording's pace.
+`replay` reads a recording folder as chunks of 25 samples; the last chunk can be shorter. `realtime=True` delivers them at the recording's pace.
 
 ```python
 import open_eno as eno
 
 chunks = list(eno.replay("my-session"))
-print(len(chunks))
+print(len(chunks), sum(chunk.samples for chunk in chunks))
 print(chunks[0].samples, chunks[0].data.shape[1])
 ```
 
