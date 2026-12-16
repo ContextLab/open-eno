@@ -196,6 +196,7 @@ pub struct Replay {
     clock: Vec<ClockPoint>,
     clock_error: Option<String>,
     last_time: f64,
+    read_error: Option<io::Error>,
     chunker: Chunker,
     realtime: bool,
     began: Option<Instant>,
@@ -223,6 +224,7 @@ pub fn replay(dir: &Path, realtime: bool, samples_per_chunk: usize) -> Result<Re
         clock,
         clock_error,
         last_time: f64::NEG_INFINITY,
+        read_error: None,
         chunker: Chunker::new(samples_per_chunk),
         realtime,
         began: None,
@@ -238,6 +240,13 @@ impl Replay {
 
     pub fn markers(&self) -> &[Marker] {
         &self.markers
+    }
+
+    /// The error that ended the replay early, if `raw.bin` could not be read.
+    /// `None` after a clean replay: check it once the iterator has returned
+    /// `None` to tell a complete recording from one cut off by a read error.
+    pub fn read_error(&self) -> Option<&io::Error> {
+        self.read_error.as_ref()
     }
 
     /// What was left out of `clock.jsonl` (for example `line 3: cut short`);
@@ -288,8 +297,12 @@ impl Replay {
             match self.file.read(&mut buf) {
                 Ok(n) => break n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                // A file that cannot be read to the end ends the replay.
-                Err(_) => break 0,
+                // The replay ends here, but not as a clean end: the error
+                // stays in `read_error`.
+                Err(e) => {
+                    self.read_error = Some(e);
+                    break 0;
+                }
             }
         };
         if n == 0 {

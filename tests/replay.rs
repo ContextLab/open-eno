@@ -188,3 +188,29 @@ fn replay_without_clock_jsonl_uses_nominal_times() {
         assert_eq!(c.time, STARTED + c.first_sample as f64 / 250.0);
     }
 }
+
+/// A real failing read: `raw.bin` is a folder, which opens but cannot be read.
+#[cfg(unix)]
+#[test]
+fn unreadable_raw_bin_is_an_error_not_a_clean_end() {
+    let dir = TempDir::new("replay-readerr");
+    write_recording(&dir, &fixture("start_6s.bin"));
+    std::fs::remove_file(dir.join("raw.bin")).unwrap();
+    std::fs::create_dir(dir.join("raw.bin")).unwrap();
+
+    assert!(matches!(read_recording(&dir), Err(ReadError::Io(_))));
+
+    let mut replay = replay(&dir, false, 25).unwrap();
+    assert!(replay.read_error().is_none());
+    assert!(replay.next().is_none());
+    assert!(replay.read_error().is_some());
+}
+
+#[test]
+fn clean_replay_has_no_read_error() {
+    let dir = TempDir::new("replay-clean");
+    write_recording(&dir, &fixture("start_6s.bin"));
+    let mut replay = replay(&dir, false, 25).unwrap();
+    while replay.next().is_some() {}
+    assert!(replay.read_error().is_none());
+}
