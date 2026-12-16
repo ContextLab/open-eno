@@ -28,6 +28,7 @@ use super::{Transport, START_BYTE};
 use crate::error::Error;
 
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -233,8 +234,12 @@ impl MacDelegate {
 /// may still be on its way. In that case the delegate is leaked on purpose:
 /// it is one small object, and its data sender is dropped first, so `read`
 /// still sees the end.
+///
+/// The delegate is held in `ManuallyDrop` from the moment it is made, so it
+/// is released only here; on any other exit, a panic included, it is leaked
+/// and never freed by unwinding.
 fn release(
-    delegate: Retained<MacDelegate>,
+    delegate: ManuallyDrop<Retained<MacDelegate>>,
     channels: Vec<Retained<IOBluetoothRFCOMMChannel>>,
     all_confirmed: bool,
 ) {
@@ -247,9 +252,17 @@ fn release(
         drop(channel);
     }
     if all_confirmed {
-        drop(delegate);
-    } else {
-        std::mem::forget(delegate);
+        drop(ManuallyDrop::into_inner(delegate));
+    }
+    // Otherwise `delegate` goes out of scope as `ManuallyDrop`: leaked.
+}
+
+/// Ends the delegate's data stream when dropped, unwinding included.
+struct EndDataOnDrop(Retained<MacDelegate>);
+
+impl Drop for EndDataOnDrop {
+    fn drop(&mut self) {
+        self.0.end_data();
     }
 }
 
@@ -489,7 +502,8 @@ fn open_channel(
 
 /// An open channel and what must outlive it.
 struct Session {
-    delegate: Retained<MacDelegate>,
+    /// Released only by [`release`]; leaked on any other path.
+    delegate: ManuallyDrop<Retained<MacDelegate>>,
     channel: Retained<IOBluetoothRFCOMMChannel>,
     retired: Vec<Retained<IOBluetoothRFCOMMChannel>>,
     /// Some open attempt failed: the framework may hold a channel object
@@ -513,7 +527,8 @@ fn connect(
         .map(|(_, d)| d)
         .ok_or_else(|| Error::OpenError(format!("{} is no longer paired", chosen.name)))?;
     let channel_id = select_channel(&saved_records(&device))?;
-    let delegate = MacDelegate::new(data);
+    // Never dropped by unwinding: see `release`.
+    let delegate = ManuallyDrop::new(MacDelegate::new(data));
     let mut retired = Vec::new();
     match open_channel(&device, &delegate, channel_id, began, &mut retired) {
         Ok((channel, failed_attempts)) => {
@@ -566,6 +581,11 @@ fn worker(
         had_failure,
         _device,
     } = session;
+    // If anything below panics, the delegate is leaked (see `release`), but
+    // its data sender must still be dropped so `read` sees the end. This
+    // extra reference only delays the delegate's release; it never frees it
+    // early, because the `ManuallyDrop` one is still held.
+    let _end_data = EndDataOnDrop(Retained::clone(&*delegate));
     let mut written = false;
     'serve: loop {
         pump(SLICE, || delegate.closed());
@@ -639,8 +659,48 @@ pub struct MacTransport {
     worker: Option<JoinHandle<()>>,
     /// The worker's result, sent as it ends.
     done: Receiver<Result<(), Error>>,
+    state: LinkState,
+}
+
+/// What the caller's side of a [`MacTransport`] knows about the link. Plain
+/// data, kept apart from the worker so its rules can be tested alone.
+#[derive(Debug, Default)]
+struct LinkState {
     start_byte_written: bool,
     closed: bool,
+    /// Why the link was given up (a start-byte write that timed out).
+    failed: Option<String>,
+}
+
+impl LinkState {
+    /// May `read` go on? `describe` names the link in messages.
+    fn check_read(&self, describe: &str) -> Result<(), Error> {
+        if self.closed {
+            Err(Error::Disconnected(format!("{describe} is closed")))
+        } else if let Some(reason) = &self.failed {
+            Err(Error::Disconnected(reason.clone()))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Claim the one start-byte write, or say why not. Once claimed, it is
+    /// never given again, whatever the write's outcome.
+    fn claim_write(&mut self, describe: &str) -> Result<(), Error> {
+        if self.start_byte_written {
+            return Err(Error::OpenError(
+                "the start byte has already been written".to_string(),
+            ));
+        }
+        self.check_read(describe)?;
+        self.start_byte_written = true;
+        Ok(())
+    }
+
+    /// Give the link up: later reads fail with `Disconnected`.
+    fn fail(&mut self, reason: String) {
+        self.failed.get_or_insert(reason);
+    }
 }
 
 // `Transport` requires `Send`; it must hold without any `unsafe impl`.
@@ -679,8 +739,7 @@ impl MacTransport {
                 pending_at: 0,
                 worker: Some(handle),
                 done,
-                start_byte_written: false,
-                closed: false,
+                state: LinkState::default(),
             }),
             Ok(Err(e)) => {
                 // The worker returns right after answering.
@@ -700,10 +759,6 @@ impl MacTransport {
         }
     }
 
-    fn closed_error(&self) -> Error {
-        Error::Disconnected(format!("{} is closed", self.describe()))
-    }
-
     /// Copy from the pending block into `buf`; returns the count.
     fn take_pending(&mut self, buf: &mut [u8]) -> usize {
         let tail = &self.pending[self.pending_at..];
@@ -720,9 +775,7 @@ impl MacTransport {
 
 impl Transport for MacTransport {
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, Error> {
-        if self.closed {
-            return Err(self.closed_error());
-        }
+        self.state.check_read(&self.describe())?;
         if buf.is_empty() {
             return Ok(0);
         }
@@ -758,18 +811,15 @@ impl Transport for MacTransport {
     }
 
     /// Refuses a second call with [`Error::OpenError`], as
-    /// `SerialTransport` does.
+    /// `SerialTransport` does. The byte is written at most once.
+    ///
+    /// If the worker does not answer within 5 s, this returns
+    /// [`Error::Disconnected`] and the transport is failed: the byte may or
+    /// may not have been sent (the worker may still send it), later `read`
+    /// calls return `Disconnected`, and no write is tried again.
     fn write_start_byte(&mut self) -> Result<(), Error> {
-        if self.start_byte_written {
-            return Err(Error::OpenError(
-                "the start byte has already been written".to_string(),
-            ));
-        }
-        if self.closed {
-            return Err(self.closed_error());
-        }
-        // Set before writing: even a failed write is never tried again.
-        self.start_byte_written = true;
+        let describe = self.describe();
+        self.state.claim_write(&describe)?;
         let ended = || Error::Disconnected("the Bluetooth thread has ended".to_string());
         let (reply_tx, reply_rx) = mpsc::channel();
         self.commands
@@ -779,10 +829,15 @@ impl Transport for MacTransport {
             .map_err(|_| ended())?;
         match reply_rx.recv_timeout(WRITE_WAIT) {
             Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(Error::Disconnected(format!(
-                "writing the start byte did not finish within {} s",
-                WRITE_WAIT.as_secs()
-            ))),
+            Err(RecvTimeoutError::Timeout) => {
+                let reason = format!(
+                    "writing the start byte did not finish within {} s; \
+                     it may or may not have been sent",
+                    WRITE_WAIT.as_secs()
+                );
+                self.state.fail(reason.clone());
+                Err(Error::Disconnected(reason))
+            }
             Err(RecvTimeoutError::Disconnected) => Err(ended()),
         }
     }
@@ -792,10 +847,10 @@ impl Transport for MacTransport {
     /// return), it is abandoned and the result is `Ok`: the transport is
     /// closed from the caller's side.
     fn close(&mut self) -> Result<(), Error> {
-        if self.closed {
+        if self.state.closed {
             return Ok(());
         }
-        self.closed = true;
+        self.state.closed = true;
         self.pending.clear();
         self.pending_at = 0;
         if let Some(commands) = self.commands.take() {
@@ -850,6 +905,52 @@ mod tests {
         // end at about 16 s, so it is not made.
         let after_two = secs(1.0 + 3.0 + 2.0 + 3.0);
         assert_eq!(next_wait(2, after_two), None);
+    }
+
+    #[test]
+    fn a_timed_out_write_fails_the_link() {
+        let mut state = LinkState::default();
+        assert_eq!(state.check_read("x (direct)"), Ok(()));
+        assert_eq!(state.claim_write("x (direct)"), Ok(()));
+        state.fail("write timed out".to_string());
+        assert_eq!(
+            state.check_read("x (direct)"),
+            Err(Error::Disconnected("write timed out".to_string()))
+        );
+        // The one write is spent: refused as a second write.
+        assert!(matches!(
+            state.claim_write("x (direct)"),
+            Err(Error::OpenError(_))
+        ));
+    }
+
+    #[test]
+    fn a_failed_or_closed_link_gives_no_write() {
+        let mut failed = LinkState::default();
+        failed.fail("gone".to_string());
+        assert_eq!(
+            failed.claim_write("x (direct)"),
+            Err(Error::Disconnected("gone".to_string()))
+        );
+        assert!(!failed.start_byte_written);
+        let mut closed = LinkState {
+            closed: true,
+            ..LinkState::default()
+        };
+        assert_eq!(
+            closed.claim_write("x (direct)"),
+            Err(Error::Disconnected("x (direct) is closed".to_string()))
+        );
+        assert!(!closed.start_byte_written);
+        // A second write after a normal one is refused as SerialTransport does.
+        let mut once = LinkState::default();
+        assert_eq!(once.claim_write("x (direct)"), Ok(()));
+        assert_eq!(
+            once.claim_write("x (direct)"),
+            Err(Error::OpenError(
+                "the start byte has already been written".to_string()
+            ))
+        );
     }
 
     #[test]
