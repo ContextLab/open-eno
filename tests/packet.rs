@@ -1,6 +1,6 @@
 mod common;
 
-use common::{fixture, PushAll};
+use common::{damaged_capture, fixture, PushAll};
 use open_eno::packet::{
     counter_gap, parse_packet, Decoder, Event, PacketKind, Sample, MICROVOLTS_PER_COUNT,
 };
@@ -130,14 +130,7 @@ fn split_invariance() {
 
 #[test]
 fn removed_bytes_are_reported_as_loss() {
-    // The first packet starts at byte 7; packet n is sample n.
-    let bytes = fixture("worn_cues_40s.bin");
-    let at = |n: usize| 7 + 20 * n;
-    let mut damaged = Vec::new();
-    damaged.extend_from_slice(&bytes[..at(1000)]);
-    damaged.extend_from_slice(&bytes[at(1003)..at(5000) + 4]);
-    damaged.extend_from_slice(&bytes[at(5000) + 4 + 30..]);
-
+    let damaged = damaged_capture();
     let mut d = Decoder::new();
     let ev = d.push_all(damaged);
     assert_eq!(lost_of(&ev), vec![(1000, 3), (5000, 2)]);

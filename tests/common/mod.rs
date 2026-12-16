@@ -21,3 +21,16 @@ impl PushAll for Decoder {
         self.push(&bytes)
     }
 }
+
+/// `worn_cues_40s.bin` with bytes removed: packets 1000..1003 and 30 bytes
+/// from inside packet 5000. The first packet starts at byte 7; packet n is
+/// sample n.
+pub fn damaged_capture() -> Vec<u8> {
+    let bytes = fixture("worn_cues_40s.bin");
+    let at = |n: usize| 7 + 20 * n;
+    let mut damaged = Vec::new();
+    damaged.extend_from_slice(&bytes[..at(1000)]);
+    damaged.extend_from_slice(&bytes[at(1003)..at(5000) + 4]);
+    damaged.extend_from_slice(&bytes[at(5000) + 4 + 30..]);
+    damaged
+}
