@@ -2,12 +2,15 @@
 //!
 //! [`read_recording`] decodes `raw.bin` whole. [`replay`] gives the same
 //! samples as [`Chunk`]s, optionally at the speed they were recorded. A
-//! recording holds no arrival times of the chunks, so the time of a replayed
-//! chunk is `started_unix + first_sample / sample_rate`.
+//! chunk's time is the host time of its first sample from `clock.jsonl`
+//! (interpolated between its lines, extrapolated at 250 samples a second
+//! beyond them, never decreasing); without usable lines it is
+//! `started_unix + first_sample / sample_rate`.
 
 use crate::chunk::{Chunk, Chunker};
+use crate::packet::SAMPLE_RATE;
 use crate::packet::{Decoder, Event};
-use crate::record::{Marker, Meta, FORMAT};
+use crate::record::{ClockPoint, Marker, Meta, FORMAT};
 use std::collections::VecDeque;
 use std::fmt;
 use std::fs::{self, File};
@@ -99,6 +102,61 @@ fn read_markers(dir: &Path) -> Result<Vec<Marker>, ReadError> {
         .collect()
 }
 
+/// The lines of `clock.jsonl`; none if the file is absent. Sample numbers must
+/// increase and times be finite. A last line without a newline that does not
+/// parse was cut short by a crash: it is left out and reported in the second
+/// value. Any other bad line is an error.
+fn read_clock(dir: &Path) -> Result<(Vec<ClockPoint>, Option<String>), ReadError> {
+    let text = match fs::read_to_string(dir.join("clock.jsonl")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), None)),
+        Err(e) => return Err(e.into()),
+    };
+    let mut points: Vec<ClockPoint> = Vec::new();
+    let lines = text.lines().count();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let bad = |what: &str| ReadError::BadMeta(format!("clock.jsonl line {}: {what}", i + 1));
+        let point: ClockPoint = match serde_json::from_str(line) {
+            Ok(p) => p,
+            Err(_) if i + 1 == lines && !text.ends_with('\n') => {
+                return Ok((points, Some(format!("line {}: cut short", i + 1))));
+            }
+            Err(e) => return Err(bad(&e.to_string())),
+        };
+        if !point.unix_time.is_finite() {
+            return Err(bad("unix_time is not finite"));
+        }
+        if points.last().is_some_and(|l| point.sample <= l.sample) {
+            return Err(bad("sample not after the line before"));
+        }
+        points.push(point);
+    }
+    Ok((points, None))
+}
+
+/// Host time of `sample`: interpolated between clock lines, extrapolated at
+/// 250 samples a second beyond the first and last. Without lines, nominal
+/// from `started_unix`.
+fn time_of(points: &[ClockPoint], started_unix: f64, rate: f64, sample: u64) -> f64 {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return started_unix + sample as f64 / rate;
+    };
+    let from = |p: &ClockPoint| p.unix_time + (sample as f64 - p.sample as f64) / SAMPLE_RATE;
+    if sample <= first.sample {
+        return from(first);
+    }
+    if sample >= last.sample {
+        return from(last);
+    }
+    let k = points.partition_point(|p| p.sample <= sample);
+    let (a, b) = (&points[k - 1], &points[k]);
+    let f = (sample - a.sample) as f64 / (b.sample - a.sample) as f64;
+    a.unix_time + f * (b.unix_time - a.unix_time)
+}
+
 /// Read the whole recording in `dir`.
 pub fn read_recording(dir: &Path) -> Result<Recording, ReadError> {
     let meta = read_meta(dir)?;
@@ -135,6 +193,9 @@ pub struct Replay {
     file: File,
     meta: Meta,
     markers: Vec<Marker>,
+    clock: Vec<ClockPoint>,
+    clock_error: Option<String>,
+    last_time: f64,
     chunker: Chunker,
     realtime: bool,
     began: Option<Instant>,
@@ -153,11 +214,15 @@ pub fn replay(dir: &Path, realtime: bool, samples_per_chunk: usize) -> Result<Re
     }
     let meta = read_meta(dir)?;
     let markers = read_markers(dir)?;
+    let (clock, clock_error) = read_clock(dir)?;
     let file = open_required(&dir.join("raw.bin"))?;
     Ok(Replay {
         file,
         meta,
         markers,
+        clock,
+        clock_error,
+        last_time: f64::NEG_INFINITY,
         chunker: Chunker::new(samples_per_chunk),
         realtime,
         began: None,
@@ -175,14 +240,27 @@ impl Replay {
         &self.markers
     }
 
+    /// What was left out of `clock.jsonl` (for example `line 3: cut short`);
+    /// `None` when the file was whole or absent.
+    pub fn clock_error(&self) -> Option<&str> {
+        self.clock_error.as_deref()
+    }
+
     /// Seconds after the recording's start at which the last row of `chunk`
     /// was sampled.
     fn due(&self, chunk: &Chunk) -> f64 {
         (chunk.first_sample + chunk.data.len() as u64) as f64 / self.meta.sample_rate
     }
 
-    fn stamp(&self, mut chunk: Chunk) -> Chunk {
-        chunk.time = self.meta.started_unix + chunk.first_sample as f64 / self.meta.sample_rate;
+    fn stamp(&mut self, mut chunk: Chunk) -> Chunk {
+        let t = time_of(
+            &self.clock,
+            self.meta.started_unix,
+            self.meta.sample_rate,
+            chunk.first_sample,
+        );
+        self.last_time = t.max(self.last_time);
+        chunk.time = self.last_time;
         chunk
     }
 

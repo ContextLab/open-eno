@@ -92,7 +92,6 @@ fn replay_without_waiting_yields_the_same_rows_in_chunks() {
     assert_eq!(rows, decoded_rows(&input));
     assert!(chunks.windows(2).all(|w| w[0].time <= w[1].time));
     assert_eq!(chunks[0].first_sample, 0);
-    assert!((chunks[0].time - STARTED).abs() < 1e-9);
 }
 
 #[test]
@@ -129,4 +128,63 @@ fn damaged_meta_json_is_bad_meta() {
     std::fs::write(dir.join("raw.bin"), b"").unwrap();
     std::fs::write(dir.join("meta.json"), b"{\"format\": \"something else\"}").unwrap();
     assert!(matches!(read_recording(&dir), Err(ReadError::BadMeta(_))));
+}
+
+/// Pieces of 400 bytes (20 packets, 0.08 s of samples) arrive 0.08 s apart.
+fn write_paced(dir: &Path, bytes: &[u8], start: f64) {
+    let mut writer = RecordingWriter::create(dir, None, start).unwrap();
+    for (i, piece) in bytes.chunks(400).enumerate() {
+        writer.write(piece, start + 0.08 * (i + 1) as f64);
+    }
+    writer.close().unwrap();
+}
+
+#[test]
+fn damaged_capture_counts_lost_samples_in_positions() {
+    let input = common::damaged_capture();
+    let dir = TempDir::new("replay-damaged");
+    write_recording(&dir, &input);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.meta.samples, 9996);
+    assert_eq!(rec.meta.lost, 5);
+    assert_eq!(rec.data.len(), 9991);
+    assert_eq!(rec.lost_runs, vec![(1000, 3), (5000, 2)]);
+}
+
+#[test]
+fn replayed_chunk_times_follow_clock_jsonl() {
+    let input = fixture("start_6s.bin");
+    let start = 1_795_000_100.0;
+    let dir = TempDir::new("replay-clock");
+    write_paced(&dir, &input, start);
+    let chunks: Vec<_> = replay(&dir, false, 25).unwrap().collect();
+    assert!(chunks.windows(2).all(|w| w[0].time <= w[1].time));
+    for c in &chunks {
+        let expected = start + c.first_sample as f64 / 250.0;
+        assert!(
+            (c.time - expected).abs() < 0.05,
+            "chunk at sample {}: {} vs {}",
+            c.first_sample,
+            c.time,
+            expected
+        );
+    }
+    // The times come from the clock file, not from started_unix alone.
+    let first = &chunks[0];
+    assert!((first.time - start).abs() > 1e-9);
+}
+
+#[test]
+fn replay_without_clock_jsonl_uses_nominal_times() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("replay-noclock");
+    write_paced(&dir, &input, STARTED);
+    std::fs::remove_file(dir.join("clock.jsonl")).unwrap();
+    let replay = replay(&dir, false, 25).unwrap();
+    assert!(replay.clock_error().is_none());
+    let chunks: Vec<_> = replay.collect();
+    assert_eq!(chunks.len(), 57);
+    for c in &chunks {
+        assert_eq!(c.time, STARTED + c.first_sample as f64 / 250.0);
+    }
 }

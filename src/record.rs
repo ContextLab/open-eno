@@ -54,7 +54,8 @@ pub struct Meta {
     /// False until `close` has run; a recording that was never closed keeps
     /// `false` and its `samples` and `lost` are those of the start (0).
     pub finished: bool,
-    /// Samples received (lost ones not counted).
+    /// Sample positions: the index the next sample would get, so lost
+    /// samples are counted. Samples received is `samples - lost`.
     pub samples: u64,
     /// Samples lost, from counter gaps.
     pub lost: u64,
@@ -119,7 +120,7 @@ pub struct RecordingWriter {
     clock_file: File,
     decoder: Decoder,
     clock: ClockModel,
-    /// Samples received so far.
+    /// Samples received so far (lost ones not counted).
     received: u64,
     /// Sample of the next periodic clock line; `None` before the first.
     next_clock_line: Option<u64>,
@@ -258,7 +259,7 @@ impl RecordingWriter {
             return Err(e);
         }
         self.meta.finished = true;
-        self.meta.samples = self.received;
+        self.meta.samples = end;
         self.meta.lost = self.decoder.lost();
         write_meta(&self.dir, &self.meta)?;
         Ok(self.meta)
