@@ -73,6 +73,12 @@ impl Chunker {
         done
     }
 
+    /// Index the next sample will get (samples decoded plus samples lost),
+    /// including rows not yet cut into a chunk.
+    pub fn samples(&self) -> u64 {
+        self.decoder.samples()
+    }
+
     /// The partial last chunk, if any rows are waiting.
     pub fn finish(&mut self) -> Option<Chunk> {
         if self.rows.is_empty() {
