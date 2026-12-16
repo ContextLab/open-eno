@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod temp;
 
 use open_eno::packet::{Decoder, Event};
 use std::path::PathBuf;

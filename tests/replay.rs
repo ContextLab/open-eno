@@ -1,0 +1,132 @@
+//! Tests for reading a recording folder back, using real captured bytes.
+
+mod common;
+
+use common::temp::TempDir;
+use common::{fixture, PushAll};
+use open_eno::packet::{Decoder, Event};
+use open_eno::record::RecordingWriter;
+use open_eno::replay::{read_recording, replay, ReadError};
+use std::path::Path;
+use std::time::Instant;
+
+const STARTED: f64 = 1_795_000_000.25;
+
+fn write_recording(dir: &Path, bytes: &[u8]) {
+    let mut writer = RecordingWriter::create(dir, Some("P01"), STARTED).unwrap();
+    for (i, piece) in bytes.chunks(400).enumerate() {
+        if i == 10 {
+            writer.mark("first", STARTED + 1.0);
+        }
+        if i == 40 {
+            writer.mark("second", STARTED + 4.0);
+        }
+        writer.write(piece, STARTED + 0.5 + i as f64 * 0.1);
+    }
+    writer.close().unwrap();
+}
+
+fn decoded_rows(bytes: &[u8]) -> Vec<[f64; 4]> {
+    Decoder::new()
+        .push_all(bytes.to_vec())
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Sample(s) => Some(s.microvolts),
+            Event::Lost { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn read_recording_returns_the_decoder_rows_and_both_markers() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("replay-read");
+    write_recording(&dir, &input);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 1409);
+    assert_eq!(rec.data, decoded_rows(&input));
+    assert_eq!(rec.markers.len(), 2);
+    assert_eq!(rec.markers[0].label, "first");
+    assert_eq!(rec.markers[1].label, "second");
+    assert!(rec.markers[0].sample < rec.markers[1].sample);
+    assert!(rec.lost_runs.is_empty());
+    assert!(rec.meta.finished);
+    assert_eq!(rec.meta.samples, 1409);
+}
+
+#[test]
+fn read_recording_reports_lost_runs() {
+    let input = common::damaged_capture();
+    let dir = TempDir::new("replay-lost");
+    write_recording(&dir, &input);
+    let rec = read_recording(&dir).unwrap();
+    let mut decoder = Decoder::new();
+    let expected: Vec<(u64, u64)> = decoder
+        .push(&input)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Lost { at_index, count } => Some((at_index, count)),
+            Event::Sample(_) => None,
+        })
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(rec.lost_runs, expected);
+    assert_eq!(rec.meta.lost, decoder.lost());
+    assert_eq!(rec.data.len() as u64 + rec.meta.lost, decoder.samples());
+}
+
+#[test]
+fn replay_without_waiting_yields_the_same_rows_in_chunks() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("replay-fast");
+    write_recording(&dir, &input);
+    let replay = replay(&dir, false, 25).unwrap();
+    assert_eq!(replay.meta().samples, 1409);
+    assert_eq!(replay.markers().len(), 2);
+    let chunks: Vec<_> = replay.collect();
+    assert!(chunks.iter().all(|c| c.data.len() <= 25));
+    assert!(chunks[..chunks.len() - 1]
+        .iter()
+        .all(|c| c.data.len() == 25));
+    let rows: Vec<[f64; 4]> = chunks.iter().flat_map(|c| c.data.clone()).collect();
+    assert_eq!(rows, decoded_rows(&input));
+    assert!(chunks.windows(2).all(|w| w[0].time <= w[1].time));
+    assert_eq!(chunks[0].first_sample, 0);
+    assert!((chunks[0].time - STARTED).abs() < 1e-9);
+}
+
+#[test]
+fn realtime_replay_of_two_seconds_takes_about_two_seconds() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("replay-realtime");
+    write_recording(&dir, &input);
+    let replay = replay(&dir, true, 25).unwrap();
+    let started = Instant::now();
+    // 20 chunks of 25 samples = 500 samples = 2 s at 250 Hz.
+    let chunks: Vec<_> = replay.take(20).collect();
+    let took = started.elapsed().as_secs_f64();
+    assert_eq!(chunks.len(), 20);
+    assert!((1.8..=2.6).contains(&took), "took {took} s");
+}
+
+#[test]
+fn folder_without_meta_json_is_missing() {
+    let dir = TempDir::new("replay-missing");
+    std::fs::write(dir.join("raw.bin"), fixture("start_6s.bin")).unwrap();
+    match read_recording(&dir) {
+        Err(ReadError::Missing(p)) => assert!(p.ends_with("meta.json")),
+        other => panic!("expected Missing, got {:?}", other.err()),
+    }
+    match replay(&dir, false, 25) {
+        Err(ReadError::Missing(p)) => assert!(p.ends_with("meta.json")),
+        other => panic!("expected Missing, got {:?}", other.err()),
+    }
+}
+
+#[test]
+fn damaged_meta_json_is_bad_meta() {
+    let dir = TempDir::new("replay-badmeta");
+    std::fs::write(dir.join("raw.bin"), b"").unwrap();
+    std::fs::write(dir.join("meta.json"), b"{\"format\": \"something else\"}").unwrap();
+    assert!(matches!(read_recording(&dir), Err(ReadError::BadMeta(_))));
+}

@@ -1,0 +1,266 @@
+//! A recording folder, written from the raw byte stream.
+//!
+//! The folder holds `raw.bin` (every byte passed to [`RecordingWriter::write`],
+//! exactly as received), `meta.json` ([`Meta`]), `markers.jsonl` (one
+//! [`Marker`] per line), `clock.jsonl` (about one `{"sample", "unix_time"}`
+//! line a second) and, once the BDF+ export exists, `recording.bdf`.
+//! `raw.bin` with `meta.json` is the source of truth; the rest is derived.
+//!
+//! `raw.bin`, `markers.jsonl` and `clock.jsonl` are written on every call, so a
+//! crash loses at most the call in progress. `meta.json` says
+//! `"finished": false` from the start and is rewritten by
+//! [`RecordingWriter::close`]. A folder that already holds any of the five
+//! files is refused with [`io::ErrorKind::AlreadyExists`], and nothing in it
+//! is changed.
+//!
+//! The writing methods return no error: the first I/O error is kept, later
+//! writes are skipped, and `close` returns it.
+//!
+//! Sample numbers are in the recording's own frame: sample 0 is the first
+//! sample the decoder emits from `raw.bin`, the same index
+//! [`crate::replay`] gives; lost samples count.
+
+use crate::packet::{Decoder, Event, CHANNELS, MICROVOLTS_PER_COUNT, SAMPLE_RATE};
+use crate::timing::ClockModel;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// Every file a recording folder can hold.
+pub const FILES: [&str; 5] = [
+    "raw.bin",
+    "meta.json",
+    "markers.jsonl",
+    "clock.jsonl",
+    "recording.bdf",
+];
+
+/// Value of [`Meta::format`].
+pub const FORMAT: &str = "open-eno-recording";
+
+/// The contents of `meta.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    pub format: String,
+    pub version: u32,
+    pub device: String,
+    pub sample_rate: f64,
+    pub channels: Vec<String>,
+    pub microvolts_per_count: f64,
+    pub participant: Option<String>,
+    /// Seconds since the Unix epoch at the start of the recording.
+    pub started_unix: f64,
+    /// False until `close` has run; a recording that was never closed keeps
+    /// `false` and its `samples` and `lost` are those of the start (0).
+    pub finished: bool,
+    /// Samples received (lost ones not counted).
+    pub samples: u64,
+    /// Samples lost, from counter gaps.
+    pub lost: u64,
+    pub library_version: String,
+}
+
+impl Meta {
+    fn new(participant: Option<&str>, started_unix: f64) -> Meta {
+        Meta {
+            format: FORMAT.to_string(),
+            version: 1,
+            device: "enophone".to_string(),
+            sample_rate: SAMPLE_RATE,
+            channels: CHANNELS.iter().map(|c| c.to_string()).collect(),
+            microvolts_per_count: MICROVOLTS_PER_COUNT,
+            participant: participant.map(str::to_string),
+            started_unix,
+            finished: false,
+            samples: 0,
+            lost: 0,
+            library_version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+}
+
+/// A line of `markers.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub label: String,
+    /// Index the next sample had when the marker was placed (0 is the first
+    /// sample of the recording; lost samples count).
+    pub sample: u64,
+    /// Host time (seconds since the Unix epoch) when it was placed.
+    pub unix_time: f64,
+}
+
+/// A line of `clock.jsonl`: the clock model's host time of one sample.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ClockPoint {
+    pub sample: u64,
+    pub unix_time: f64,
+}
+
+fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
+    let text = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
+    let tmp = dir.join("meta.json.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, dir.join("meta.json"))
+}
+
+/// Create `path`, failing if it exists.
+fn create_new(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Writes a recording folder from the bytes of a live stream.
+pub struct RecordingWriter {
+    dir: PathBuf,
+    meta: Meta,
+    raw: File,
+    markers: File,
+    clock_file: File,
+    decoder: Decoder,
+    clock: ClockModel,
+    /// Samples received so far.
+    received: u64,
+    /// Sample of the next periodic clock line; `None` before the first.
+    next_clock_line: Option<u64>,
+    last_clock_line: Option<(u64, f64)>,
+    error: Option<io::Error>,
+}
+
+impl RecordingWriter {
+    /// Create `dir` (and parents) and the recording's files in it. Fails with
+    /// [`io::ErrorKind::AlreadyExists`], changing nothing, if `dir` already
+    /// holds any of [`FILES`].
+    pub fn create(
+        dir: &Path,
+        participant: Option<&str>,
+        started_unix: f64,
+    ) -> io::Result<RecordingWriter> {
+        fs::create_dir_all(dir)?;
+        for name in FILES {
+            let path = dir.join(name);
+            if path.symlink_metadata().is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} already exists", path.display()),
+                ));
+            }
+        }
+        // `raw.bin` first, with create_new: of two writers started at once in
+        // one folder only one gets past this line.
+        let raw = create_new(&dir.join("raw.bin"))?;
+        let markers = create_new(&dir.join("markers.jsonl"))?;
+        let clock_file = create_new(&dir.join("clock.jsonl"))?;
+        let meta = Meta::new(participant, started_unix);
+        write_meta(dir, &meta)?;
+        Ok(RecordingWriter {
+            dir: dir.to_path_buf(),
+            meta,
+            raw,
+            markers,
+            clock_file,
+            decoder: Decoder::new(),
+            clock: ClockModel::new(),
+            received: 0,
+            next_clock_line: None,
+            last_clock_line: None,
+            error: None,
+        })
+    }
+
+    /// The first error from any write so far.
+    pub fn error(&self) -> Option<&io::Error> {
+        self.error.as_ref()
+    }
+
+    fn keep(&mut self, result: io::Result<()>) {
+        if let Err(e) = result {
+            if self.error.is_none() {
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// Save `bytes`, read at host time `received_at` (seconds since the Unix
+    /// epoch), exactly as received, and keep count of the samples in them.
+    pub fn write(&mut self, bytes: &[u8], received_at: f64) {
+        if self.error.is_none() {
+            let r = self.raw.write_all(bytes);
+            self.keep(r);
+        }
+        let events = self.decoder.push(bytes);
+        // Every sample of the read is observed before any time is taken.
+        for event in &events {
+            if let Event::Sample(s) = event {
+                self.clock.observe(s.index, received_at);
+                self.received += 1;
+            }
+        }
+        if events.is_empty() || !received_at.is_finite() {
+            return;
+        }
+        let end = self.decoder.samples();
+        let step = SAMPLE_RATE as u64;
+        let mut next = match self.next_clock_line {
+            Some(next) => next,
+            None => {
+                self.write_clock(0);
+                step
+            }
+        };
+        while next < end {
+            self.write_clock(next);
+            next += step;
+        }
+        self.next_clock_line = Some(next);
+    }
+
+    fn write_clock(&mut self, sample: u64) {
+        // Never earlier than the line before.
+        let floor = self.last_clock_line.map_or(f64::NEG_INFINITY, |(_, t)| t);
+        let unix_time = self.clock.time_of(sample).max(floor);
+        self.last_clock_line = Some((sample, unix_time));
+        if self.error.is_none() {
+            let line = ClockPoint { sample, unix_time };
+            let r = serde_json::to_string(&line)
+                .map_err(io::Error::other)
+                .and_then(|text| writeln!(self.clock_file, "{text}"));
+            self.keep(r);
+        }
+    }
+
+    /// Place a marker at the next sample index, seen at host time
+    /// `unix_time`; returns that sample number.
+    pub fn mark(&mut self, label: &str, unix_time: f64) -> u64 {
+        let sample = self.decoder.samples();
+        if self.error.is_none() {
+            let marker = Marker {
+                label: label.to_string(),
+                sample,
+                unix_time,
+            };
+            let r = serde_json::to_string(&marker)
+                .map_err(io::Error::other)
+                .and_then(|text| writeln!(self.markers, "{text}"));
+            self.keep(r);
+        }
+        sample
+    }
+
+    /// Write the last clock line, rewrite `meta.json` with `finished: true`
+    /// and return it. Returns the first write error if there was one.
+    pub fn close(mut self) -> io::Result<Meta> {
+        let end = self.decoder.samples();
+        if self.received > 0 && self.last_clock_line.is_some_and(|(last, _)| last < end) {
+            self.write_clock(end);
+        }
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        self.meta.finished = true;
+        self.meta.samples = self.received;
+        self.meta.lost = self.decoder.lost();
+        write_meta(&self.dir, &self.meta)?;
+        Ok(self.meta)
+    }
+}
