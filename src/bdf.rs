@@ -6,10 +6,12 @@
 //! bytes) per record. The first annotation in every record is the empty
 //! time-keeping one, as EDF+ requires.
 //!
-//! The header's physical range is +-50000 uV against the digital range
-//! -8388608 to 8388608, so a reader's gain is exactly
-//! [`MICROVOLTS_PER_COUNT`] and it recovers microvolts without rounding.
-//! (Counts never reach the declared maximum: 24-bit values stop at 8388607.)
+//! The header declares the full 24-bit digital range, -8388608 to 8388607,
+//! against the physical range -50000 to 49999.99 uV (the largest the 8-byte
+//! header field holds). A reader's microvolts therefore differ slightly from
+//! count x [`MICROVOLTS_PER_COUNT`]: by 0 at the digital minimum, about 0.002
+//! uV at zero and at most about 0.004 uV at the digital maximum (the exact
+//! value there is 49999.994 uV). The stored counts are the raw counts.
 //!
 //! Notes on behavior:
 //! * Samples are written by position. Lost samples repeat the previous sample
@@ -39,9 +41,9 @@ const ANNOTATION_BYTES: usize = ANNOTATION_SAMPLES * 3;
 pub const MAX_LABEL_BYTES: usize = 80;
 const DIGITAL_MIN: i32 = -8_388_608;
 const DIGITAL_MAX: i32 = 8_388_607;
-/// Largest value of the digital range in the header (see the module docs).
-const DIGITAL_RANGE_MAX: i32 = 8_388_608;
-const PHYSICAL_RANGE: &str = "50000";
+/// Physical range in the header, as written in its 8-byte fields.
+const PHYSICAL_MIN: &str = "-50000";
+const PHYSICAL_MAX: &str = "49999.99";
 
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -168,7 +170,10 @@ fn position_counts(rec: &Recording) -> io::Result<Vec<[i32; 4]>> {
     Ok(rows)
 }
 
-/// Write `rec` as a BDF+ file at `path`, replacing any file there.
+/// Write `rec` as a BDF+ file at `path`, replacing any file there. The 8-byte
+/// physical maximum `49999.99` makes a reader's microvolts differ from
+/// count x `MICROVOLTS_PER_COUNT` by at most about 0.004 uV (at the positive
+/// full scale, 0 at the negative one, linearly between).
 pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
     let meta = &rec.meta;
     let rate = meta.sample_rate;
@@ -246,17 +251,15 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
 
     let int_min = DIGITAL_MIN.to_string();
     let int_max = DIGITAL_MAX.to_string();
-    let range_max = DIGITAL_RANGE_MAX.to_string();
-    let physical_min = format!("-{PHYSICAL_RANGE}");
     let mut fields: Vec<Vec<Vec<u8>>> = vec![Vec::new(); 10];
     for name in &meta.channels {
         fields[0].push(pad(&format!("EEG {name}"), 16));
         fields[1].push(pad("", 80));
         fields[2].push(pad("uV", 8));
-        fields[3].push(pad(&physical_min, 8));
-        fields[4].push(pad(PHYSICAL_RANGE, 8));
+        fields[3].push(pad(PHYSICAL_MIN, 8));
+        fields[4].push(pad(PHYSICAL_MAX, 8));
         fields[5].push(pad(&int_min, 8));
-        fields[6].push(pad(&range_max, 8));
+        fields[6].push(pad(&int_max, 8));
         fields[7].push(pad("", 80));
         fields[8].push(pad(&spr.to_string(), 8));
         fields[9].push(pad("", 32));

@@ -208,3 +208,24 @@ fn a_failed_export_leaves_the_other_files_whole() {
     assert!(!dir.join("recording.bdf.tmp").exists());
     assert!(read_recording(&dir).is_ok());
 }
+
+#[test]
+fn header_ranges_are_the_24_bit_range_in_microvolts() {
+    let dir = TempDir::new("bdf-ranges");
+    write_recording(&dir, &fixture("start_6s.bin"));
+    let bytes = std::fs::read(dir.join("recording.bdf")).unwrap();
+    let signals = 5;
+    // Per signal: label 16, transducer 80, dimension 8, then the four ranges.
+    let widths = [16usize, 80, 8, 8, 8, 8, 8];
+    let field = |f: usize, s: usize| -> String {
+        let before: usize = widths[..f].iter().map(|w| w * signals).sum();
+        let at = 256 + before + s * widths[f];
+        String::from_utf8(bytes[at..at + widths[f]].to_vec()).unwrap()
+    };
+    for s in 0..4 {
+        assert_eq!(field(3, s), "-50000  ", "physical minimum of signal {s}");
+        assert_eq!(field(4, s), "49999.99", "physical maximum of signal {s}");
+        assert_eq!(field(5, s), "-8388608", "digital minimum of signal {s}");
+        assert_eq!(field(6, s), "8388607 ", "digital maximum of signal {s}");
+    }
+}
