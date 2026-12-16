@@ -6,7 +6,7 @@
 //! cargo run --example rfcomm_probe -- read --seconds N [--address XX-XX-XX-XX-XX-XX]
 //!                                          [--close-connection] [--out FILE]
 //!                                          [--channel 1] [--no-sdp | --sdp-uuid HEX]
-//!                                          [--settle S]
+//!                                          [--settle S] [--worker-thread]
 //! ```
 //!
 //! `list` prints each paired device whose name contains `enophone`
@@ -15,14 +15,22 @@
 //! been refreshed (its last-update date moves), and says whether it was;
 //! `--sdp-uuid 1101` asks only for the Serial Port class. `read` opens the
 //! channel named by the `SPP Dev` serial-port record (or, with `--channel 1`
-//! and no such record, channel 1; see `select_channel`; `--no-sdp` skips the
-//! query and uses the saved records),
+//! and no such record, channel 1; see `select_channel`, which applies the
+//! library's `open_eno::transport::rules::select_channel`; `--no-sdp` skips
+//! the query and uses the saved records),
 //! writes the start byte `0xAA` once, reads for N seconds, closes the channel
 //! and reports what arrived. `--settle S` (0 to 60 seconds, default 0) pumps
 //! the run loop for S seconds before the open. It exists because an open
 //! issued right after program start fails: the framework's own Bluetooth
 //! manager is not yet in its powered-on state, and the open returns
 //! `0xe00002bc`.
+//!
+//! `--worker-thread` runs the whole `read` session (delegate creation,
+//! run-loop pumping, SDP query, open, write, read, close) on a spawned
+//! thread; the main thread only waits for it. Nothing Objective-C crosses
+//! between the threads. It tests whether IOBluetooth delivers the RFCOMM
+//! callbacks to a run loop on a thread other than the main one. The report
+//! ends with how many run-loop slices found no input source on the run loop.
 //!
 //! Safety rules kept by this program: the only byte ever written to the
 //! device is `0xAA`, once per run, and only in `read` (see
@@ -32,7 +40,8 @@
 //!
 //! Exit status: 0 if `read` decoded at least one whole packet, 1 if the
 //! channel opened but no packet arrived, 3 if the open failed, 2 for usage
-//! errors (and on systems other than macOS).
+//! errors, if the worker thread could not be started or panicked, and on
+//! systems other than macOS.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -49,12 +58,13 @@ fn main() {
 mod mac {
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
-    use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker};
     use objc2_foundation::{NSArray, NSDate, NSDefaultRunLoopMode, NSRunLoop};
     use objc2_io_bluetooth::{
         IOBluetoothDevice, IOBluetoothDeviceAsyncCallbacks, IOBluetoothRFCOMMChannel,
@@ -62,6 +72,7 @@ mod mac {
     };
 
     use open_eno::packet::{parse_packet, Decoder, Event};
+    use open_eno::transport::rules::{self, ServiceRecord};
 
     type IOReturn = i32;
 
@@ -69,8 +80,6 @@ mod mac {
     /// The only channel `--channel` accepts (see `select_channel`).
     const DATA_CHANNEL: u8 = 1;
     const DATA_SERVICE_NAME: &str = "SPP Dev";
-    /// The `CSR GAIA` control channel observed on this device: never opened.
-    const CONTROL_CHANNEL: u8 = 2;
     const START_BYTE: u8 = 0xAA;
     const NOT_READY: [u8; 10] = [0xFF, 0x01, 0x00, 0x02, 0x00, 0x0A, 0x10, 0x05, 0x01, 0x00];
     const PACKET_LEN: usize = 20;
@@ -143,7 +152,8 @@ mod mac {
 
     // -------------------------------------------------------------- delegate
 
-    /// State the callbacks fill in. Everything runs on the main thread.
+    /// State the callbacks fill in. Everything runs on the thread that made
+    /// the delegate (the main thread, or the worker with `--worker-thread`).
     #[derive(Default)]
     struct State {
         sdp_status: Cell<Option<IOReturn>>,
@@ -157,8 +167,12 @@ mod mac {
     define_class!(
         // SAFETY: NSObject has no subclassing requirements; ProbeDelegate does
         // not implement Drop.
+        //
+        // No `thread_kind`: the class takes NSObject's (any thread), so the
+        // delegate can be made on the `--worker-thread` thread. Its ivars use
+        // `Cell`/`RefCell`, so the delegate is neither `Send` nor `Sync` and
+        // cannot leave the thread that made it.
         #[unsafe(super(NSObject))]
-        #[thread_kind = MainThreadOnly]
         #[name = "OpenEnoRfcommProbeDelegate"]
         #[ivars = State]
         struct ProbeDelegate;
@@ -227,8 +241,8 @@ mod mac {
     );
 
     impl ProbeDelegate {
-        fn new(mtm: MainThreadMarker) -> Retained<Self> {
-            let this = Self::alloc(mtm).set_ivars(State::default());
+        fn new() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(State::default());
             // SAFETY: NSObject's init.
             unsafe { msg_send![super(this), init] }
         }
@@ -238,8 +252,13 @@ mod mac {
         }
     }
 
-    /// Pump the main run loop in short slices until `done()` or `limit`.
-    /// Returns whether `done()` became true.
+    /// Run-loop slices pumped, and those in which the run loop had no input
+    /// source (`runMode:beforeDate:` returned NO), for the report.
+    static SLICES: AtomicUsize = AtomicUsize::new(0);
+    static EMPTY_SLICES: AtomicUsize = AtomicUsize::new(0);
+
+    /// Pump the current thread's run loop in short slices until `done()` or
+    /// `limit`. Returns whether `done()` became true.
     fn run_loop_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         let run_loop = NSRunLoop::currentRunLoop();
         let end = Instant::now() + limit;
@@ -255,7 +274,9 @@ mod mac {
             let date = NSDate::dateWithTimeIntervalSinceNow(slice.as_secs_f64());
             // SAFETY: the default mode is a valid run-loop mode.
             let ran = run_loop.runMode_beforeDate(unsafe { NSDefaultRunLoopMode }, &date);
+            SLICES.fetch_add(1, Ordering::Relaxed);
             if !ran {
+                EMPTY_SLICES.fetch_add(1, Ordering::Relaxed);
                 // No input sources on the run loop: nothing can arrive, but
                 // keep to the time limit without spinning.
                 std::thread::sleep(slice);
@@ -469,13 +490,13 @@ mod mac {
 
     // ------------------------------------------------------------- commands
 
-    fn list(mtm: MainThreadMarker, sdp_uuid: Option<u16>) -> i32 {
+    fn list(sdp_uuid: Option<u16>) -> i32 {
         let devices = enophones();
         if devices.is_empty() {
             step!("no paired device whose name contains \"enophone\"");
             return EXIT_USAGE;
         }
-        let delegate = ProbeDelegate::new(mtm);
+        let delegate = ProbeDelegate::new();
         for device in &devices {
             let (name, address) = describe(device);
             // SAFETY: plain getter.
@@ -511,6 +532,8 @@ mod mac {
         /// `--settle S`: seconds to pump the run loop before the open, so the
         /// framework's own Bluetooth manager can reach its powered-on state.
         settle: f64,
+        /// `--worker-thread`: run the session on a spawned thread.
+        worker_thread: bool,
     }
 
     fn parse_uuid16(v: &str) -> Result<u16, String> {
@@ -536,6 +559,7 @@ mod mac {
         let mut no_sdp = false;
         let mut sdp_uuid = None;
         let mut settle = 0.0;
+        let mut worker_thread = false;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -559,6 +583,7 @@ mod mac {
                     channel = Some(DATA_CHANNEL);
                 }
                 "--no-sdp" => no_sdp = true,
+                "--worker-thread" => worker_thread = true,
                 "--settle" => {
                     let v = it.next().ok_or("--settle needs a value")?;
                     let s: f64 = v.parse().map_err(|_| format!("bad --settle {v:?}"))?;
@@ -582,6 +607,7 @@ mod mac {
             no_sdp,
             sdp_uuid,
             settle,
+            worker_thread,
         })
         .and_then(|a| {
             if a.no_sdp && a.sdp_uuid.is_some() {
@@ -594,71 +620,76 @@ mod mac {
 
     /// Choose the RFCOMM channel to open, and say which rule chose it.
     ///
-    /// Rules:
-    /// 1. A record named exactly `SPP Dev` with the Serial Port class 0x1101
-    ///    and an RFCOMM channel id: its channel. Refused if that channel is 2
-    ///    (the control channel observed on this device) or is the channel of
-    ///    any listed record whose name contains `GAIA`, and if `--channel 1`
-    ///    was also given and differs.
+    /// The channel and the refusal of channel 2 and of any GAIA record's
+    /// channel come from the library's `rules::select_channel`. This probe
+    /// adds its own, stricter refusals around it:
+    /// 1. A record named `SPP Dev` with the Serial Port class 0x1101 and an
+    ///    RFCOMM channel id: its channel. Refused if `--channel 1` was also
+    ///    given and differs.
     /// 2. Otherwise, only with `--channel 1`: channel 1, the data channel
     ///    observed live on this device and used by the vendor's app and
     ///    BrainFlow. 1 is the only value accepted (enforced in
-    ///    `parse_read_args`), and it is refused if any listed record whose
-    ///    name contains `GAIA` has channel 1.
-    /// 3. Otherwise refuse. Never a GAIA service; never a guessed channel.
+    ///    `parse_read_args`).
+    /// 3. Otherwise refuse; never a guessed channel. And refuse if the
+    ///    library's rule picks a channel other than the one rule 1 or 2
+    ///    names (it would if an `SPP Dev` record without the class 0x1101
+    ///    named another channel).
     fn select_channel(recs: &[Record], flag: Option<u8>) -> Result<(u8, String), String> {
-        let is_gaia = |r: &Record| r.name.to_uppercase().contains("GAIA");
         let spp = recs
             .iter()
-            .find(|r| r.name == DATA_SERVICE_NAME && r.serial_port && !is_gaia(r))
+            .find(|r| r.name.trim() == DATA_SERVICE_NAME && r.serial_port)
             .and_then(|r| r.channel);
-        match (spp, flag) {
-            (Some(c), Some(f)) if c != f => Err(format!(
-                "the {DATA_SERVICE_NAME:?} record names channel {c} but --channel {f} was given; refusing"
-            )),
-            (Some(c), _) if c == CONTROL_CHANNEL => Err(format!(
-                "the {DATA_SERVICE_NAME:?} record names channel {c}, the control channel \
-                 observed on this device; refusing"
-            )),
-            (Some(c), _) => {
-                if let Some(g) = recs.iter().find(|r| is_gaia(r) && r.channel == Some(c)) {
-                    return Err(format!(
-                        "the {DATA_SERVICE_NAME:?} record names channel {c}, which record {:?} \
-                         (GAIA) also has; refusing",
-                        g.name
-                    ));
-                }
-                Ok((
-                    c,
-                    format!(
-                        "rule 1: the {DATA_SERVICE_NAME:?} record with class 0x1101 names channel {c}"
-                    ),
+        let (wanted, rule) = match (spp, flag) {
+            (Some(c), Some(f)) if c != f => {
+                return Err(format!(
+                    "the {DATA_SERVICE_NAME:?} record names channel {c} but --channel {f} was given; refusing"
                 ))
             }
+            (Some(c), _) => (
+                c,
+                format!(
+                    "rule 1: the {DATA_SERVICE_NAME:?} record with class 0x1101 names channel {c}"
+                ),
+            ),
             (None, Some(f)) => {
                 assert_eq!(f, DATA_CHANNEL, "only channel 1 may be given");
-                if let Some(g) = recs.iter().find(|r| is_gaia(r) && r.channel == Some(f)) {
-                    return Err(format!(
-                        "--channel {f} refused: record {:?} (GAIA) has channel {f}",
-                        g.name
-                    ));
-                }
-                Ok((
+                (
                     f,
-                    format!(
-                        "rule 2: --channel {f} override (no {DATA_SERVICE_NAME:?} record; \
-                         no GAIA record has channel {f})"
-                    ),
+                    format!("rule 2: --channel {f} override (no {DATA_SERVICE_NAME:?} record)"),
+                )
+            }
+            (None, None) => {
+                return Err(format!(
+                    "no {DATA_SERVICE_NAME:?} record with class 0x1101 and an RFCOMM channel, \
+                     and no --channel 1; refusing to open anything"
                 ))
             }
-            (None, None) => Err(format!(
-                "no {DATA_SERVICE_NAME:?} record with class 0x1101 and an RFCOMM channel, \
-                 and no --channel 1; refusing to open anything"
-            )),
+        };
+        let service_records: Vec<ServiceRecord> = recs
+            .iter()
+            .map(|r| ServiceRecord {
+                name: r.name.clone(),
+                rfcomm_channel: r.channel,
+            })
+            .collect();
+        let chosen = rules::select_channel(&service_records).map_err(|e| e.to_string())?;
+        if chosen != wanted {
+            return Err(format!(
+                "the library's channel rule chose channel {chosen}, not channel {wanted} ({rule}); refusing"
+            ));
         }
+        Ok((
+            chosen,
+            format!("{rule}; accepted by rules::select_channel (not 2, no GAIA record has it)"),
+        ))
     }
 
-    fn read(mtm: MainThreadMarker, args: ReadArgs) -> i32 {
+    fn read(args: ReadArgs) -> i32 {
+        step!(
+            "session on thread {:?} (main thread: {})",
+            std::thread::current().name().unwrap_or("unnamed"),
+            MainThreadMarker::new().is_some()
+        );
         let mut devices = enophones();
         if let Some(want) = &args.address {
             let want = normalize_address(want);
@@ -680,7 +711,7 @@ mod mac {
             }
         };
         let (name, address) = describe(&device);
-        let delegate = ProbeDelegate::new(mtm);
+        let delegate = ProbeDelegate::new();
         let state = delegate.ivars();
 
         // SAFETY: plain getter.
@@ -796,6 +827,11 @@ mod mac {
         let bytes = state.bytes.borrow();
         let arrivals = state.arrivals.borrow();
         report(&bytes, &arrivals, write_time);
+        step!(
+            "run-loop slices with no input source on this thread's run loop: {} of {}",
+            EMPTY_SLICES.load(Ordering::Relaxed),
+            SLICES.load(Ordering::Relaxed)
+        );
         if let Some(path) = &args.out {
             match std::fs::write(path, &*bytes) {
                 Ok(()) => step!("saved {} raw bytes to {path}", bytes.len()),
@@ -884,28 +920,48 @@ mod mac {
         eprintln!(
             "usage: rfcomm_probe list [--sdp-uuid HEX]\n       rfcomm_probe read --seconds N \
              [--address XX-XX-XX-XX-XX-XX] [--close-connection] [--out FILE]\n                \
-             [--channel 1] [--no-sdp | --sdp-uuid HEX] [--settle S]"
+             [--channel 1] [--no-sdp | --sdp-uuid HEX] [--settle S] [--worker-thread]"
         );
         EXIT_USAGE
     }
 
+    /// `read --worker-thread`: the whole session runs on a spawned thread;
+    /// this (main) thread only joins it. Only the arguments go in and only
+    /// the exit status comes out.
+    fn read_on_worker(args: ReadArgs) -> i32 {
+        let spawned = std::thread::Builder::new()
+            .name("rfcomm_probe worker".to_string())
+            .spawn(move || read(args));
+        match spawned {
+            Err(e) => {
+                step!("could not start the worker thread: {e}");
+                EXIT_USAGE
+            }
+            Ok(handle) => handle.join().unwrap_or_else(|_| {
+                step!("the worker thread panicked");
+                EXIT_USAGE
+            }),
+        }
+    }
+
     pub fn run() -> i32 {
         start();
-        let Some(mtm) = MainThreadMarker::new() else {
+        if MainThreadMarker::new().is_none() {
             eprintln!("rfcomm_probe must run on the main thread");
             return EXIT_USAGE;
-        };
+        }
         let args: Vec<String> = std::env::args().skip(1).collect();
         match args.first().map(String::as_str) {
             Some("list") => match parse_list_args(&args[1..]) {
-                Ok(u) => list(mtm, u),
+                Ok(u) => list(u),
                 Err(e) => {
                     eprintln!("rfcomm_probe: {e}");
                     usage()
                 }
             },
             Some("read") => match parse_read_args(&args[1..]) {
-                Ok(a) => read(mtm, a),
+                Ok(a) if a.worker_thread => read_on_worker(a),
+                Ok(a) => read(a),
                 Err(e) => {
                     eprintln!("rfcomm_probe: {e}");
                     usage()
