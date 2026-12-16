@@ -158,7 +158,7 @@ def connect(port: str) -> Headset:
     """Open the headset on the serial port `port`."""
 
 def replay(directory: str | os.PathLike[str], realtime: bool = False) -> Replay:
-    """Open the recording in `directory` as chunks of 25 samples."""
+    """Open the recording in `directory` as chunks of 25 samples; the last chunk can be shorter."""
 
 def read_recording(directory: str | os.PathLike[str]) -> RecordingData:
     """Read the whole recording in `directory`."""

@@ -29,14 +29,19 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: astral-sh/setup-uv@v6
-      - name: cargo fmt
-        run: cargo fmt --check
-      - name: cargo clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: cargo test
-        run: cargo test --all-features
       - name: uv sync
         run: uv sync --all-groups
+      - name: cargo fmt
+        run: cargo fmt --check
+      # The pyo3 build of the next two steps uses the interpreter uv sync made.
+      - name: cargo clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+      - name: cargo test
+        run: cargo test --all-features
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
       - name: pytest
         run: uv run pytest
       - name: ruff check

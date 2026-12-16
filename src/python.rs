@@ -606,8 +606,8 @@ fn connect(py: Python<'_>, port: String) -> PyResult<PyHeadset> {
     })
 }
 
-/// Open the recording in `directory` as chunks of 25 samples. With
-/// `realtime`, each chunk is released when it is due.
+/// Open the recording in `directory` as chunks of 25 samples; the last chunk
+/// can be shorter. With `realtime`, each chunk is released when it is due.
 #[pyfunction]
 #[pyo3(signature = (directory, realtime = false))]
 fn replay(py: Python<'_>, directory: PathBuf, realtime: bool) -> PyResult<PyReplay> {
