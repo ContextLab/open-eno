@@ -1,0 +1,44 @@
+[package]
+name = "open-eno"
+version = "0.0.1"
+edition = "2021"
+description = "Platform independent library for streaming and recording enophone EEG data"
+license = "MIT"
+
+[lib]
+name = "open_eno"
+path = "src/lib.rs"
+# cdylib: the Python extension module (feature `python`); rlib: the Rust library.
+# maturin finds the extension only through a cdylib target. Without the
+# `python` feature the cdylib holds no Python code.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+numpy = { version = "0.30.0", optional = true }
+pyo3 = { version = "0.30.1", optional = true }
+serialport = { version = "4.10.1", default-features = false, optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+
+[features]
+# Live connection to the headset over a serial port.
+serial = ["dep:serialport"]
+# Python bindings (the `open_eno._core` extension module, built by maturin).
+python = ["serial", "dep:pyo3", "dep:numpy", "dep:pyo3-build-config"]
+
+# Pseudo-terminals for the serial transport tests (tests/common/pty_device.rs).
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.30.1", features = ["term", "fs"] }
+
+[[example]]
+name = "hardware_check"
+required-features = ["serial"]
+
+[build-dependencies]
+pyo3-build-config = { version = "0.30.1", optional = true }
+
+# The RFCOMM probe (examples/rfcomm_probe.rs) talks to IOBluetooth directly.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDate", "NSObjCRuntime", "NSObject", "NSRunLoop", "NSString"] }
+objc2-io-bluetooth = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-foundation", "Bluetooth", "IOBluetoothDevice", "IOBluetoothObject", "IOBluetoothRFCOMMChannel", "IOBluetoothSDPServiceRecord", "IOBluetoothSDPUUID", "IOBluetoothUserLib"] }

@@ -1,0 +1,375 @@
+//! BDF+ (24-bit EDF+) export of a recording.
+//!
+//! Layout: one data record per second, so the sample rate must be a whole
+//! number of Hz; four EEG signals (`EEG A2`, `EEG A1`, `EEG C4`, `EEG C3`) of
+//! the raw 24-bit counts, and a `BDF Annotations` signal of 40 samples (120
+//! bytes) per record. The first annotation in every record is the empty
+//! time-keeping one, as EDF+ requires.
+//!
+//! The header declares, for each EEG signal, the digital range -7864320 to
+//! 7864320 against the physical range -46875 to 46875 uV. One count is
+//! 3125 / 524288 uV exactly, so a reader's gain is exactly
+//! [`MICROVOLTS_PER_COUNT`], its offset is zero, and every field fits its
+//! 8 characters. The stored values are the raw counts, unchanged: a count
+//! beyond +-7864320 (beyond +-46875 uV, which only a saturated input reaches)
+//! is stored as is, outside the declared range.
+//!
+//! Notes on behavior:
+//! * Samples are written by position. Lost samples repeat the previous sample
+//!   (zeros if there is none) and are annotated `lost <n>` at the first lost
+//!   sample.
+//! * Markers become annotations at `sample / sample_rate` seconds.
+//! * A last record that is not full is padded by repeating the last sample
+//!   and annotated `padding` at the first padded sample.
+//! * A recording with no sample positions is refused with
+//!   [`io::ErrorKind::InvalidInput`] and no file is created: a BDF without
+//!   data records is refused by standard readers.
+//! * An annotation that does not fit in its record goes into the next record
+//!   with room (onsets are absolute). Any still queued after the data get
+//!   extra padded records.
+//! * Labels are limited to [`MAX_LABEL_BYTES`] bytes (cut at a character
+//!   boundary) and the control bytes 0x00, 0x14 and 0x15 become spaces.
+//! * The header start time is the whole second of `started_unix` in UTC.
+
+use crate::packet::MICROVOLTS_PER_COUNT;
+use crate::replay::Recording;
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+
+/// Samples (3 bytes each) in the annotation signal of every record.
+const ANNOTATION_SAMPLES: usize = 40;
+const ANNOTATION_BYTES: usize = ANNOTATION_SAMPLES * 3;
+/// Longest annotation text written; leaves room for the time-keeping TAL and onset.
+pub const MAX_LABEL_BYTES: usize = 80;
+const DIGITAL_MIN: i32 = -8_388_608;
+const DIGITAL_MAX: i32 = 8_388_607;
+/// The EEG signals' ranges in the header (see the module docs): 15 x 2^19
+/// counts are exactly 46875 uV.
+const EEG_DIGITAL_MIN: &str = "-7864320";
+const EEG_DIGITAL_MAX: &str = "7864320";
+const PHYSICAL_MIN: &str = "-46875";
+const PHYSICAL_MAX: &str = "46875";
+
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn pad(s: &str, width: usize) -> Vec<u8> {
+    let mut b: Vec<u8> = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .into_bytes();
+    b.truncate(width);
+    b.resize(width, b' ');
+    b
+}
+
+/// Civil date (year, month 1..=12, day) of a day count since 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+fn clean_label(label: &str) -> String {
+    let mut s: String = label
+        .chars()
+        .map(|c| {
+            if matches!(c, '\0' | '\u{14}' | '\u{15}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    while s.len() > MAX_LABEL_BYTES {
+        s.pop();
+    }
+    s
+}
+
+fn onset_text(onset: f64) -> String {
+    let mut s = format!("{onset:.6}");
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    format!("+{s}")
+}
+
+fn put24(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.clamp(DIGITAL_MIN, DIGITAL_MAX).to_le_bytes()[..3]);
+}
+
+/// Calls `each(k, block)` with the annotation block of every record in turn:
+/// `data_records` records of data, then as many more as annotations that did
+/// not fit need. Returns the number of records. Holds one block at a time.
+fn for_each_block(
+    pending: &[(u64, String)],
+    data_records: u64,
+    spr: u64,
+    mut each: impl FnMut(u64, &[u8]) -> io::Result<()>,
+) -> io::Result<u64> {
+    let mut pending = pending.to_vec();
+    let mut k = 0u64;
+    while k < data_records || !pending.is_empty() {
+        let drain = k >= data_records;
+        let mut ann = format!("+{k}\u{14}\u{14}\0").into_bytes();
+        let mut kept = Vec::new();
+        for (sample, label) in pending {
+            let tal = format!(
+                "{}\u{14}{}\u{14}\0",
+                onset_text(sample as f64 / spr as f64),
+                label
+            );
+            if (drain || sample / spr <= k) && ann.len() + tal.len() <= ANNOTATION_BYTES {
+                ann.extend_from_slice(tal.as_bytes());
+            } else {
+                kept.push((sample, label));
+            }
+        }
+        pending = kept;
+        ann.resize(ANNOTATION_BYTES, 0);
+        each(k, &ann)?;
+        k += 1;
+    }
+    Ok(k)
+}
+
+fn bad_data(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// The number of sample positions the data rows and lost runs make up, after
+/// checking that the runs are in order, do not overlap, lie within the data
+/// and that `meta.samples` agrees. Allocates nothing.
+fn check_positions(rec: &Recording) -> io::Result<u64> {
+    let received = rec.data.len() as u64;
+    let mut lost = 0u64;
+    let mut consumed = 0u64;
+    for &(at, count) in &rec.lost_runs {
+        // Position `at` must come after `consumed` rows and `lost` lost samples.
+        let rows_before = at.checked_sub(lost).filter(|&r| r >= consumed);
+        let Some(rows_before) = rows_before.filter(|&r| r <= received) else {
+            return Err(bad_data(format!(
+                "lost run at {at} is out of order, overlaps another or is past the end"
+            )));
+        };
+        consumed = rows_before;
+        lost = lost
+            .checked_add(count)
+            .ok_or_else(|| bad_data("lost counts overflow".to_string()))?;
+    }
+    let total = received
+        .checked_add(lost)
+        .ok_or_else(|| bad_data("sample count overflows".to_string()))?;
+    if total != rec.meta.samples {
+        return Err(bad_data(format!(
+            "meta.json says {} samples, the data and lost runs make {total}",
+            rec.meta.samples
+        )));
+    }
+    Ok(total)
+}
+
+/// The counts of consecutive sample positions: received samples in order,
+/// the previous sample repeated over each lost run and after the end.
+struct Positions<'a> {
+    rec: &'a Recording,
+    row: usize,
+    run: usize,
+    position: u64,
+    lost_left: u64,
+    last: [i32; 4],
+}
+
+impl<'a> Positions<'a> {
+    fn new(rec: &'a Recording) -> Self {
+        Positions {
+            rec,
+            row: 0,
+            run: 0,
+            position: 0,
+            lost_left: 0,
+            last: [0; 4],
+        }
+    }
+
+    fn next(&mut self) -> [i32; 4] {
+        loop {
+            if self.lost_left > 0 {
+                self.lost_left -= 1;
+                self.position += 1;
+                return self.last;
+            }
+            match self.rec.lost_runs.get(self.run) {
+                Some(&(at, count)) if at == self.position => {
+                    self.lost_left = count;
+                    self.run += 1;
+                }
+                _ => break,
+            }
+        }
+        let Some(row) = self.rec.data.get(self.row) else {
+            return self.last;
+        };
+        self.row += 1;
+        self.position += 1;
+        // Exact: the value is a 24-bit count times the scale.
+        self.last = row.map(|v| (v / MICROVOLTS_PER_COUNT).round() as i32);
+        self.last
+    }
+}
+
+/// Write `rec` as a BDF+ file at `path`, replacing any file there. Fails with
+/// `InvalidInput`, creating nothing, if the recording has no samples. The
+/// header's EEG range is +-46875 uV for +-7864320 counts, so a reader's
+/// microvolts are exactly count x `MICROVOLTS_PER_COUNT`; the stored values are
+/// the raw counts, and one beyond +-7864320 (a saturated input) is stored as
+/// is, outside the declared range.
+pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
+    let meta = &rec.meta;
+    let rate = meta.sample_rate;
+    if !(1.0..=100_000.0).contains(&rate) || rate.fract() != 0.0 {
+        return Err(invalid(format!(
+            "sample rate {rate} Hz is not a whole number of Hz from 1 to 100000"
+        )));
+    }
+    let spr = rate as usize;
+    if meta.channels.len() != 4 {
+        return Err(invalid(format!(
+            "{} channels, expected 4",
+            meta.channels.len()
+        )));
+    }
+    let total = check_positions(rec)?;
+    if total == 0 {
+        return Err(invalid("there are no samples to export".to_string()));
+    }
+    let data_records = total.div_ceil(spr as u64);
+
+    let mut pending: Vec<(u64, String)> = rec
+        .markers
+        .iter()
+        .map(|m| (m.sample, clean_label(&m.label)))
+        .collect();
+    pending.extend(
+        rec.lost_runs
+            .iter()
+            .map(|&(at, count)| (at, format!("lost {count}"))),
+    );
+    pending.sort_by_key(|(sample, _)| *sample);
+    let mut records = for_each_block(&pending, data_records, spr as u64, |_, _| Ok(()))?;
+    if records.saturating_mul(spr as u64) > total {
+        pending.push((total, "padding".to_string()));
+        pending.sort_by_key(|(sample, _)| *sample);
+        records = for_each_block(&pending, data_records, spr as u64, |_, _| Ok(()))?;
+    }
+
+    let secs = meta.started_unix.floor() as i64;
+    let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
+    let tod = secs.rem_euclid(86_400);
+    let months = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    let yy = if (1985..=2084).contains(&y) {
+        y % 100
+    } else {
+        0
+    };
+    let participant = meta.participant.as_deref().unwrap_or("X");
+    let patient = format!("{} X X X", participant.replace(' ', "_"));
+    let recording = format!(
+        "Startdate {:02}-{}-{:04} X X open-eno",
+        d,
+        months[(mo - 1) as usize],
+        y
+    );
+
+    let signals = 5usize;
+    let mut h: Vec<u8> = Vec::with_capacity(256 * (signals + 1));
+    h.push(0xFF);
+    h.extend_from_slice(b"BIOSEMI");
+    h.extend(pad(&patient, 80));
+    h.extend(pad(&recording, 80));
+    h.extend(pad(&format!("{d:02}.{mo:02}.{yy:02}"), 8));
+    h.extend(pad(
+        &format!("{:02}.{:02}.{:02}", tod / 3600, tod / 60 % 60, tod % 60),
+        8,
+    ));
+    h.extend(pad(&(256 * (signals + 1)).to_string(), 8));
+    h.extend(pad("BDF+C", 44));
+    h.extend(pad(&records.to_string(), 8));
+    h.extend(pad("1", 8));
+    h.extend(pad(&signals.to_string(), 4));
+    debug_assert_eq!(h.len(), 256);
+
+    let int_min = DIGITAL_MIN.to_string();
+    let int_max = DIGITAL_MAX.to_string();
+    let mut fields: Vec<Vec<Vec<u8>>> = vec![Vec::new(); 10];
+    for name in &meta.channels {
+        fields[0].push(pad(&format!("EEG {name}"), 16));
+        fields[1].push(pad("", 80));
+        fields[2].push(pad("uV", 8));
+        fields[3].push(pad(PHYSICAL_MIN, 8));
+        fields[4].push(pad(PHYSICAL_MAX, 8));
+        fields[5].push(pad(EEG_DIGITAL_MIN, 8));
+        fields[6].push(pad(EEG_DIGITAL_MAX, 8));
+        fields[7].push(pad("", 80));
+        fields[8].push(pad(&spr.to_string(), 8));
+        fields[9].push(pad("", 32));
+    }
+    fields[0].push(pad("BDF Annotations", 16));
+    fields[1].push(pad("", 80));
+    fields[2].push(pad("", 8));
+    fields[3].push(pad("-1", 8));
+    fields[4].push(pad("1", 8));
+    fields[5].push(pad(&int_min, 8));
+    fields[6].push(pad(&int_max, 8));
+    fields[7].push(pad("", 80));
+    fields[8].push(pad(&ANNOTATION_SAMPLES.to_string(), 8));
+    fields[9].push(pad("", 32));
+    for field in fields {
+        for f in field {
+            h.extend(f);
+        }
+    }
+    debug_assert_eq!(h.len(), 256 * (signals + 1));
+
+    let mut out = BufWriter::new(File::create(path)?);
+    out.write_all(&h)?;
+    let mut positions = Positions::new(rec);
+    let mut rows = vec![[0i32; 4]; spr];
+    let mut bytes = Vec::with_capacity(4 * spr * 3 + ANNOTATION_BYTES);
+    for_each_block(&pending, data_records, spr as u64, |_, block| {
+        for row in rows.iter_mut() {
+            *row = positions.next();
+        }
+        bytes.clear();
+        for ch in 0..4 {
+            for row in &rows {
+                put24(&mut bytes, row[ch]);
+            }
+        }
+        bytes.extend_from_slice(block);
+        out.write_all(&bytes)
+    })?;
+    out.flush()
+}

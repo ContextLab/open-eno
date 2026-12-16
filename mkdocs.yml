@@ -1,0 +1,35 @@
+site_name: open-eno
+docs_dir: docs
+exclude_docs: |
+  superpowers/
+nav:
+  - Home: index.md
+  - Quickstart: quickstart.md
+  - API: api.md
+  - Recordings: recordings.md
+  - Device: device.md
+  - Protocol: protocol.md
+  - Troubleshooting: troubleshooting.md
+  - macOS connection: macos-connection.md
+theme:
+  name: material
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [python]
+          options:
+            docstring_style: google
+            show_root_heading: true
+            show_source: false
+            members_order: source
+            inherited_members: false
+            show_if_no_docstring: true
+            allow_inspection: true
+            force_inspection: true
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
