@@ -1,5 +1,6 @@
 // Offline renders of the sound engine for the checks: the same processors and graph as the app
 // plays, rendered by the web view faster than real time into samples that can be measured.
+import { createEngine } from "../sound/engine.js";
 import { loadWorklets } from "../sound/loader.js";
 import { sleep } from "./run.js";
 
@@ -71,6 +72,42 @@ export async function renderLayers({
   await states.settled(frames / framesPerPost(sampleRate));
   return { ...channels(buffer, seconds), states: states.messages, state: states.messages.at(-1), sampleRate };
 }
+
+/**
+ * Render the whole engine (layers, delay, reverb, limiter, fade, mute, volume) offline.
+ * `script` is `[{ at_s, settings?, control?, volume?, muted?, fade? }]`. Returns the samples,
+ * every state message of the layers and level message of the limiter, and the last of each.
+ */
+export async function renderEngine({
+  settings,
+  control = 0.5,
+  seed = 1,
+  volume = 1,
+  seconds,
+  script = [],
+  sampleRate = 48000,
+}) {
+  const frames = framesToRender(seconds, sampleRate);
+  const ctx = new OfflineAudioContext(2, frames, sampleRate);
+  const engine = await createEngine(ctx, { settings, control, seed, volume, script });
+  const states = collect(engine.nodes.layers.port, "state");
+  const levels = collect(engine.nodes.limiter.port, "level");
+  const buffer = await ctx.startRendering();
+  const posts = frames / framesPerPost(sampleRate);
+  await states.settled(posts);
+  await levels.settled(posts);
+  return {
+    ...channels(buffer, seconds),
+    states: states.messages,
+    state: states.messages.at(-1),
+    levels: levels.messages,
+    level: levels.messages.at(-1),
+    sampleRate,
+  };
+}
+
+/** The first message at or after `t` seconds (the last one if none is that late). */
+export const messageAt = (messages, t) => messages.find((m) => m.t >= t - 1e-6) ?? messages.at(-1);
 
 /** The part of `x` from `from_s` to `to_s`. */
 export const stretch = (x, sampleRate, from_s, to_s) =>

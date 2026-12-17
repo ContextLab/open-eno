@@ -4,7 +4,7 @@
 // was shown to allow imports inside a worklet (the self-test's `worklet_import`). This is the
 // one place that knows how they are loaded.
 
-const MODULES = ["./worklet/layers.js"];
+const MODULES = ["./worklet/layers.js", "./worklet/limiter.js"];
 
 export async function loadWorklets(ctx) {
   for (const module of MODULES) {

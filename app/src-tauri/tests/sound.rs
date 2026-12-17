@@ -155,3 +155,43 @@ fn melody_pulse_and_bed_do_what_their_settings_say() {
     assert!((f("/bed/alone_db/pink_level_1") - f("/bed/alone_db/pink_level_0")) - 34.0 > -1.0);
     assert!(f("/bed/ocean_swell_period_s") >= 7.0 && f("/bed/ocean_swell_period_s") <= 12.0);
 }
+
+const CEILING: f64 = 0.7079;
+
+#[test]
+fn no_sample_passes_the_ceiling() {
+    let r = &front().result("levels")["info"];
+    let cases = r["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 11); // 6 presets, 2 defaults, worst case, 2 damaged
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        assert!(c["peak"].as_f64().unwrap() <= CEILING + 1e-4, "{name}: {c}");
+        assert_eq!(c["not_finite"], 0, "{name}");
+        if name != "worst_case" {
+            assert_eq!(c["clamped"], 0, "{name}");
+            assert!(c["reduction_db"].as_f64().unwrap() <= 3.0, "{name}: {c}");
+            let rms = c["rms_dbfs_5_to_9s"].as_f64().unwrap();
+            assert!((-30.0..=-12.0).contains(&rms), "{name}: {rms}");
+        }
+    }
+    // A square wave of amplitude 4 straight into the limiter comes out at the ceiling.
+    assert!(r["limiter_alone"]["peak"].as_f64().unwrap() <= CEILING + 1e-6);
+    assert!(r["limiter_alone"]["peak"].as_f64().unwrap() > CEILING - 0.01);
+    assert_eq!(r["limiter_alone"]["nan_in_gives_zero_out"], true);
+    // The volume only lowers: at 0.4 the peak is under 0.4^1.5 of the ceiling.
+    assert!(r["volume_04"]["peak"].as_f64().unwrap() <= CEILING * 0.253 + 1e-4);
+    assert!(r["volume_0"]["peak"].as_f64().unwrap() < 1e-6);
+    // It starts from silence.
+    assert!(
+        r["fade_in"]["rms_first_200ms"].as_f64().unwrap()
+            < 0.1 * r["fade_in"]["rms_4_to_5s"].as_f64().unwrap()
+    );
+}
+
+#[test]
+fn the_same_seed_gives_the_same_sound() {
+    let r = &front().result("determinism")["info"];
+    assert_eq!(r["layers_largest_difference"], 0.0);
+    assert!(r["engine_largest_difference"].as_f64().unwrap() <= 1e-6);
+    assert!(r["other_seed_largest_difference"].as_f64().unwrap() > 0.01);
+}
