@@ -88,7 +88,15 @@ are virtual machines.
 - The Intel runner hands the web view a WebGL context that is already lost (its calls return
   null), so three.js cannot start there. On that
   runner only (`OPEN_ENO_TEST_EXPECT_NO_WEBGL=1`) the 3D tests require the self-test to report
-  exactly that. This says nothing about real Intel Macs, which have not been tried.
+  exactly that.
+
+## As an Intel build under Rosetta
+
+The app was also built for Intel (`cargo test --target x86_64-apple-darwin -- --test-threads=1`)
+and run on the Apple silicon Mac through Rosetta. All eight tests passed, with a real 3D picture
+required. This shows the Intel build of the app works. It does not show an Intel Mac's graphics
+or web view: the drawing is still done by this Mac's GPU, and whether the web view's own
+processes ran as Intel code was not checked.
 
 ## What this does not show
 
@@ -96,4 +104,4 @@ are virtual machines.
 - The real scenes (head, brain, headset) and the real sound engine were not run; the probes are
   much lighter.
 - Long sessions (a hidden window was tested for about ten seconds, not for an hour).
-- Macs with Intel chips or older macOS versions.
+- A real Mac with an Intel chip, and older macOS versions.
