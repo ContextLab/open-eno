@@ -316,7 +316,11 @@ session from the Log. CSV export writes one row per task stretch.
 1. The native Mac transport this app depends on has not yet run against a headset. The app can be
    built and tested on replays first; live use waits on that.
 2. Whether AudioWorklet and the 3D views behave in the system web view as they do in Chromium.
-   This is tested first, before anything is built on it.
+   Checked on 2026-12-17 with a self-test that runs inside the built app (`docs/app/webview-proof.md`):
+   on one Apple silicon Mac an AudioWorklet rendered the tones asked of it, three.js r128 drew
+   through WebGL 2.0 at about 60 frames a second, backend events arrived in order, and a request
+   to an outside address was blocked by the policy. The real scenes and the real sound engine
+   have not been run there, and nobody has listened.
 3. Contact thresholds, and whether the indices behave sensibly on a worn headset, need recordings
    longer than the 40 s that exist.
 4. The headset's reference and ground positions, the socket spacing, and which channel is the

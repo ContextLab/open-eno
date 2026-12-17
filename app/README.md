@@ -19,8 +19,12 @@ cargo install tauri-cli --version 2.13.1 --locked
 Then, from `app/src-tauri/`:
 
 ```sh
-cargo test                  # checks that need no window
+cargo test -- --test-threads=1   # includes the self-test, which opens the app's window
 cargo tauri build --debug   # makes target/debug/bundle/macos/open-eno.app
 ```
 
 The app is not signed. A copy built on one Mac may be refused by macOS on another.
+
+## Self-test
+
+`cargo test --test webview -- --test-threads=1` starts the built app with `OPEN_ENO_APP_SELFTEST` set to a folder. The app loads `ui/selftest.html`, which checks commands and events, the no-network policy, generated audio and 3D drawing inside the system web view, and writes `results.json` there. What it found is in `docs/app/webview-proof.md`.

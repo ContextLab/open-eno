@@ -1,0 +1,66 @@
+# Web-view proof
+
+The Mac app (`app/`) draws its screens and makes its sound in the system web view. Before
+anything was built on that, a self-test checked inside the built app that the pieces the later
+stages rely on work there. This page records what was tested and what was measured.
+
+## How to run it
+
+From `app/src-tauri/`:
+
+```bash
+cargo test --test webview -- --test-threads=1
+```
+
+Each test starts the built app with `OPEN_ENO_APP_SELFTEST` set to a folder. The app then loads
+`app/ui/selftest.html` in place of its normal page; the page runs its checks and hands the
+results to the backend, which writes `results.json` (and `scene.png`) to the folder and exits
+with 0 when every check passed, 1 when one failed and 2 when no report arrived in time. The app
+opens a window, so the tests need a desktop session.
+
+## Where it was run
+
+One Mac with an Apple silicon chip, macOS 27.2.1, on 2026-12-17, three runs. The web view
+reported the user agent `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15
+(KHTML, like Gecko)`. All three runs passed and gave the same values except where a range is
+shown.
+
+## What was measured
+
+**Commands and events between page and backend**
+
+- A picture drawn by the page was saved by the backend (169 bytes); a file name with a path in
+  it was refused.
+- 100 events of 52 numbers each, sent by a backend thread at a nominal 20 a second: 100
+  received, in order. Median gap between arrivals 53 ms; largest gap 56 to 63 ms.
+
+**No-network policy**
+
+- A request from the page to `https://example.invalid/` was rejected, and the page received a
+  `securitypolicyviolation` event naming `connect-src`. The block was observed, not assumed.
+- Both fonts (Inter, Bricolage Grotesque) loaded from the app's own files.
+
+**Generated audio**
+
+- An AudioWorklet rendered offline for 4 s at 48000 Hz, asked for 220 Hz in the left channel and
+  230 Hz in the right at amplitude 0.25: measured 220 Hz and 230 Hz, peak 0.25, RMS 0.17678 in
+  each channel (a sine of that amplitude has RMS 0.17678).
+- The same worklet loaded from a Blob URL rendered the same left channel.
+- A live audio context created with no click: state `suspended` before `resume()`, `running`
+  after it, sample rate 48000 Hz, base latency 2.7 ms. So on this Mac sound could start without
+  a click; the app still starts it from the user's click on Start.
+
+**3D**
+
+- three.js r128 drew a lit sphere inside a see-through one at 640 by 480: WebGL 2.0, renderer
+  reported as `Apple GPU`, largest texture size 16384.
+- 121 to 123 frames in 2 s.
+- 16.5 % of the pixels lit, 52.9 % background, 2625 distinct colours. The saved picture was
+  looked at: a shaded sphere inside a fainter one on a navy ground.
+
+## What this does not show
+
+- Nobody has listened to sound from the app; the audio was measured from rendered samples.
+- The real scenes (head, brain, headset) and the real sound engine were not run; the probes are
+  much lighter.
+- Long sessions, a window in the background, and Macs with Intel chips or older macOS versions.

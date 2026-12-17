@@ -10,6 +10,10 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 - `read_recording` reads a recording folder whole; `replay` reads it as chunks.
 - The only byte the library writes to the headset is `0xAA`, once, to start the stream.
 
+## The Mac app
+
+`app/` holds the start of a Mac app for sessions with the headset. At this stage it opens a window and runs a self-test of the system web view ([results](docs/app/webview-proof.md)); it does not connect to a headset. See [app/README.md](app/README.md).
+
 ## Install
 
 From a checkout only. `uv sync` builds the Rust extension, so it needs a Rust toolchain and Python 3.10 or newer.
