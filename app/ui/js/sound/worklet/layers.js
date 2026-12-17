@@ -6,8 +6,14 @@
 import { rng } from "../rng.js";
 import { normalise, targets } from "../settings.js";
 import { chordNotes, progression } from "../theory.js";
+import { Bed } from "./bed.js";
+import { Melody } from "./melody.js";
 import { Pad } from "./pad.js";
 import { Pedal } from "./pedal.js";
+import { Pulse } from "./pulse.js";
+
+/** How much of the melody goes into the dry output. */
+const MELODY_DRY = 0.8;
 
 /** Time constant of the control value toward a new reading, in seconds. */
 const CONTROL_S = 2;
@@ -51,6 +57,13 @@ class Layers extends AudioWorkletProcessor {
 
     this.pad = new Pad(sampleRate, rng(seed));
     this.pedal = new Pedal(sampleRate);
+    // Each layer has its own sequence of random numbers, so that switching one layer on or
+    // off leaves the others as they were. `keep_notes` is the second test aid.
+    this.melody = new Melody(sampleRate, rng(seed + 101), given.keep_notes === true);
+    this.pulse = new Pulse(sampleRate, rng(seed + 202));
+    this.bed = new Bed(sampleRate, rng(seed + 303));
+    this.melodyLeft = new Float32Array(128);
+    this.melodyRight = new Float32Array(128);
     this.padLeft = new Float32Array(128);
     this.padRight = new Float32Array(128);
 
@@ -106,7 +119,7 @@ class Layers extends AudioWorkletProcessor {
 
   process(_inputs, outputs) {
     if (this.stopped) return false;
-    const [dry, , padOut] = outputs;
+    const [dry, melodyOut, padOut] = outputs;
     const left = dry[0];
     const right = dry[1] ?? dry[0];
     const n = left.length;
@@ -154,6 +167,31 @@ class Layers extends AudioWorkletProcessor {
     }
     if (this.sounds("pedal")) this.pedal.render(left, right, n, p);
 
+    if (this.melodyLeft.length !== n) {
+      this.melodyLeft = new Float32Array(n);
+      this.melodyRight = new Float32Array(n);
+    }
+    const melodyLeft = this.melodyLeft;
+    const melodyRight = this.melodyRight;
+    melodyLeft.fill(0);
+    melodyRight.fill(0);
+    this.melody.schedule(this.frames, n, s, p, this.chord);
+    this.melody.render(melodyLeft, melodyRight, n);
+    if (this.sounds("melody")) {
+      for (let i = 0; i < n; i++) {
+        left[i] += melodyLeft[i] * MELODY_DRY;
+        right[i] += melodyRight[i] * MELODY_DRY;
+      }
+      if (melodyOut?.length) {
+        melodyOut[0].set(melodyLeft);
+        (melodyOut[1] ?? melodyOut[0]).set(melodyRight);
+      }
+    }
+
+    this.pulse.schedule(this.frames, n, s, p.f0);
+    if (this.sounds("pulse")) this.pulse.render(left, right, n, p.pulse_gain);
+    if (this.sounds("bed")) this.bed.render(left, right, n, s.bed, p.bed_gain);
+
     this.frames += n;
     this.blocks += 1;
     if (this.blocks % this.postEvery === 0) {
@@ -168,9 +206,10 @@ class Layers extends AudioWorkletProcessor {
         f0: p.f0,
         chords: this.pad.count,
         most_chords: this.mostChords,
-        notes_sounding: 0,
-        most_notes: 0,
-        notes_started: 0,
+        notes_sounding: this.melody.count,
+        most_notes: this.melody.most,
+        notes_started: this.melody.started,
+        notes: this.melody.takeKept(),
       });
     }
     return true;

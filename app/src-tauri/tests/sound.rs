@@ -126,3 +126,32 @@ fn the_pad_and_the_pedal_tone_have_the_asked_frequencies() {
     assert!((f("/focus_follow0_44100/left_hz") - 146.83).abs() < 0.05);
     assert!((f("/focus_follow0_44100/right_hz") - 162.83).abs() < 0.05);
 }
+
+#[test]
+fn melody_pulse_and_bed_do_what_their_settings_say() {
+    let r = &front().result("layers_melody_pulse_bed")["info"];
+    let f = |path: &str| {
+        r.pointer(path)
+            .unwrap_or_else(|| panic!("{path}"))
+            .as_f64()
+            .unwrap()
+    };
+    // 120 s, Focus defaults, follow 0: about 0.55 notes a second (66 expected, ±3 SD).
+    assert!((42.0..=90.0).contains(&f("/melody/notes_follow0")));
+    assert_eq!(f("/melody/notes_melody_off"), 0.0);
+    assert!(f("/melody/notes_c08") > 1.3 * f("/melody/notes_c02"));
+    assert_eq!(r["melody"]["every_note_in_the_scale"], true);
+    assert!(f("/melody/largest_step_semitones") <= 7.0);
+    assert!(f("/melody/most_sounding_at_density_1") <= 24.0);
+    // Pulse at 84 beats a minute: a thump every 0.714 s; none when off.
+    assert!((f("/pulse/lag_s_at_84") - 0.714).abs() < 0.01);
+    assert!((f("/pulse/lag_s_at_60") - 1.0).abs() < 0.01);
+    assert!(f("/pulse/low_band_db_on") - f("/pulse/low_band_db_off") > 6.0);
+    // Beds: each adds what it should above 4 kHz; level follows the setting.
+    assert!(f("/bed/share_above_4k/none") < 0.002);
+    assert!(f("/bed/share_above_4k/white") > f("/bed/share_above_4k/pink"));
+    assert!(f("/bed/share_above_4k/pink") > f("/bed/share_above_4k/brown"));
+    assert!((f("/bed/alone_db/pink_level_1") - f("/bed/alone_db/pink_level_0")) - 34.0 < 1.0);
+    assert!((f("/bed/alone_db/pink_level_1") - f("/bed/alone_db/pink_level_0")) - 34.0 > -1.0);
+    assert!(f("/bed/ocean_swell_period_s") >= 7.0 && f("/bed/ocean_swell_period_s") <= 12.0);
+}
