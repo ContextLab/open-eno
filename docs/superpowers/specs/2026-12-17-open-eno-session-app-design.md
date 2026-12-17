@@ -217,8 +217,11 @@ kept between the sensors.**
 - **Sides.** The library's documentation records that the left and right channel labels have not
   been confirmed on a headset. The view shows sides only once that check has been done (section
   13).
-- **Sensor links.** Six links between the four sensors (dwPLI, as in open-cognionics), drawn at
-  the scalp so they do not read as links between areas. Values come from 40 s windows moved
+- **Sensor links.** Six links between the four sensors (dwPLI, as in open-cognionics). The owner
+  asked on 2026-12-17 that all link lines be drawn inside the brain, so each link runs between
+  the area nodes nearest its two sensors (C3 left upper, C4 right upper, A1 left lower, A2 right
+  lower); the middle area has none. The labels and caption say the links are measured between
+  sensors. Values come from 40 s windows moved
   every 5 s, each needing at least 30 usable 2 s segments, as in open-cognionics; the live view
   shows no links for the first 40 s and says so. A link is drawn only when it stands above a
   null from time-shifted copies.
