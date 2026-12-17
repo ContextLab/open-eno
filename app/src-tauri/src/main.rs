@@ -1,7 +1,47 @@
 //! The open-eno Mac app. At this stage it opens one window showing the page in `app/ui/`.
+//!
+//! Started with `OPEN_ENO_APP_SELFTEST=<dir>` it loads the self-test page instead, which checks
+//! what the later stages rely on inside the system web view and reports to `selftest.rs`.
+
+mod selftest;
+
+use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+/// Label of the one window.
+const WINDOW: &str = "main";
 
 fn main() {
-    tauri::Builder::default()
+    let run = match selftest::Run::from_env() {
+        Ok(run) => run,
+        Err(why) => {
+            eprintln!("open-eno self-test: {why}");
+            std::process::exit(selftest::EXIT_NO_REPORT);
+        }
+    };
+    let page = run.as_ref().map_or("index.html", |r| r.page);
+    let builder = tauri::Builder::default();
+    // The self-test commands exist only in a self-test run.
+    let builder = if run.is_some() {
+        builder.invoke_handler(tauri::generate_handler![
+            selftest::selftest_report,
+            selftest::selftest_save_png,
+            selftest::selftest_burst
+        ])
+    } else {
+        builder
+    };
+    builder
+        .setup(move |app| {
+            WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()))
+                .title("open-eno")
+                .inner_size(1280.0, 800.0)
+                .min_inner_size(1024.0, 700.0)
+                .build()?;
+            if let Some(run) = run {
+                run.start(app);
+            }
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("the app could not start");
 }

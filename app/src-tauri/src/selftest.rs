@@ -1,0 +1,162 @@
+//! The self-test run: the page's checks report here, the results are written to a folder, and
+//! the app exits with a code that says how the run went.
+//!
+//! `OPEN_ENO_APP_SELFTEST` names the folder. `OPEN_ENO_APP_SELFTEST_PAGE` picks the page (one of
+//! `PAGES`); `OPEN_ENO_APP_SELFTEST_TIMEOUT_S` is how long to wait for the report.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Every check passed.
+pub const EXIT_PASS: i32 = 0;
+/// The page reported and at least one check failed.
+pub const EXIT_FAILED: i32 = 1;
+/// No report arrived in time, or the run could not be set up.
+pub const EXIT_NO_REPORT: i32 = 2;
+
+/// Pages a self-test run may load.
+const PAGES: [&str; 2] = ["selftest.html", "selftest-silent.html"];
+const DEFAULT_TIMEOUT_S: u64 = 60;
+const PNG_PREFIX: &str = "data:image/png;base64,";
+/// Values in one `selftest-tick` event: about what one update of four signal traces holds.
+const TICK_VALUES: usize = 52;
+
+/// One self-test run, as the environment describes it.
+pub struct Run {
+    dir: PathBuf,
+    pub page: &'static str,
+    timeout: Duration,
+}
+
+/// Where the commands write.
+pub struct OutDir(PathBuf);
+
+/// What one check found.
+#[derive(Serialize, Deserialize)]
+pub struct CheckResult {
+    name: String,
+    pass: bool,
+    info: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    results: &'a [CheckResult],
+    console: &'a [String],
+    user_agent: &'a str,
+}
+
+#[derive(Clone, Serialize)]
+struct Tick {
+    i: u32,
+    values: Vec<f32>,
+}
+
+impl Run {
+    /// `Ok(None)` when this is not a self-test run; `Err` when the variables make no sense.
+    pub fn from_env() -> Result<Option<Run>, String> {
+        let Some(dir) = std::env::var_os("OPEN_ENO_APP_SELFTEST") else {
+            return Ok(None);
+        };
+        let page = match std::env::var("OPEN_ENO_APP_SELFTEST_PAGE") {
+            Err(_) => PAGES[0],
+            Ok(asked) => PAGES
+                .iter()
+                .find(|p| **p == asked)
+                .copied()
+                .ok_or_else(|| format!("{asked:?} is not a self-test page"))?,
+        };
+        let timeout = match std::env::var("OPEN_ENO_APP_SELFTEST_TIMEOUT_S") {
+            Err(_) => DEFAULT_TIMEOUT_S,
+            Ok(text) => text
+                .parse()
+                .map_err(|_| format!("{text:?} is not a number of seconds"))?,
+        };
+        Ok(Some(Run {
+            dir: PathBuf::from(dir),
+            page,
+            timeout: Duration::from_secs(timeout),
+        }))
+    }
+
+    /// Remember the folder and start the clock: with no report in time the app exits.
+    pub fn start(self, app: &tauri::App) {
+        app.manage(OutDir(self.dir));
+        std::thread::spawn(move || {
+            std::thread::sleep(self.timeout);
+            eprintln!(
+                "open-eno self-test: no report after {} s",
+                self.timeout.as_secs()
+            );
+            std::process::exit(EXIT_NO_REPORT);
+        });
+    }
+}
+
+/// The page's report: written as `results.json`, then the app exits.
+#[tauri::command]
+pub fn selftest_report(
+    out: State<'_, OutDir>,
+    results: Vec<CheckResult>,
+    console: Vec<String>,
+    user_agent: String,
+) -> Result<(), String> {
+    let report = Report {
+        results: &results,
+        console: &console,
+        user_agent: &user_agent,
+    };
+    let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(out.0.join("results.json"), text).map_err(|e| e.to_string())?;
+    let passed = !results.is_empty() && results.iter().all(|r| r.pass);
+    std::process::exit(if passed { EXIT_PASS } else { EXIT_FAILED });
+}
+
+/// Save a PNG the page drew as `<name>.png`; returns the number of bytes written.
+#[tauri::command]
+pub fn selftest_save_png(
+    out: State<'_, OutDir>,
+    name: String,
+    data_url: String,
+) -> Result<u64, String> {
+    let name_ok = (1..=40).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !name_ok {
+        return Err(format!(
+            "{name:?} is not a name a picture can be saved under"
+        ));
+    }
+    let encoded = data_url
+        .strip_prefix(PNG_PREFIX)
+        .ok_or("not a PNG data URL")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(out.0.join(format!("{name}.png")), &bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.len() as u64)
+}
+
+/// Send `count` `selftest-tick` events from a thread of the backend, `per_second` a second.
+#[tauri::command]
+pub fn selftest_burst(app: AppHandle, count: u32, per_second: u32) -> Result<(), String> {
+    if per_second == 0 || per_second > 1000 || count > 10_000 {
+        return Err("burst out of range".into());
+    }
+    std::thread::spawn(move || {
+        let gap = Duration::from_secs_f64(1.0 / f64::from(per_second));
+        for i in 0..count {
+            let values = (0..TICK_VALUES)
+                .map(|k| (i as f32) + (k as f32) / 100.0)
+                .collect();
+            let _ = app.emit("selftest-tick", Tick { i, values });
+            std::thread::sleep(gap);
+        }
+    });
+    Ok(())
+}
