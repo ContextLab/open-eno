@@ -80,6 +80,26 @@ fn baseline_of_known_values() {
     assert_eq!(s.n, 20);
 }
 
+// Expected values from Python's statistics.median and statistics.stdev.
+// Taken in the order given, the middle value of the 21 is 0.41 and the mean
+// of the two middle values of the first 20 is 0.35.
+#[test]
+fn baseline_of_values_that_are_not_in_order() {
+    let values = [
+        0.31, 0.12, 0.45, 0.27, 0.09, 0.38, 0.22, 0.51, 0.17, 0.29, 0.41, 0.05, 0.33, 0.24, 0.48,
+        0.14, 0.36, 0.19, 0.43, 0.26, 0.07,
+    ];
+    let s = baseline_stats(&values).unwrap();
+    assert!((s.median - 0.27).abs() < 1e-9, "{s:?}");
+    assert!((s.sd - 0.138694594).abs() < 1e-9, "{s:?}");
+    assert_eq!(s.n, 21);
+
+    let s = baseline_stats(&values[..20]).unwrap();
+    assert!((s.median - 0.28).abs() < 1e-9, "{s:?}");
+    assert!((s.sd - 0.133908846).abs() < 1e-9, "{s:?}");
+    assert_eq!(s.n, 20);
+}
+
 #[test]
 fn too_few_values_or_no_spread_is_no_baseline() {
     assert_eq!(MIN_BASELINE_VALUES, 20);
