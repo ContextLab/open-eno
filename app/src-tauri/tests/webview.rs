@@ -124,7 +124,20 @@ fn core_checks_pass_in_the_system_web_view() {
     let probe = std::fs::read(run.dir.join("probe.png")).unwrap();
     assert_eq!(&probe[..8], b"\x89PNG\r\n\x1a\n");
     run.assert_quiet_console();
-    assert_eq!(run.code, 0);
+    if no_webgl_expected() {
+        // The run as a whole fails there, for the 3D check alone.
+        let failed: Vec<&Value> = run.all["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["pass"] != true)
+            .collect();
+        assert_eq!(failed.len(), 1, "{failed:#?}");
+        assert_reports_no_webgl(failed[0]);
+        assert_eq!(run.code, 1);
+    } else {
+        assert_eq!(run.code, 0);
+    }
     run.done();
 }
 

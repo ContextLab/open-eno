@@ -85,7 +85,8 @@ are virtual machines.
   between events and the burst takes longer than its nominal 5 s on those machines. The check
   now waits until all 100 are in (15 s at most) and reports how long the burst took; it still
   requires at least 99, in order.
-- The Intel runner gives the web view no WebGL context, so three.js cannot start there. On that
+- The Intel runner hands the web view a WebGL context that is already lost (its calls return
+  null), so three.js cannot start there. On that
   runner only (`OPEN_ENO_TEST_EXPECT_NO_WEBGL=1`) the 3D tests require the self-test to report
   exactly that. This says nothing about real Intel Macs, which have not been tried.
 

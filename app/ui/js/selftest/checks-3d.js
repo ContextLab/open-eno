@@ -10,8 +10,17 @@ const GROUND = [0x12, 0x18, 0x26];
 register("three_renders", async () => {
   // Asked of a canvas of its own first, so a web view with no WebGL is reported as that.
   const probe = document.createElement("canvas");
-  const webgl = (probe.getContext("webgl2") ?? probe.getContext("webgl")) !== null;
-  expect(webgl, "this web view gives no WebGL context", { webgl_available: false });
+  const probeGl = probe.getContext("webgl2") ?? probe.getContext("webgl");
+  // A context can be handed out and be lost at once (seen on a machine with no GPU): its
+  // calls then return null.
+  const webgl =
+    probeGl !== null &&
+    !probeGl.isContextLost() &&
+    probeGl.getShaderPrecisionFormat(probeGl.VERTEX_SHADER, probeGl.HIGH_FLOAT) !== null;
+  expect(webgl, "this web view gives no usable WebGL context", {
+    webgl_available: false,
+    context_given: probeGl !== null,
+  });
 
   const canvas = document.createElement("canvas");
   canvas.style.cssText = "position: fixed; left: 0; top: 0";
