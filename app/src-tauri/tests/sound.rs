@@ -48,3 +48,32 @@ fn a_worklet_can_import_a_module() {
     assert_eq!(w["pass"], true, "{w}");
     assert_eq!(w["info"]["value_from_imported_module"], 42);
 }
+
+#[test]
+fn the_rules_give_the_known_notes_and_targets() {
+    let r = &front().result("sound_rules")["info"];
+    assert_eq!(r["focus_pedal_midi"], 50);
+    assert_eq!(r["meditation_pedal_midi"], 45);
+    assert_eq!(
+        r["focus_first_chord"],
+        serde_json::json!([62, 66, 69, 73, 76])
+    );
+    assert_eq!(
+        r["meditation_first_chord"],
+        serde_json::json!([57, 60, 64, 67, 71])
+    );
+    let near = |name: &str, want: f64| {
+        let got = r[name].as_f64().unwrap();
+        assert!((got - want).abs() < 1e-9, "{name}: {got}");
+    };
+    near("focus_beat_at_c08", 16.84);
+    near("focus_beat_at_c02", 15.16);
+    near("focus_bright_at_c08", 0.789);
+    near("meditation_bright_at_c08", 0.188);
+    near("focus_beat_follow_0_at_c08", 16.0);
+    near("focus_beat_target_off_at_c08", 16.0);
+    near("focus_density_at_c08", 0.6012);
+    assert_eq!(r["same_seed_same_numbers"], true);
+    assert_eq!(r["damaged_settings_normalised"], true);
+    assert_eq!(r["normalise_keeps_valid_settings"], true);
+}
