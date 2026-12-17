@@ -1,0 +1,119 @@
+{
+  "format": "open-eno-area-weights",
+  "version": 1,
+  "model": "fsaverage-eloreta-5areas-1",
+  "channels": [
+    "A2",
+    "A1",
+    "C4",
+    "C3"
+  ],
+  "leadfield_unit": "microvolts per nAm",
+  "areas": [
+    {
+      "id": "left_upper",
+      "name": "Left upper",
+      "lobes": [
+        "L frontal",
+        "L parietal"
+      ],
+      "sources": 1335,
+      "weights": [
+        -0.101656,
+        -0.286709,
+        -0.450818,
+        0.839183
+      ],
+      "leadfield": [
+        -0.032864,
+        -0.003985,
+        -0.03103,
+        0.067878
+      ]
+    },
+    {
+      "id": "right_upper",
+      "name": "Right upper",
+      "lobes": [
+        "R frontal",
+        "R parietal"
+      ],
+      "sources": 1340,
+      "weights": [
+        -0.281961,
+        -0.075827,
+        0.831099,
+        -0.473311
+      ],
+      "leadfield": [
+        -0.002424,
+        -0.033364,
+        0.06852,
+        -0.032733
+      ]
+    },
+    {
+      "id": "left_lower",
+      "name": "Left lower",
+      "lobes": [
+        "L occipital",
+        "L temporal"
+      ],
+      "sources": 822,
+      "weights": [
+        -0.37208,
+        0.815638,
+        -0.00051,
+        -0.443048
+      ],
+      "leadfield": [
+        -0.015002,
+        0.082055,
+        -0.037107,
+        -0.029946
+      ]
+    },
+    {
+      "id": "right_lower",
+      "name": "Right lower",
+      "lobes": [
+        "R occipital",
+        "R temporal"
+      ],
+      "sources": 833,
+      "weights": [
+        0.820926,
+        -0.347529,
+        -0.452629,
+        -0.020767
+      ],
+      "leadfield": [
+        0.078127,
+        -0.013761,
+        -0.028659,
+        -0.035707
+      ]
+    },
+    {
+      "id": "middle",
+      "name": "Middle",
+      "lobes": [
+        "L limbic",
+        "R limbic"
+      ],
+      "sources": 398,
+      "weights": [
+        0.556385,
+        -0.548839,
+        0.437352,
+        -0.444898
+      ],
+      "leadfield": [
+        0.034334,
+        -0.035308,
+        0.041006,
+        -0.040033
+      ]
+    }
+  ]
+}
