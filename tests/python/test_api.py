@@ -538,3 +538,43 @@ def test_find_headsets_returns_list():
         assert isinstance(info.name, str)
         assert isinstance(info.address, str)
         assert isinstance(info.connected, bool)
+
+
+def test_a_recording_with_too_many_lost_samples_gets_no_bdf(start_6s, tmp_path):
+    # The fixture, then 40 of its ordinary packets with counters that go up by
+    # 30000 each time: more than a million samples "lost" in 0.16 seconds.
+    at = start_6s.index(b"bS")
+    whole = (len(start_6s) - at) // PACKET
+    template = next(
+        start_6s[at + PACKET * n : at + PACKET * (n + 1)]
+        for n in reversed(range(whole))
+        if tuple(start_6s[at + PACKET * n + 4 * i + 7] for i in range(4))
+        == ORDINARY_TAGS
+    )
+    jumps = b"".join(
+        template[:2] + ((30000 * (k + 1)) % 65536).to_bytes(2, "big") + template[4:]
+        for k in range(40)
+    )
+    dev = PtyDevice.playing(start_6s[: at + PACKET * whole] + jumps)
+    directory = tmp_path / "r"
+    with eno.connect(dev.path) as hs:
+        rec = hs.record(directory)
+        deadline = time.monotonic() + 15
+        while dev.finished_at is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert dev.finished_at is not None
+        time.sleep(0.5)
+        with pytest.raises(OSError, match="lost") as raised:
+            rec.close()
+        assert "recording.bdf was not written" in str(raised.value)
+        rec.close()  # closing again does nothing
+    recording = eno.read_recording(directory)
+    assert recording.meta["finished"] is True
+    assert recording.meta["lost"] > 1_000_000
+    assert recording.data.shape == (FIXTURE_ROWS + 40, 4)
+    assert not (directory / "recording.bdf").exists()
+    assert not (directory / "recording.bdf.tmp").exists()
+    assert all(f.stat().st_size < 1_000_000 for f in directory.iterdir())
+    assert (directory / "raw.bin").read_bytes()[-len(jumps) :] == jumps
+    dev.hang_up()
+    dev.check()

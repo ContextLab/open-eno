@@ -4,7 +4,9 @@
 //! exactly as received), `meta.json` ([`Meta`]), `markers.jsonl` (one
 //! [`Marker`] per line), `clock.jsonl` (about one `{"sample", "unix_time"}`
 //! line a second) and `recording.bdf`, the BDF+ export that `close` derives from
-//! the other files ([`crate::bdf`]); a recording with no samples has none.
+//! the other files ([`crate::bdf`]); a recording with no samples has none,
+//! nor has one with more lost samples than the export allows
+//! ([`crate::bdf::TooManyLost`]).
 //! `raw.bin` with `meta.json` is the source of truth; the rest is derived.
 //!
 //! `raw.bin`, `markers.jsonl` and `clock.jsonl` are written on every call, so a
@@ -290,9 +292,11 @@ impl RecordingWriter {
 
     /// Write the last clock line, rewrite `meta.json` with `finished: true`,
     /// write `recording.bdf` (not for a recording with no samples) and return the
-    /// metadata. If the export fails the
-    /// other files stay as written and the error is returned. A write error from earlier calls is returned first, before
-    /// anything else is written.
+    /// metadata. If the export fails, or is refused because the recording
+    /// counts more lost samples than an export allows
+    /// ([`crate::bdf::TooManyLost`]), the other files stay as written, with
+    /// `finished: true`, and the error is returned. A write error from
+    /// earlier calls is returned first, before anything else is written.
     pub fn close(mut self) -> io::Result<Meta> {
         // A recording that started part-way through the stream and ended
         // within its first second still has its packets held back: they are

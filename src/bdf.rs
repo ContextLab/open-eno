@@ -24,15 +24,21 @@
 //! * A recording with no sample positions is refused with
 //!   [`io::ErrorKind::InvalidInput`] and no file is created: a BDF without
 //!   data records is refused by standard readers.
-//! * An annotation that does not fit in its record goes into the next record
-//!   with room (onsets are absolute). Any still queued after the data get
-//!   extra padded records.
+//! * Annotations are written in order of sample. One that does not fit in its
+//!   record goes into the next record, and those after it follow it (onsets
+//!   are absolute). Any still waiting after the data get extra padded records.
+//! * A recording whose lost samples number more than [`LOST_PER_RECEIVED`]
+//!   times the samples received plus [`LOST_SECONDS_ALLOWED`] seconds' worth
+//!   is refused with [`TooManyLost`] and no file is created: the lost count
+//!   comes from the packet counter, which is device data, and every lost
+//!   position takes room in the file.
 //! * Labels are limited to [`MAX_LABEL_BYTES`] bytes (cut at a character
 //!   boundary) and the control bytes 0x00, 0x14 and 0x15 become spaces.
 //! * The header start time is the whole second of `started_unix` in UTC.
 
 use crate::packet::MICROVOLTS_PER_COUNT;
 use crate::replay::Recording;
+use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -50,6 +56,50 @@ const EEG_DIGITAL_MIN: &str = "-7864320";
 const EEG_DIGITAL_MAX: &str = "7864320";
 const PHYSICAL_MIN: &str = "-46875";
 const PHYSICAL_MAX: &str = "46875";
+
+/// Lost sample positions an export always allows: this many seconds' worth.
+pub const LOST_SECONDS_ALLOWED: u64 = 60;
+/// Lost sample positions an export allows for every sample received, on top
+/// of [`LOST_SECONDS_ALLOWED`].
+pub const LOST_PER_RECEIVED: u64 = 10;
+
+/// Why an export was refused: the recording counts more lost samples than a
+/// BDF file is written for. Carried inside the [`io::Error`]
+/// ([`io::ErrorKind::InvalidData`]) that [`write_bdf`] and
+/// [`crate::record::RecordingWriter::close`] return; get it back with
+/// `error.get_ref().and_then(|e| e.downcast_ref::<TooManyLost>())`.
+///
+/// A BDF file holds one value per sample position, lost ones included, and
+/// the lost count comes from the packet counter, which is device data: one
+/// packet with a wrong counter adds up to 65,535 positions, 262 seconds of
+/// file. The limit is [`LOST_PER_RECEIVED`] times the samples received plus
+/// [`LOST_SECONDS_ALLOWED`] seconds' worth (15,000 at 250 Hz), so an export
+/// is at most about 11 times the size of one with nothing lost, plus 61
+/// records. The recording itself is not limited: `raw.bin` and `meta.json`
+/// hold every byte and the full count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooManyLost {
+    /// Samples the packet counters say were lost.
+    pub lost: u64,
+    /// Samples received.
+    pub received: u64,
+    /// The most lost samples an export with `received` samples allows.
+    pub limit: u64,
+}
+
+impl fmt::Display for TooManyLost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "recording.bdf was not written: the packet counters say {} samples were lost \
+             against {} received, more than the {} an export allows ({} for each sample \
+             received plus {} seconds' worth); the recording itself is complete",
+            self.lost, self.received, self.limit, LOST_PER_RECEIVED, LOST_SECONDS_ALLOWED
+        )
+    }
+}
+
+impl std::error::Error for TooManyLost {}
 
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -121,31 +171,51 @@ fn put24(out: &mut Vec<u8>, v: i32) {
 /// Calls `each(k, block)` with the annotation block of every record in turn:
 /// `data_records` records of data, then as many more as annotations that did
 /// not fit need. Returns the number of records. Holds one block at a time.
+///
+/// `pending` is sorted by sample. Annotations are written in that order: a
+/// cursor moves along the list, and each record takes annotations from the
+/// cursor on while they are due (their sample lies in this record or an
+/// earlier one, or the data have ended) and fit. So the work is one step per
+/// record plus one per annotation, whatever the number of either.
 fn for_each_block(
     pending: &[(u64, String)],
     data_records: u64,
     spr: u64,
     mut each: impl FnMut(u64, &[u8]) -> io::Result<()>,
 ) -> io::Result<u64> {
-    let mut pending = pending.to_vec();
+    let mut next = 0usize;
+    // The annotation at the cursor, formatted once.
+    let mut tal: Option<Vec<u8>> = None;
     let mut k = 0u64;
-    while k < data_records || !pending.is_empty() {
+    while k < data_records || next < pending.len() {
         let drain = k >= data_records;
         let mut ann = format!("+{k}\u{14}\u{14}\0").into_bytes();
-        let mut kept = Vec::new();
-        for (sample, label) in pending {
-            let tal = format!(
-                "{}\u{14}{}\u{14}\0",
-                onset_text(sample as f64 / spr as f64),
-                label
-            );
-            if (drain || sample / spr <= k) && ann.len() + tal.len() <= ANNOTATION_BYTES {
-                ann.extend_from_slice(tal.as_bytes());
-            } else {
-                kept.push((sample, label));
+        let empty = ann.len();
+        while let Some((sample, label)) = pending.get(next) {
+            if !drain && sample / spr > k {
+                break;
             }
+            let bytes = tal.get_or_insert_with(|| {
+                format!(
+                    "{}\u{14}{}\u{14}\0",
+                    onset_text(*sample as f64 / spr as f64),
+                    label
+                )
+                .into_bytes()
+            });
+            if ann.len() + bytes.len() > ANNOTATION_BYTES {
+                if ann.len() == empty {
+                    // It will fit in no later record either.
+                    return Err(bad_data(format!(
+                        "the annotation at sample {sample} does not fit in a record"
+                    )));
+                }
+                break;
+            }
+            ann.extend_from_slice(bytes);
+            tal = None;
+            next += 1;
         }
-        pending = kept;
         ann.resize(ANNOTATION_BYTES, 0);
         each(k, &ann)?;
         k += 1;
@@ -239,7 +309,9 @@ impl<'a> Positions<'a> {
 }
 
 /// Write `rec` as a BDF+ file at `path`, replacing any file there. Fails with
-/// `InvalidInput`, creating nothing, if the recording has no samples. The
+/// `InvalidInput`, creating nothing, if the recording has no samples, and
+/// with `InvalidData` holding a [`TooManyLost`], creating nothing, if it
+/// counts more lost samples than an export allows. The
 /// header's EEG range is +-46875 uV for +-7864320 counts, so a reader's
 /// microvolts are exactly count x `MICROVOLTS_PER_COUNT`; the stored values are
 /// the raw counts, and one beyond +-7864320 (a saturated input) is stored as
@@ -278,6 +350,21 @@ fn export<W: Write>(rec: &Recording, open: impl FnOnce() -> io::Result<W>) -> io
     let total = check_positions(rec)?;
     if total == 0 {
         return Err(invalid("there are no samples to export".to_string()));
+    }
+    let received = rec.data.len() as u64;
+    let lost = total - received;
+    let limit = received
+        .saturating_mul(LOST_PER_RECEIVED)
+        .saturating_add(LOST_SECONDS_ALLOWED * spr as u64);
+    if lost > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            TooManyLost {
+                lost,
+                received,
+                limit,
+            },
+        ));
     }
     let data_records = total.div_ceil(spr as u64);
 

@@ -49,7 +49,13 @@ Each line is `{"label", "sample", "unix_time"}`: the text, the sample number, an
 
 A BDF+ file with four EEG signals, `EEG A2`, `EEG A1`, `EEG C4` and `EEG C3`, plus one `BDF Annotations` signal. The EEG signals are at 250 Hz, 24 bits a sample, unit uV. The header declares digital values of plus and minus 7864320 for physical values of plus and minus 46875 uV, which makes the scale exactly 5 / 2^23 / 100 x 10^6 microvolts per count. A count beyond that range is stored unchanged. Lost samples repeat the previous value and are marked by a `lost <n>` annotation. When the sample count is not a whole number of seconds, the last one-second record is padded and marked by a `padding` annotation.
 
-Each one-second record has 120 bytes for annotations. An annotation that does not fit in its own record goes into the next record with room, with its own onset; if annotations remain after the data, padded records are added at the end to hold them. A marker label longer than 80 bytes is cut to at most 80 bytes at a character boundary in the BDF file, and the bytes 0x00, 0x14 and 0x15 become spaces; other text, non-ASCII included, is stored as UTF-8. `markers.jsonl` keeps the label as given.
+Each one-second record has 120 bytes for annotations. Annotations are written in order of sample number. An annotation that does not fit in its own record goes into the next record, with its own onset, and the annotations after it follow it; if annotations remain after the data, padded records are added at the end to hold them. A marker label longer than 80 bytes is cut to at most 80 bytes at a character boundary in the BDF file, and the bytes 0x00, 0x14 and 0x15 become spaces; other text, non-ASCII included, is stored as UTF-8. `markers.jsonl` keeps the label as given.
+
+### When recording.bdf is not written
+
+The file holds one value for every sample position, lost samples included, and the lost count comes from the packet counter: one packet with a wrong counter can add up to 65,535 positions (262 seconds). `recording.bdf` is therefore not written when the lost samples number more than 10 times the samples received plus 15,000 (60 seconds' worth). A recording of 1,000 samples is exported with up to 25,000 lost samples and not with 25,001.
+
+When that happens, or when the file cannot be written for any other reason, the other four files are complete: `meta.json` says `"finished": true` and has the full `samples` and `lost` counts, and `read_recording` and `replay` read the recording as usual. `Recording.close()` raises `OSError`, whose message gives the lost count, the received count and the limit. In Rust, `RecordingWriter::close` returns an `io::Error` of kind `InvalidData` that holds an `open_eno::bdf::TooManyLost` with the three numbers.
 
 The files were opened with MNE and pyedflib during development and gave the same microvolts as the raw data.
 

@@ -464,9 +464,10 @@ impl PyRecording {
     }
 
     /// Stop recording and complete the files. Raises `OSError` if any write
-    /// failed, and `Disconnected` if the recording had already been ended by
-    /// a link drop (its files are complete and closed all the same). Closing
-    /// again does nothing.
+    /// failed or `recording.bdf` was not written (the other files are
+    /// complete then), and `Disconnected` if the recording had already been
+    /// ended by a link drop (its files are complete and closed all the same).
+    /// Closing again does nothing.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.finish(py, true)
     }

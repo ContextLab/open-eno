@@ -478,3 +478,132 @@ fn long_non_ascii_and_control_byte_labels() {
         .iter()
         .all(|l| l.len() <= open_eno::bdf::MAX_LABEL_BYTES));
 }
+
+/// Real packets of `worn_cues_40s.bin` (packet n starts at byte 7 + 20 n),
+/// one for each of `counters`, with the two counter bytes overwritten.
+fn packets_with_counters(counters: &[u16]) -> Vec<u8> {
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut out = Vec::with_capacity(20 * counters.len());
+    for (n, counter) in counters.iter().enumerate() {
+        let mut packet = bytes[7 + 20 * n..7 + 20 * (n + 1)].to_vec();
+        assert_eq!(&packet[..2], b"bS");
+        packet[2..4].copy_from_slice(&counter.to_be_bytes());
+        out.extend_from_slice(&packet);
+    }
+    out
+}
+
+/// The refusal inside an export error, if that is what it is.
+fn too_many_lost(e: &std::io::Error) -> Option<&open_eno::bdf::TooManyLost> {
+    e.get_ref()?.downcast_ref()
+}
+
+#[test]
+fn counters_that_claim_huge_gaps_get_no_bdf_and_keep_the_raw_recording() {
+    // 40 packets (0.16 s of data) whose counters go up by 30000 each time:
+    // 39 gaps of 29999, 1,169,961 samples "lost". Exported by position that
+    // is 4680 one-second records, 14.6 MB, from 800 bytes.
+    let counters: Vec<u16> = (0..40u32).map(|i| (i * 30000 % 65536) as u16).collect();
+    let input = packets_with_counters(&counters);
+    assert_eq!(input.len(), 800);
+    let lost = 39 * 29999;
+
+    let dir = TempDir::new("bdf-huge-gaps");
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    writer.mark("before", STARTED + 0.5);
+    for (i, piece) in input.chunks(400).enumerate() {
+        writer.write(piece, STARTED + 1.0 + i as f64 * 0.1);
+    }
+    let e = writer.close().unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    let refusal = too_many_lost(&e).unwrap_or_else(|| panic!("not a TooManyLost: {e}"));
+    assert_eq!(refusal.lost, lost);
+    assert_eq!(refusal.received, 40);
+    assert_eq!(refusal.limit, 10 * 40 + 60 * 250);
+    let text = e.to_string();
+    for number in ["1169961", "40", "15400"] {
+        assert!(text.contains(number), "{number} not in: {text}");
+    }
+
+    // No export, whole or partial, and nothing large.
+    assert!(dir.join("recording.bdf").symlink_metadata().is_err());
+    assert!(dir.join("recording.bdf.tmp").symlink_metadata().is_err());
+    for entry in std::fs::read_dir(&*dir).unwrap() {
+        let entry = entry.unwrap();
+        let size = entry.metadata().unwrap().len();
+        assert!(size < 1_000_000, "{:?} is {size} bytes", entry.file_name());
+    }
+
+    // The raw recording is whole and reads back.
+    assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["finished"], true);
+    assert_eq!(meta["samples"], 40 + lost);
+    assert_eq!(meta["lost"], lost);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 40);
+    // The same 40 packets with counters 0..40 give the 40 rows.
+    let mut plain = Decoder::new();
+    let mut events = plain.push(&packets_with_counters(&(0..40).collect::<Vec<u16>>()));
+    events.extend(plain.finish());
+    let expected: Vec<[f64; 4]> = events
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Sample(s) => Some(s.microvolts),
+            Event::Lost { .. } => None,
+        })
+        .collect();
+    assert_eq!(expected.len(), 40);
+    assert_eq!(rec.data, expected);
+    assert_eq!(rec.lost_runs.len(), 39);
+    assert!(rec.lost_runs.iter().all(|&(_, count)| count == 29999));
+    assert_eq!(rec.meta.lost, lost);
+    assert_eq!(rec.markers.len(), 1);
+    assert!(dir.join("markers.jsonl").is_file());
+    assert!(dir.join("clock.jsonl").is_file());
+    let replayed: usize = open_eno::replay::replay(&dir, false, 25)
+        .unwrap()
+        .map(|c| c.data.len())
+        .sum();
+    assert_eq!(replayed, 40);
+
+    // The same refusal from the writer called directly, and no file made.
+    let direct = dir.join("direct.bdf");
+    let e = write_bdf(&direct, &rec).unwrap_err();
+    assert_eq!(too_many_lost(&e).map(|r| r.lost), Some(lost));
+    assert!(direct.symlink_metadata().is_err());
+}
+
+#[test]
+fn lost_samples_at_the_limit_export_and_one_more_is_refused() {
+    // 300 packets with one gap. The limit is 10 x 300 + 60 x 250 = 18000.
+    let with_gap = |gap: u16| -> Vec<u8> {
+        let counters: Vec<u16> = (0..300u16)
+            .map(|i| if i < 150 { i } else { i + gap })
+            .collect();
+        packets_with_counters(&counters)
+    };
+
+    let dir = TempDir::new("bdf-at-limit");
+    write_recording(&dir, &with_gap(18000));
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.lost_runs, vec![(150, 18000)]);
+    let path = dir.join("recording.bdf");
+    assert_values(&path, &positions(&with_gap(18000)));
+    let bdf = read_bdf(&path);
+    assert_eq!(bdf.records, 74);
+    assert!(all_labels(&bdf).contains(&(0.6, "lost 18000".to_string())));
+
+    let dir = TempDir::new("bdf-over-limit");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&with_gap(18001), STARTED + 1.0);
+    let e = writer.close().unwrap_err();
+    let refusal = too_many_lost(&e).unwrap_or_else(|| panic!("not a TooManyLost: {e}"));
+    assert_eq!(
+        (refusal.lost, refusal.received, refusal.limit),
+        (18001, 300, 18000)
+    );
+    assert!(dir.join("recording.bdf").symlink_metadata().is_err());
+    assert_eq!(read_recording(&dir).unwrap().data.len(), 300);
+}
