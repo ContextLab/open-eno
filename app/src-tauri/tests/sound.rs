@@ -20,7 +20,6 @@ fn front() -> &'static Run {
 }
 
 /// The run with the window hidden a second after the start.
-#[allow(dead_code)] // first used by the live-sound test
 fn hidden() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
     RUN.get_or_init(|| {
@@ -248,4 +247,111 @@ fn a_change_of_any_setting_makes_no_click() {
     assert!((r["no_reading"]["control_at_30s"].as_f64().unwrap() - 0.5).abs() < 0.01);
     assert!(r["no_reading"]["control_at_6s"].as_f64().unwrap() > 0.8);
     assert!(r["no_reading"]["largest_click_ratio"].as_f64().unwrap() <= 2.0);
+}
+
+fn no_audio_device_expected() -> bool {
+    std::env::var("OPEN_ENO_TEST_EXPECT_NO_AUDIO_DEVICE").is_ok_and(|v| v == "1")
+}
+
+#[test]
+fn the_control_value_comes_from_the_per_second_numbers() {
+    let r = &front().result("control_from_metrics")["info"];
+    let near = |name: &str, want: f64| {
+        assert!((r[name].as_f64().unwrap() - want).abs() < 1e-9, "{name}");
+    };
+    near("focus_z_0", 0.5);
+    near("focus_z_1_5", 0.75);
+    near("focus_z_minus_9", 0.0);
+    near("focus_z_25", 1.0);
+    near("meditation_uses_calm_z_3", 1.0);
+    for name in [
+        "in_baseline",
+        "z_null",
+        "state_no_reading",
+        "z_nan",
+        "empty_object",
+        "record_only",
+    ] {
+        assert!(r[name].is_null(), "{name}");
+    }
+}
+
+#[test]
+fn sound_carries_on_with_the_window_hidden() {
+    for run in [front(), hidden()] {
+        let live = &run.result("live_sound")["info"];
+        if no_audio_device_expected() {
+            assert_eq!(live["no_audio_device"], true, "{live}");
+            continue;
+        }
+        assert_eq!(live["status_after_start"], "running");
+        // 8 s by the clock: the audio clock kept up and the level never dropped out.
+        assert!(live["audio_seconds_in_8s"].as_f64().unwrap() > 7.5);
+        assert!(live["quietest_quarter_second_rms"].as_f64().unwrap() > 1e-4);
+        // Events sent by the backend moved the control value while it played.
+        assert_eq!(live["ticks_received"], 40);
+        assert!(live["control_after_high_ticks"].as_f64().unwrap() > 0.8);
+        assert!(live["peak"].as_f64().unwrap() <= 0.7080);
+        // Pause and resume, then a context suspended behind its back.
+        assert_eq!(live["status_after_pause"], "paused");
+        assert_eq!(live["status_after_resume"], "running");
+        assert_eq!(live["status_after_outside_suspend"], "blocked");
+        assert_eq!(live["status_after_second_resume"], "running");
+        assert_eq!(live["status_after_stop"], "off");
+        assert_eq!(live["record_only_refused"], true);
+    }
+    assert_eq!(
+        hidden().result("live_sound")["info"]["page"]["before"]["visibility"],
+        "hidden"
+    );
+}
+
+#[test]
+fn twenty_minutes_of_sound_stay_bounded() {
+    let r = &front().result("long_render")["info"];
+    assert_eq!(r["seconds"], 1200);
+    assert!(r["most_chords_sounding"].as_u64().unwrap() <= 2);
+    assert!(r["most_notes_sounding"].as_u64().unwrap() <= 24);
+    assert!(
+        (r["rms_db_last_minute"].as_f64().unwrap() - r["rms_db_first_minute"].as_f64().unwrap())
+            .abs()
+            < 3.0
+    );
+    assert!(r["peak"].as_f64().unwrap() <= 0.7080);
+    assert_eq!(r["not_finite"], 0);
+}
+
+/// Every `.js` file under `dir`.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else if path.extension().is_some_and(|e| e == "js") {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
+fn nothing_in_the_sound_code_waits_for_an_animation_frame() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js/sound");
+    let mut files = 0;
+    for path in walk(&dir) {
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("requestAnimationFrame"),
+            "{}",
+            path.display()
+        );
+        assert!(
+            !text.contains("http://") && !text.contains("https://"),
+            "{}",
+            path.display()
+        );
+        files += 1;
+    }
+    assert!(files >= 12);
 }
