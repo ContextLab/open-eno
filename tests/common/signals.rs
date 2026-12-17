@@ -1,6 +1,7 @@
 //! Signals with known answers for the analysis tests: sums of sine waves at
 //! the headset's 250 Hz sample rate, seeded noise with a lagged shared source,
-//! and the worn recording.
+//! two four-channel signals for the per-second analyzer, and the worn
+//! recording.
 
 use super::fixture;
 use open_eno::packet::{Decoder, Event};
@@ -91,3 +92,51 @@ pub fn lagged_noise(seed: u64, n: usize) -> Vec<[f64; 4]> {
         })
         .collect()
 }
+
+/// `seconds` seconds of four steady channels. A2 is a 2 Hz sine wave of
+/// amplitude 10 and A1 a 3 Hz one of amplitude 10, both outside the three
+/// bands. C4 is 6, 10 and 20 Hz at amplitudes 10, 10 and 20; C3 is the same
+/// frequencies at 10, 20 and 10. Without filters the focus index of the two
+/// central derivations is 1.1 and the calm index 5/12.
+pub fn steady(seconds: usize) -> Vec<[f64; 4]> {
+    let n = seconds * 250;
+    rows(
+        &tone(&[(2.0, 10.0)], 0.0, n),
+        &tone(&[(3.0, 10.0)], 0.0, n),
+        &tone(&[(6.0, 10.0), (10.0, 10.0), (20.0, 20.0)], 0.0, n),
+        &tone(&[(6.0, 10.0), (10.0, 20.0), (20.0, 10.0)], 0.0, n),
+    )
+}
+
+/// 160 seconds in which the 20 Hz part of both central channels changes
+/// amplitude. The ears are as in [`steady`]. C4 and C3 are both 6 Hz at
+/// amplitude 10, 10 Hz at 20 and 20 Hz at an amplitude that depends on the
+/// second `s = i / 250` of sample `i`: 30 for `60 <= s < 100`, 10 for
+/// `s >= 100`, and before second 60 it is 9 when `s / 10` is even and 11
+/// when it is odd.
+pub fn stepped() -> Vec<[f64; 4]> {
+    let n = 160 * 250;
+    let ears = steady(160);
+    let fixed = tone(&[(6.0, 10.0), (10.0, 20.0)], 0.0, n);
+    (0..n)
+        .map(|i| {
+            let s = i / 250;
+            let amplitude = if (60..100).contains(&s) {
+                30.0
+            } else if s >= 100 {
+                10.0
+            } else if (s / 10).is_multiple_of(2) {
+                9.0
+            } else {
+                11.0
+            };
+            let c = fixed[i] + amplitude * (TAU * 20.0 * i as f64 / 250.0).sin();
+            [ears[i][A2_ROW], ears[i][A1_ROW], c, c]
+        })
+        .collect()
+}
+
+/// Position of A2 in a row.
+const A2_ROW: usize = 0;
+/// Position of A1 in a row.
+const A1_ROW: usize = 1;

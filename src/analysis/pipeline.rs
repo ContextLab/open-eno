@@ -1,0 +1,531 @@
+//! One line of results for each second of a stream of samples.
+//!
+//! [`Analyzer`] takes the samples in order, with the places where samples
+//! were lost, and gives one [`Metrics`] for every complete second. Everything
+//! is placed on the timeline of sample indices, which counts lost samples
+//! too: second `n` (from 1) is indices `250(n − 1)` up to `250n`, and it is
+//! complete once every index below `250n` has been given or skipped as lost.
+//!
+//! - Each channel goes through its own filter chain
+//!   ([`Chain::eeg`]). The chain is set to the first sample at the start and
+//!   after every gap.
+//! - Segment `k` (from 0) is indices `250k` up to `250k + 500`. A segment
+//!   that holds a lost index is not used and has no contact classes. A
+//!   segment in which a raw or filtered sample is not finite (NaN or
+//!   infinite) is not used either; its contact classes say off for that
+//!   sensor.
+//! - A second's band powers and indices are the mean over the usable
+//!   segments among the last 9, when at least 5 of them are usable.
+//! - The first seconds are the baseline. After it, the indices are given as
+//!   distances from the baseline's median and a state label follows from
+//!   the state rule ([`super::state`]).
+//! - Every 5 seconds from second 40, the links ([`super::links`]) are
+//!   computed from the usable segments of the last 40 seconds.
+//!
+//! The lines are numbers computed from the four signals. They do not say
+//! what produced the signals.
+
+use super::filter::{Chain, Mains};
+use super::index::{baseline_stats, central_indices, BaselineStats};
+use super::links::{links, Links, SegmentCoefficients, LINK_STEP_S, LINK_WINDOW_S};
+use super::quality::{classify, contact_features, segment_usable, Contact, Thresholds};
+use super::spectrum::{band_power, mean_bands, SegmentFft};
+use super::state::{state_for, step_latch, Latch, SessionKind, State, StateNumbers};
+use super::{average_reference, central, Bands, SEGMENT_SAMPLES, STEP_SAMPLES};
+use crate::chunk::Chunk;
+use crate::replay::Recording;
+use serde::{Serialize, Serializer};
+use std::collections::VecDeque;
+use std::fmt;
+
+/// Samples in one second.
+const SECOND: u64 = STEP_SAMPLES as u64;
+/// Segments in the window a second's band powers are averaged over.
+const WINDOW_SEGMENTS: u64 = 9;
+/// Fewest usable segments in the window for a second to have a reading.
+const MIN_USABLE_SEGMENTS: usize = 5;
+/// Segments kept: those that lie within the window of the links.
+const KEPT_SEGMENTS: usize = LINK_WINDOW_S as usize - 1;
+
+/// What an [`Analyzer`] is set up with.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Config {
+    /// The kind of session, which the state label depends on.
+    pub kind: SessionKind,
+    /// The mains frequency the filters remove; written as its frequency in
+    /// Hz when serialized.
+    #[serde(serialize_with = "mains_hz")]
+    pub mains: Mains,
+    /// The second at which the baseline closes, if it has enough values by
+    /// then; otherwise it closes at the first later second at which it has.
+    pub baseline_seconds: u32,
+    /// The limits for the contact classes and for using a segment.
+    pub thresholds: Thresholds,
+    /// The numbers of the state rule.
+    pub numbers: StateNumbers,
+    /// The seed of the links' thresholds: the window that ends at second
+    /// `n` uses `link_seed + n`.
+    pub link_seed: u64,
+}
+
+/// Writes a mains frequency as its number of Hz.
+fn mains_hz<S: Serializer>(mains: &Mains, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_f64(mains.hz())
+}
+
+impl Config {
+    /// The configuration for a session of `kind`: 60 Hz mains, a baseline of
+    /// 60 seconds, the default thresholds and state numbers, and seed 0.
+    pub fn new(kind: SessionKind) -> Config {
+        Config {
+            kind,
+            mains: Mains::Hz60,
+            baseline_seconds: 60,
+            thresholds: Thresholds::default(),
+            numbers: StateNumbers::default(),
+            link_seed: 0,
+        }
+    }
+}
+
+/// The power in each band of the six derived signals, in µV².
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BandPower {
+    /// Each channel minus the mean of the four, in channel order.
+    pub average_reference: [Bands; 4],
+    /// C4 and C3, each minus the mean of the two ear channels.
+    pub central: [Bands; 2],
+}
+
+/// The statistics of the two indices over the baseline.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Baseline {
+    pub focus: BaselineStats,
+    pub calm: BaselineStats,
+}
+
+/// The results for one second.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Metrics {
+    /// The number of the second, from 1.
+    pub second: u64,
+    /// The usable segments among the last 9, divided by 9.
+    pub usable_fraction: f64,
+    /// The contact class of each sensor in the newest segment, or `None`
+    /// when there is no such segment yet or it holds a lost sample.
+    pub contact: Option<[Contact; 4]>,
+    /// The mean band powers over the usable segments, or `None` when fewer
+    /// than 5 of the last 9 are usable or the indices have no value.
+    pub band_power: Option<BandPower>,
+    /// The focus index of the central channels, when there is a reading.
+    pub focus: Option<f64>,
+    /// The calm index of the central channels, when there is a reading.
+    pub calm: Option<f64>,
+    /// Whether this second is part of the baseline.
+    pub in_baseline: bool,
+    /// The statistics of the baseline, from the second at which it closed.
+    pub baseline: Option<Baseline>,
+    /// The focus index as a distance from the baseline's median, in the
+    /// baseline's standard deviations; after the baseline only.
+    pub focus_z: Option<f64>,
+    /// The calm index likewise.
+    pub calm_z: Option<f64>,
+    /// The label the state rule gives this second: `None` during the
+    /// baseline and in a record-only session.
+    pub state: Option<State>,
+    /// The links computed most recently, or `None` before second 40 and
+    /// when the last computation had too few usable segments.
+    pub links: Option<Links>,
+}
+
+/// Why [`Analyzer::push`] refused its samples.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalysisError {
+    /// The samples start before the index the analyzer has reached.
+    OutOfOrder { expected: u64, got: u64 },
+}
+
+impl fmt::Display for AnalysisError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AnalysisError::OutOfOrder { expected, got } => write!(
+                f,
+                "samples out of order: expected index {expected} or later, got {got}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AnalysisError {}
+
+/// What is kept of a usable segment.
+struct Usable {
+    power: BandPower,
+    /// The transform of each filtered channel as it is, for the links.
+    coefficients: SegmentCoefficients,
+}
+
+/// One segment that has been completed.
+struct Segment {
+    index: u64,
+    /// `None` when the segment holds a lost sample.
+    contact: Option<[Contact; 4]>,
+    /// `None` when the segment is not used.
+    usable: Option<Usable>,
+}
+
+/// Turns samples into one [`Metrics`] a second.
+pub struct Analyzer {
+    config: Config,
+    fft: SegmentFft,
+    chains: [Chain; 4],
+    /// Whether each channel's chain is to be set to its next sample.
+    reset: [bool; 4],
+    /// The index of the next sample: every index below it has been given or
+    /// skipped as lost.
+    next: u64,
+    /// The largest index skipped as lost.
+    last_lost: Option<u64>,
+    /// The last samples given, at most one segment of them: each row as it
+    /// came and after the filters.
+    recent: VecDeque<([f64; 4], [f64; 4])>,
+    /// The last segments, oldest first.
+    segments: VecDeque<Segment>,
+    focus_values: Vec<f64>,
+    calm_values: Vec<f64>,
+    baseline: Option<Baseline>,
+    /// Whether the second being made is still part of the baseline.
+    baseline_open: bool,
+    focus_latch: Latch,
+    calm_latch: Latch,
+    links: Option<Links>,
+}
+
+impl Analyzer {
+    /// An analyzer at the start of a stream: the next sample is index 0.
+    pub fn new(config: Config) -> Analyzer {
+        let chains = std::array::from_fn(|_| Chain::eeg(config.mains));
+        Analyzer {
+            config,
+            fft: SegmentFft::new(),
+            chains,
+            reset: [true; 4],
+            next: 0,
+            last_lost: None,
+            recent: VecDeque::with_capacity(SEGMENT_SAMPLES),
+            segments: VecDeque::with_capacity(KEPT_SEGMENTS + 1),
+            focus_values: Vec::new(),
+            calm_values: Vec::new(),
+            baseline: None,
+            baseline_open: true,
+            focus_latch: Latch::default(),
+            calm_latch: Latch::default(),
+            links: None,
+        }
+    }
+
+    /// Takes `rows`, consecutive samples in microvolts of which the first
+    /// has index `first_sample`, and returns the lines of the seconds they
+    /// complete. The indices between the end of the last call and
+    /// `first_sample` were lost; they count as lost also when `rows` is
+    /// empty.
+    ///
+    /// # Errors
+    ///
+    /// [`AnalysisError::OutOfOrder`], with nothing changed, if
+    /// `first_sample` is below the index the analyzer has reached.
+    pub fn push(
+        &mut self,
+        first_sample: u64,
+        rows: &[[f64; 4]],
+    ) -> Result<Vec<Metrics>, AnalysisError> {
+        self.check_order(first_sample)?;
+        let mut lines = Vec::new();
+        self.skip_to(first_sample, &mut lines);
+        for row in rows {
+            self.sample(row);
+            if self.next.is_multiple_of(SECOND) {
+                lines.push(self.second());
+            }
+        }
+        Ok(lines)
+    }
+
+    /// Takes one chunk. A chunk says how many samples were lost before its
+    /// first row or inside it, not where. When more were lost than lie
+    /// between the end of the last call and the chunk's first row, some were
+    /// lost inside the chunk, and all of it counts as lost: its rows and the
+    /// samples lost among them. Otherwise it is [`Analyzer::push`] of its
+    /// rows.
+    ///
+    /// # Errors
+    ///
+    /// As [`Analyzer::push`].
+    pub fn push_chunk(&mut self, chunk: &Chunk) -> Result<Vec<Metrics>, AnalysisError> {
+        self.check_order(chunk.first_sample)?;
+        let before = chunk.first_sample - self.next;
+        if chunk.lost <= before {
+            return self.push(chunk.first_sample, &chunk.data);
+        }
+        let end = chunk
+            .first_sample
+            .saturating_add(chunk.data.len() as u64)
+            .saturating_add(chunk.lost - before);
+        let mut lines = Vec::new();
+        self.skip_to(end, &mut lines);
+        Ok(lines)
+    }
+
+    /// Takes a whole recording: the runs of its rows between its lost runs,
+    /// each with [`Analyzer::push`]. Samples lost after the last row are not
+    /// counted, as the end of a stream is not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Analyzer::push`], which a recording gives when the analyzer has
+    /// already been given samples or when the lost runs are not in order.
+    /// The runs before the one that was refused have been taken.
+    pub fn push_recording(&mut self, recording: &Recording) -> Result<Vec<Metrics>, AnalysisError> {
+        let mut lines = Vec::new();
+        let mut rows = recording.data.as_slice();
+        // The sample index of `rows[0]`.
+        let mut index = 0u64;
+        for &(at, count) in &recording.lost_runs {
+            let before = usize::try_from(at.saturating_sub(index))
+                .unwrap_or(usize::MAX)
+                .min(rows.len());
+            let (run, rest) = rows.split_at(before);
+            if !run.is_empty() {
+                lines.extend(self.push(index, run)?);
+            }
+            rows = rest;
+            index = at.max(index).saturating_add(count);
+        }
+        if !rows.is_empty() {
+            lines.extend(self.push(index, rows)?);
+        }
+        Ok(lines)
+    }
+
+    fn check_order(&self, first_sample: u64) -> Result<(), AnalysisError> {
+        if first_sample < self.next {
+            return Err(AnalysisError::OutOfOrder {
+                expected: self.next,
+                got: first_sample,
+            });
+        }
+        Ok(())
+    }
+
+    /// Counts the indices from the next one up to `end` as lost, adding the
+    /// lines of the seconds that completes.
+    fn skip_to(&mut self, end: u64, lines: &mut Vec<Metrics>) {
+        if end <= self.next {
+            return;
+        }
+        self.reset = [true; 4];
+        self.recent.clear();
+        while self.next < end {
+            let boundary = (self.next / SECOND + 1).saturating_mul(SECOND);
+            let to = end.min(boundary);
+            self.last_lost = Some(to - 1);
+            self.next = to;
+            if to == boundary {
+                lines.push(self.second());
+            }
+        }
+    }
+
+    /// Filters one row and keeps it.
+    fn sample(&mut self, row: &[f64; 4]) {
+        let mut filtered = [f64::NAN; 4];
+        for c in 0..4 {
+            // A sample that is not finite would stay in the state of the
+            // filter for good. It is not given to the filter, and the filter
+            // starts again from the next sample, as after a gap.
+            if !row[c].is_finite() {
+                self.reset[c] = true;
+                continue;
+            }
+            if self.reset[c] {
+                self.chains[c].reset_to(row[c]);
+                self.reset[c] = false;
+            }
+            filtered[c] = self.chains[c].step(row[c]);
+            // Finite samples large enough to overflow in the filter.
+            if !filtered[c].is_finite() {
+                self.reset[c] = true;
+            }
+        }
+        if self.recent.len() == SEGMENT_SAMPLES {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((*row, filtered));
+        self.next += 1;
+    }
+
+    /// The segment that ends at the next index. Called only when at least
+    /// one segment of indices has passed.
+    fn segment(&self, index: u64) -> Segment {
+        let lost = self.last_lost.is_some_and(|l| l >= index * SECOND);
+        if lost || self.recent.len() < SEGMENT_SAMPLES {
+            return Segment {
+                index,
+                contact: None,
+                usable: None,
+            };
+        }
+        let channel = |c: usize, filtered: bool| -> Vec<f64> {
+            self.recent
+                .iter()
+                .map(|(raw, f)| if filtered { f[c] } else { raw[c] })
+                .collect()
+        };
+        let raw: [Vec<f64>; 4] = std::array::from_fn(|c| channel(c, false));
+        let filtered: [Vec<f64>; 4] = std::array::from_fn(|c| channel(c, true));
+        let contact: [Contact; 4] = std::array::from_fn(|c| {
+            let features = contact_features(&raw[c], &filtered[c], self.config.mains, &self.fft);
+            classify(&features, &self.config.thresholds)
+        });
+
+        let central_signals: [Vec<f64>; 2] =
+            std::array::from_fn(|d| self.recent.iter().map(|(_, f)| central(f)[d]).collect());
+        let reference_signals: [Vec<f64>; 4] = std::array::from_fn(|d| {
+            self.recent
+                .iter()
+                .map(|(_, f)| average_reference(f)[d])
+                .collect()
+        });
+        // `f64::max` passes over a NaN, so the samples are checked on their
+        // own: a segment with a sample that is not finite is not used.
+        let finite = raw
+            .iter()
+            .chain(&filtered)
+            .all(|signal| signal.iter().all(|v| v.is_finite()));
+        let peak = central_signals
+            .iter()
+            .chain(&reference_signals)
+            .flat_map(|signal| signal.iter())
+            .fold(0.0_f64, |peak, v| peak.max(v.abs()));
+        let usable = finite && segment_usable(&contact, peak, &self.config.thresholds);
+
+        let bands = |signal: &Vec<f64>| band_power(&self.fft.coefficients(signal));
+        Segment {
+            index,
+            contact: Some(contact),
+            usable: usable.then(|| Usable {
+                power: BandPower {
+                    average_reference: std::array::from_fn(|d| bands(&reference_signals[d])),
+                    central: std::array::from_fn(|d| bands(&central_signals[d])),
+                },
+                coefficients: std::array::from_fn(|c| self.fft.coefficients(&filtered[c])),
+            }),
+        }
+    }
+
+    /// The mean band powers of the usable segments from `first` on, with
+    /// the two indices, when there are enough of them and the indices have
+    /// values.
+    fn reading(&self, first: u64) -> (usize, Option<(BandPower, f64, f64)>) {
+        let usable: Vec<&BandPower> = self
+            .segments
+            .iter()
+            .filter(|s| s.index >= first)
+            .filter_map(|s| s.usable.as_ref().map(|u| &u.power))
+            .collect();
+        let count = usable.len();
+        if count < MIN_USABLE_SEGMENTS {
+            return (count, None);
+        }
+        let mean = |signal: &dyn Fn(&BandPower) -> Bands| -> Option<Bands> {
+            let each: Vec<Bands> = usable.iter().map(|p| signal(p)).collect();
+            mean_bands(&each)
+        };
+        let reading = (|| {
+            let power = BandPower {
+                average_reference: [
+                    mean(&|p| p.average_reference[0])?,
+                    mean(&|p| p.average_reference[1])?,
+                    mean(&|p| p.average_reference[2])?,
+                    mean(&|p| p.average_reference[3])?,
+                ],
+                central: [mean(&|p| p.central[0])?, mean(&|p| p.central[1])?],
+            };
+            let (focus, calm) = central_indices(&power.central[0], &power.central[1])?;
+            Some((power, focus, calm))
+        })();
+        (count, reading)
+    }
+
+    /// The line of the second that ends at the next index.
+    fn second(&mut self) -> Metrics {
+        let n = self.next / SECOND;
+        if n >= 2 {
+            let segment = self.segment(n - 2);
+            self.segments.push_back(segment);
+            while self.segments.len() > KEPT_SEGMENTS {
+                self.segments.pop_front();
+            }
+        }
+        let contact = self.segments.back().and_then(|s| s.contact);
+        let (count, reading) = self.reading(n.saturating_sub(WINDOW_SEGMENTS + 1));
+        let (band_power, focus, calm) = match reading {
+            Some((power, focus, calm)) => (Some(power), Some(focus), Some(calm)),
+            None => (None, None, None),
+        };
+
+        let in_baseline = self.baseline_open;
+        let (mut focus_z, mut calm_z, mut state) = (None, None, None);
+        if in_baseline {
+            if let (Some(focus), Some(calm)) = (focus, calm) {
+                self.focus_values.push(focus);
+                self.calm_values.push(calm);
+            }
+            if n >= u64::from(self.config.baseline_seconds) {
+                let stats =
+                    baseline_stats(&self.focus_values).zip(baseline_stats(&self.calm_values));
+                if let Some((focus, calm)) = stats {
+                    self.baseline = Some(Baseline { focus, calm });
+                    self.baseline_open = false;
+                    self.focus_values = Vec::new();
+                    self.calm_values = Vec::new();
+                }
+            }
+        } else if let Some(baseline) = &self.baseline {
+            focus_z = focus.map(|v| baseline.focus.z(v));
+            calm_z = calm.map(|v| baseline.calm.z(v));
+            self.focus_latch = step_latch(self.focus_latch, focus_z, &self.config.numbers);
+            self.calm_latch = step_latch(self.calm_latch, calm_z, &self.config.numbers);
+            state = state_for(
+                self.config.kind,
+                focus.is_some(),
+                self.focus_latch.on,
+                self.calm_latch.on,
+            );
+        }
+
+        if n >= LINK_WINDOW_S && n.is_multiple_of(LINK_STEP_S) {
+            let coefficients: Vec<SegmentCoefficients> = self
+                .segments
+                .iter()
+                .filter_map(|s| s.usable.as_ref().map(|u| u.coefficients.clone()))
+                .collect();
+            self.links = links(n, &coefficients, self.config.link_seed);
+        }
+
+        Metrics {
+            second: n,
+            usable_fraction: count as f64 / WINDOW_SEGMENTS as f64,
+            contact,
+            band_power,
+            focus,
+            calm,
+            in_baseline,
+            baseline: self.baseline.clone(),
+            focus_z,
+            calm_z,
+            state,
+            links: self.links.clone(),
+        }
+    }
+}
