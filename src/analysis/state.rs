@@ -5,7 +5,7 @@
 //! set from the session's own baseline. It names what the rule gave for
 //! those numbers; it is not a measurement of a mental state.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The kind of session, chosen when it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -20,7 +20,7 @@ pub enum SessionKind {
 }
 
 /// The label for one second.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     /// The focus index is on.

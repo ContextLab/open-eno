@@ -4,6 +4,7 @@
 //! output depends only on the samples up to that point, so the chain can run
 //! on a live stream one sample at a time.
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 /// Sample rate of the headset, in Hz.
@@ -17,7 +18,8 @@ const LOW_PASS_Q: [f64; 2] = [0.541_196_10, 1.306_562_96];
 /// Q of the mains notch: centre frequency over the width of the notch.
 const NOTCH_Q: f64 = 30.0;
 
-/// Frequency of the mains supply, which the notch removes.
+/// Frequency of the mains supply, which the notch removes. In serialized
+/// form it is its number of Hz, `60.0` or `50.0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mains {
     #[default]
@@ -32,6 +34,24 @@ impl Mains {
             Mains::Hz60 => 60.0,
             Mains::Hz50 => 50.0,
         }
+    }
+}
+
+impl Serialize for Mains {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.hz())
+    }
+}
+
+impl<'de> Deserialize<'de> for Mains {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Mains, D::Error> {
+        let hz = f64::deserialize(deserializer)?;
+        [Mains::Hz60, Mains::Hz50]
+            .into_iter()
+            .find(|mains| mains.hz() == hz)
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!("the mains frequency is 50 or 60 Hz, not {hz}"))
+            })
     }
 }
 

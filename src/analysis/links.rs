@@ -41,7 +41,7 @@
 
 use super::spectrum::{band_bins, Complex, ALPHA, BETA, THETA};
 use super::BandValues;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The six pairs of channels, as positions in a sample row: A2–A1, A2–C4,
 /// A2–C3, A1–C4, A1–C3, C4–C3.
@@ -288,7 +288,7 @@ pub fn null_threshold(segments: &[SegmentCoefficients], seed: u64) -> Option<Ban
 
 /// The dwPLI of the six pairs over one window, the thresholds, and which
 /// pairs are above them.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Links {
     /// The second of the session at which the window ends.
     pub window_end_s: u64,

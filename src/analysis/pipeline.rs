@@ -34,7 +34,7 @@ use super::state::{state_for, step_latch, Latch, SessionKind, State, StateNumber
 use super::{average_reference, central, Bands, SEGMENT_SAMPLES, STEP_SAMPLES};
 use crate::chunk::Chunk;
 use crate::replay::Recording;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -47,6 +47,13 @@ const MIN_USABLE_SEGMENTS: usize = 5;
 /// Segments kept: those that lie within the window of the links.
 const KEPT_SEGMENTS: usize = LINK_WINDOW_S as usize - 1;
 
+/// The most samples that can be skipped as lost in one run: the most the
+/// headset's 16 bit packet counter can report between two samples. A run of
+/// this length completes at most 263 seconds, so one call never returns
+/// more lines than that for the samples it skips. A longer run is refused
+/// ([`AnalysisError::GapTooLong`]).
+pub const MAX_LOST_SAMPLES: u64 = 65_535;
+
 /// What an [`Analyzer`] is set up with.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Config {
@@ -54,7 +61,6 @@ pub struct Config {
     pub kind: SessionKind,
     /// The mains frequency the filters remove; written as its frequency in
     /// Hz when serialized.
-    #[serde(serialize_with = "mains_hz")]
     pub mains: Mains,
     /// The second at which the baseline closes, if it has enough values by
     /// then; otherwise it closes at the first later second at which it has.
@@ -66,11 +72,6 @@ pub struct Config {
     /// The seed of the links' thresholds: the window that ends at second
     /// `n` uses `link_seed + n`.
     pub link_seed: u64,
-}
-
-/// Writes a mains frequency as its number of Hz.
-fn mains_hz<S: Serializer>(mains: &Mains, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_f64(mains.hz())
 }
 
 impl Config {
@@ -89,7 +90,7 @@ impl Config {
 }
 
 /// The power in each band of the six derived signals, in µV².
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BandPower {
     /// Each channel minus the mean of the four, in channel order.
     pub average_reference: [Bands; 4],
@@ -98,14 +99,14 @@ pub struct BandPower {
 }
 
 /// The statistics of the two indices over the baseline.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Baseline {
     pub focus: BaselineStats,
     pub calm: BaselineStats,
 }
 
 /// The results for one second.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Metrics {
     /// The number of the second, from 1.
     pub second: u64,
@@ -138,11 +139,16 @@ pub struct Metrics {
     pub links: Option<Links>,
 }
 
-/// Why [`Analyzer::push`] refused its samples.
+/// Why an [`Analyzer`] refused its samples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisError {
     /// The samples start before the index the analyzer has reached.
     OutOfOrder { expected: u64, got: u64 },
+    /// `lost` samples would be skipped as lost in one run, more than
+    /// `limit`, which is [`MAX_LOST_SAMPLES`]. The analyzer keeps no line
+    /// for each second of so long a run; the stream after it can be given
+    /// to a new analyzer ([`Analyzer::starting_at`]).
+    GapTooLong { lost: u64, limit: u64 },
 }
 
 impl fmt::Display for AnalysisError {
@@ -152,11 +158,26 @@ impl fmt::Display for AnalysisError {
                 f,
                 "samples out of order: expected index {expected} or later, got {got}"
             ),
+            AnalysisError::GapTooLong { lost, limit } => write!(
+                f,
+                "{lost} samples lost in one run: at most {limit} can be skipped"
+            ),
         }
     }
 }
 
 impl std::error::Error for AnalysisError {}
+
+/// Refuses a run of lost samples longer than [`MAX_LOST_SAMPLES`].
+fn check_run(lost: u64) -> Result<(), AnalysisError> {
+    if lost > MAX_LOST_SAMPLES {
+        return Err(AnalysisError::GapTooLong {
+            lost,
+            limit: MAX_LOST_SAMPLES,
+        });
+    }
+    Ok(())
+}
 
 /// What is kept of a usable segment.
 struct Usable {
@@ -181,8 +202,10 @@ pub struct Analyzer {
     chains: [Chain; 4],
     /// Whether each channel's chain is to be set to its next sample.
     reset: [bool; 4],
-    /// The index of the next sample: every index below it has been given or
-    /// skipped as lost.
+    /// The index of the first sample of second 1.
+    origin: u64,
+    /// The index of the next sample: every index from `origin` up to it has
+    /// been given or skipped as lost.
     next: u64,
     /// The largest index skipped as lost.
     last_lost: Option<u64>,
@@ -203,14 +226,29 @@ pub struct Analyzer {
 
 impl Analyzer {
     /// An analyzer at the start of a stream: the next sample is index 0.
+    /// It is [`Analyzer::starting_at`] index 0.
     pub fn new(config: Config) -> Analyzer {
+        Analyzer::starting_at(config, 0)
+    }
+
+    /// An analyzer that starts part-way through a stream: the next sample
+    /// is index `first_sample`. Second 1 is the 250 indices from there, and
+    /// the baseline is counted in those seconds. Indices below
+    /// `first_sample` are refused as out of order.
+    ///
+    /// With chunks, `first_sample` is the index at which the first chunk
+    /// given begins. If that chunk says samples were lost, they count as
+    /// lost inside it (see [`Analyzer::push_chunk`]): the chunk does not say
+    /// whether they came before its first row.
+    pub fn starting_at(config: Config, first_sample: u64) -> Analyzer {
         let chains = std::array::from_fn(|_| Chain::eeg(config.mains));
         Analyzer {
             config,
             fft: SegmentFft::new(),
             chains,
             reset: [true; 4],
-            next: 0,
+            origin: first_sample,
+            next: first_sample,
             last_lost: None,
             recent: VecDeque::with_capacity(SEGMENT_SAMPLES),
             segments: VecDeque::with_capacity(KEPT_SEGMENTS + 1),
@@ -232,19 +270,22 @@ impl Analyzer {
     ///
     /// # Errors
     ///
-    /// [`AnalysisError::OutOfOrder`], with nothing changed, if
-    /// `first_sample` is below the index the analyzer has reached.
+    /// [`AnalysisError::OutOfOrder`] if `first_sample` is below the index
+    /// the analyzer has reached, and [`AnalysisError::GapTooLong`] if it is
+    /// more than [`MAX_LOST_SAMPLES`] above it. Nothing has changed after
+    /// either.
     pub fn push(
         &mut self,
         first_sample: u64,
         rows: &[[f64; 4]],
     ) -> Result<Vec<Metrics>, AnalysisError> {
-        self.check_order(first_sample)?;
+        let lost = self.lost_before(first_sample)?;
+        check_run(lost)?;
         let mut lines = Vec::new();
         self.skip_to(first_sample, &mut lines);
         for row in rows {
             self.sample(row);
-            if self.next.is_multiple_of(SECOND) {
+            if (self.next - self.origin).is_multiple_of(SECOND) {
                 lines.push(self.second());
             }
         }
@@ -260,13 +301,14 @@ impl Analyzer {
     ///
     /// # Errors
     ///
-    /// As [`Analyzer::push`].
+    /// As [`Analyzer::push`]; [`AnalysisError::GapTooLong`] also when the
+    /// chunk says more than [`MAX_LOST_SAMPLES`] were lost.
     pub fn push_chunk(&mut self, chunk: &Chunk) -> Result<Vec<Metrics>, AnalysisError> {
-        self.check_order(chunk.first_sample)?;
-        let before = chunk.first_sample - self.next;
+        let before = self.lost_before(chunk.first_sample)?;
         if chunk.lost <= before {
             return self.push(chunk.first_sample, &chunk.data);
         }
+        check_run(chunk.lost)?;
         let end = chunk
             .first_sample
             .saturating_add(chunk.data.len() as u64)
@@ -282,8 +324,10 @@ impl Analyzer {
     ///
     /// # Errors
     ///
-    /// As [`Analyzer::push`], which a recording gives when the analyzer has
-    /// already been given samples or when the lost runs are not in order.
+    /// As [`Analyzer::push`]. A recording counts its samples from index 0,
+    /// so it is out of order for an analyzer that has already been given
+    /// samples or that starts at a later index; so is one whose lost runs
+    /// are not in order.
     /// The runs before the one that was refused have been taken.
     pub fn push_recording(&mut self, recording: &Recording) -> Result<Vec<Metrics>, AnalysisError> {
         let mut lines = Vec::new();
@@ -307,14 +351,14 @@ impl Analyzer {
         Ok(lines)
     }
 
-    fn check_order(&self, first_sample: u64) -> Result<(), AnalysisError> {
-        if first_sample < self.next {
-            return Err(AnalysisError::OutOfOrder {
+    /// The number of indices between the next one and `first_sample`.
+    fn lost_before(&self, first_sample: u64) -> Result<u64, AnalysisError> {
+        first_sample
+            .checked_sub(self.next)
+            .ok_or(AnalysisError::OutOfOrder {
                 expected: self.next,
                 got: first_sample,
-            });
-        }
-        Ok(())
+            })
     }
 
     /// Counts the indices from the next one up to `end` as lost, adding the
@@ -326,7 +370,10 @@ impl Analyzer {
         self.reset = [true; 4];
         self.recent.clear();
         while self.next < end {
-            let boundary = (self.next / SECOND + 1).saturating_mul(SECOND);
+            let second = (self.next - self.origin) / SECOND;
+            let boundary = self
+                .origin
+                .saturating_add((second + 1).saturating_mul(SECOND));
             let to = end.min(boundary);
             self.last_lost = Some(to - 1);
             self.next = to;
@@ -367,7 +414,9 @@ impl Analyzer {
     /// The segment that ends at the next index. Called only when at least
     /// one segment of indices has passed.
     fn segment(&self, index: u64) -> Segment {
-        let lost = self.last_lost.is_some_and(|l| l >= index * SECOND);
+        let lost = self
+            .last_lost
+            .is_some_and(|l| l >= self.origin + index * SECOND);
         if lost || self.recent.len() < SEGMENT_SAMPLES {
             return Segment {
                 index,
@@ -459,7 +508,7 @@ impl Analyzer {
 
     /// The line of the second that ends at the next index.
     fn second(&mut self) -> Metrics {
-        let n = self.next / SECOND;
+        let n = (self.next - self.origin) / SECOND;
         if n >= 2 {
             let segment = self.segment(n - 2);
             self.segments.push_back(segment);

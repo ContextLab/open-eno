@@ -16,7 +16,7 @@ pub mod quality;
 pub mod spectrum;
 pub mod state;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Position of ear channel A2 in a sample row.
 pub const A2: usize = 0;
@@ -33,7 +33,7 @@ pub const SEGMENT_SAMPLES: usize = 500;
 pub const STEP_SAMPLES: usize = 250;
 
 /// One value for each of the three frequency bands.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BandValues<T> {
     pub theta: T,
     pub alpha: T,

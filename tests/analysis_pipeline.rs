@@ -681,3 +681,247 @@ fn a_recording_is_pushed_run_by_run() {
         .unwrap();
     assert_eq!(lines, short_gap_lines());
 }
+
+/// `steady(40)` with samples 5000 to 5009 lost and an electrode offset on
+/// each channel, tens of millivolts, that is different after the gap.
+#[test]
+fn an_electrode_offset_that_moves_across_a_gap_does_not_ring() {
+    let before = [30_000.0, -20_000.0, 10_000.0, 45_000.0];
+    let after = [31_000.0, -20_500.0, 25_000.0, 40_000.0];
+    let x: Vec<[f64; 4]> = steady(40)
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let offset = if i < 5000 { before } else { after };
+            std::array::from_fn(|c| row[c] + offset[c])
+        })
+        .collect();
+    let mut analyzer = Analyzer::new(Config::new(SessionKind::RecordOnly));
+    let mut lines = analyzer.push(0, &x[..5000]).unwrap();
+    lines.extend(analyzer.push(5010, &x[5010..]).unwrap());
+    let clean = short_gap_lines();
+    assert_seconds(&lines, 40);
+    for (line, clean) in lines.iter().zip(&clean) {
+        let n = line.second;
+        assert_eq!(line.usable_fraction, clean.usable_fraction, "second {n}");
+        assert_eq!(line.contact, clean.contact, "second {n}");
+        assert_eq!(line.focus.is_some(), clean.focus.is_some(), "second {n}");
+        if let (Some(focus), Some(calm)) = (line.focus, line.calm) {
+            assert_near(focus, clean.focus.unwrap(), 1e-7, "focus");
+            assert_near(calm, clean.calm.unwrap(), 1e-7, "calm");
+        }
+    }
+    // The segments after the gap are used again at once.
+    assert_eq!(at(&lines, 23).contact, Some([Contact::Good; 4]));
+    assert_eq!(at(&lines, 31).usable_fraction, 1.0);
+}
+
+#[test]
+fn a_chunk_with_a_loss_inside_it_is_lost_over_its_whole_span() {
+    let x = steady(40);
+    // The chunk spans samples 4990 to 5017, across the end of second 20;
+    // 3 of them were lost at a place the chunk does not record.
+    let chunk = open_eno::chunk::Chunk {
+        index: 1,
+        first_sample: 4990,
+        time: 0.0,
+        lost: 3,
+        data: x[4993..5018].to_vec(),
+    };
+    let mut analyzer = Analyzer::new(Config::new(SessionKind::RecordOnly));
+    let mut lines = analyzer.push(0, &x[..4990]).unwrap();
+    lines.extend(analyzer.push_chunk(&chunk).unwrap());
+    lines.extend(analyzer.push(5018, &x[5018..]).unwrap());
+    assert_seconds(&lines, 40);
+    // Segments 18 (4500 to 4999), 19 and 20 overlap the span.
+    for line in &lines {
+        let n = line.second;
+        assert_eq!(
+            line.contact.is_none(),
+            [1, 20, 21, 22].contains(&n),
+            "second {n}"
+        );
+        let expected = match n {
+            1..=9 => (n - 1) as f64 / 9.0,
+            20 | 30 => 8.0 / 9.0,
+            21 | 29 => 7.0 / 9.0,
+            22..=28 => 6.0 / 9.0,
+            _ => 1.0,
+        };
+        assert_eq!(line.usable_fraction, expected, "second {n}");
+    }
+    let mut by_push = Analyzer::new(Config::new(SessionKind::RecordOnly));
+    let mut expected = by_push.push(0, &x[..4990]).unwrap();
+    expected.extend(by_push.push(5018, &x[5018..]).unwrap());
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn a_gap_does_not_turn_an_index_off() {
+    // Samples of seconds 81 to 90 are lost while the focus index is on.
+    // A second without a reading leaves the latch as it was (the state
+    // rule), so the first second with a reading again is Focused at once.
+    let x = stepped();
+    let mut analyzer = Analyzer::new(Config::new(SessionKind::Focus));
+    let mut lines = analyzer.push(0, &x[..20000]).unwrap();
+    lines.extend(analyzer.push(22500, &x[22500..]).unwrap());
+    assert_seconds(&lines, 160);
+    for line in &lines {
+        let n = line.second;
+        // Segments 79 to 89 hold lost samples: fewer than 5 of the last 9
+        // are usable from second 85 to second 95.
+        let expected = match n {
+            1..=60 => None,
+            61..=64 => Some(State::Neither),
+            85..=95 => Some(State::NoReading),
+            65..=113 => Some(State::Focused),
+            _ => Some(State::Neither),
+        };
+        assert_eq!(line.state, expected, "second {n}");
+        assert_eq!(
+            line.focus.is_none(),
+            (85..=95).contains(&n) || n <= 5,
+            "second {n}"
+        );
+    }
+}
+
+#[test]
+fn an_analyzer_can_start_part_way_through_a_stream() {
+    const START: u64 = 123_456;
+    let x = stepped();
+    let from_zero = run(Config::new(SessionKind::Focus), &x);
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::Focus), START);
+    let mut lines = Vec::new();
+    for (i, piece) in x.chunks(1000).enumerate() {
+        lines.extend(analyzer.push(START + i as u64 * 1000, piece).unwrap());
+    }
+    // Second 1 begins at the first sample: no line for the time before it,
+    // and the baseline closes at second 60 as it does from index 0.
+    assert_seconds(&lines, 160);
+    assert_eq!(lines, from_zero);
+    assert!(at(&lines, 60).in_baseline && at(&lines, 60).baseline.is_some());
+    assert!(!at(&lines, 61).in_baseline);
+
+    // Samples from before the start are refused.
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::Focus), START);
+    assert_eq!(
+        analyzer.push(START - 1, &x[..10]),
+        Err(AnalysisError::OutOfOrder {
+            expected: START,
+            got: START - 1
+        })
+    );
+
+    // A gap is placed by the indices given, as from index 0.
+    let short = steady(40);
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::RecordOnly), START);
+    let mut lines = analyzer.push(START, &short[..5000]).unwrap();
+    lines.extend(analyzer.push(START + 5010, &short[5010..]).unwrap());
+    assert_eq!(lines, short_gap_lines());
+}
+
+#[test]
+fn a_loss_inside_the_first_chunk_of_a_late_start_is_inside_it() {
+    const START: u64 = 123_456;
+    let x = steady(40);
+    let chunk = |first_sample: u64, lost: u64, data: &[[f64; 4]]| open_eno::chunk::Chunk {
+        index: 0,
+        first_sample: START + first_sample,
+        time: 0.0,
+        lost,
+        data: data.to_vec(),
+    };
+    // The first chunk spans 28 samples of which 3 were lost.
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::RecordOnly), START);
+    let mut lines = analyzer.push_chunk(&chunk(0, 3, &x[3..28])).unwrap();
+    lines.extend(analyzer.push_chunk(&chunk(28, 0, &x[28..])).unwrap());
+    let expected = Analyzer::new(Config::new(SessionKind::RecordOnly))
+        .push(28, &x[28..])
+        .unwrap();
+    assert_seconds(&lines, 40);
+    assert_eq!(lines, expected);
+    // Segment 0 holds the lost span, segment 1 does not.
+    assert_eq!(at(&lines, 2).contact, None);
+    assert!(at(&lines, 3).contact.is_some());
+}
+
+#[test]
+fn a_lost_run_longer_than_the_device_can_report_is_refused() {
+    let x = steady(4);
+    let limit = open_eno::analysis::pipeline::MAX_LOST_SAMPLES;
+    assert_eq!(limit, 65_535);
+    let mut analyzer = Analyzer::new(Config::new(SessionKind::RecordOnly));
+    assert_eq!(
+        analyzer.push(250 * 2_000_000, &[]),
+        Err(AnalysisError::GapTooLong {
+            lost: 500_000_000,
+            limit
+        })
+    );
+    let error = analyzer.push(limit + 1, &x).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "65536 samples lost in one run: at most 65535 can be skipped"
+    );
+    let chunk = open_eno::chunk::Chunk {
+        index: 0,
+        first_sample: 0,
+        time: 0.0,
+        lost: limit + 1,
+        data: x[..25].to_vec(),
+    };
+    assert_eq!(
+        analyzer.push_chunk(&chunk),
+        Err(AnalysisError::GapTooLong {
+            lost: limit + 1,
+            limit
+        })
+    );
+    // The refused calls changed nothing.
+    assert_eq!(
+        analyzer.push(0, &x).unwrap(),
+        run(Config::new(SessionKind::RecordOnly), &x)
+    );
+
+    // The longest run that is taken: 65,535 samples, which completes at
+    // most 263 seconds.
+    let mut analyzer = Analyzer::new(Config::new(SessionKind::RecordOnly));
+    assert_eq!(analyzer.push(0, &x[..249]).unwrap().len(), 0);
+    let lines = analyzer.push(249 + limit, &[]).unwrap();
+    assert_seconds(&lines, 263);
+    assert!(lines.iter().all(|line| line.usable_fraction == 0.0));
+    assert!(lines.iter().all(|line| line.contact.is_none()));
+}
+
+#[test]
+fn a_line_reads_back_from_json() {
+    // Lines with links, and lines with a baseline, z values and a state.
+    let mut lines = run(link_config(), &noise());
+    lines.extend(run(Config::new(SessionKind::Focus), &stepped()));
+    assert!(lines.iter().any(|line| line.links.is_some()));
+    assert!(lines.iter().any(|line| line.state == Some(State::Focused)));
+    assert!(lines.iter().any(|line| line.contact.is_none()));
+    for line in &lines {
+        let text = serde_json::to_string(line).unwrap();
+        let back: Metrics = serde_json::from_str(&text).unwrap();
+        assert_eq!(&back, line, "second {}", line.second);
+    }
+}
+
+#[test]
+fn the_mains_frequency_is_a_number_of_hz_in_json() {
+    use open_eno::analysis::filter::Mains;
+    for (mains, text) in [(Mains::Hz60, "60.0"), (Mains::Hz50, "50.0")] {
+        assert_eq!(serde_json::to_string(&mains).unwrap(), text);
+        assert_eq!(serde_json::from_str::<Mains>(text).unwrap(), mains);
+    }
+    assert_eq!(serde_json::from_str::<Mains>("60").unwrap(), Mains::Hz60);
+    let error = serde_json::from_str::<Mains>("55.0").unwrap_err();
+    assert!(error.to_string().contains("50 or 60"), "{error}");
+    let config = Config {
+        mains: Mains::Hz50,
+        ..Config::new(SessionKind::Focus)
+    };
+    assert_eq!(serde_json::to_value(&config).unwrap()["mains"], 50.0);
+}

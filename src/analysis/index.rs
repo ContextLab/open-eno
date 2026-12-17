@@ -7,7 +7,7 @@
 //! not divided by the width of the band.
 
 use super::Bands;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Fewest values from which [`baseline_stats`] gives statistics.
 pub const MIN_BASELINE_VALUES: usize = 20;
@@ -47,7 +47,7 @@ pub fn central_indices(c4: &Bands, c3: &Bands) -> Option<(f64, f64)> {
 }
 
 /// The median, standard deviation and count of a set of values.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BaselineStats {
     /// The middle value, or the mean of the two middle values of an even
     /// count.
