@@ -42,8 +42,9 @@
 
 use crate::packet::MICROVOLTS_PER_COUNT;
 use crate::replay::Recording;
+use crate::whole::create_temp;
 use std::fmt;
-use std::fs::File;
+use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -415,10 +416,28 @@ impl<'a> Positions<'a> {
 /// the raw counts, and one beyond +-7864320 (a saturated input) is stored as
 /// is, outside the declared range.
 ///
-/// `path` is opened as [`File::create`] opens it, so a symbolic link there is
-/// followed; [`write_bdf_to`] takes a file the caller has opened.
+/// The file is written whole: under the name `<name>.tmp` beside `path`
+/// (created new; a file or link already at that name is removed, and
+/// `<name>.1.tmp` and so on are used if it cannot be), then renamed to
+/// `path`. A symbolic link at `path` is therefore replaced by the file, not
+/// followed: the link's target is neither written nor created. To write
+/// somewhere a link points, open that file and use [`write_bdf_to`]. A
+/// failure leaves `path` as it was.
 pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
-    export(rec, || File::create(path))
+    let mut temp = None;
+    let result = export(rec, || {
+        let (file, at) = create_temp(path)?;
+        temp = Some(at);
+        Ok(file)
+    })
+    .and_then(|()| match &temp {
+        Some(temp) => fs::rename(temp, path),
+        None => Ok(()),
+    });
+    if let (Err(_), Some(temp)) = (&result, &temp) {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 /// Write `rec` as a BDF+ file to `out` (an open file, or any writer), as

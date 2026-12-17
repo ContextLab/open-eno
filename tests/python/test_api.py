@@ -5,6 +5,7 @@ every chunk to the end (the device goes silent after the fixture, so the link
 drops after 5 seconds), and keeps what it saw for the tests below.
 """
 
+import json
 import os
 import signal
 import subprocess
@@ -538,6 +539,52 @@ def test_find_headsets_returns_list():
         assert isinstance(info.name, str)
         assert isinstance(info.address, str)
         assert isinstance(info.connected, bool)
+
+
+def test_a_repeated_counter_in_a_short_recording_closes_it_and_meta_says_why(
+    start_6s, tmp_path
+):
+    # The fixture (under 6 seconds), then its last packet twice more: once
+    # with the next counter and once with that counter again. A counter that
+    # does not move reads as 65,535 samples lost, too many for an export of a
+    # recording this short.
+    at = start_6s.index(b"bS")
+    whole = (len(start_6s) - at) // PACKET
+    last = start_6s[at + PACKET * (whole - 1) : at + PACKET * whole]
+    assert tuple(last[4 * i + 7] for i in range(4)) == ORDINARY_TAGS
+    following = ((int.from_bytes(last[2:4], "big") + 1) % 65536).to_bytes(2, "big")
+    repeated = (last[:2] + following + last[4:]) * 2
+    dev = PtyDevice.playing(start_6s[: at + PACKET * whole] + repeated)
+    directory = tmp_path / "r"
+    with eno.connect(dev.path) as hs:
+        rec = hs.record(directory)
+        deadline = time.monotonic() + 15
+        while dev.finished_at is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert dev.finished_at is not None
+        time.sleep(0.5)
+        with pytest.raises(OSError, match="recording.bdf was not written") as raised:
+            rec.close()
+        assert rec.closed
+        rec.close()  # closing again does nothing
+    # The folder is closed, and says what the caller was told.
+    meta = json.loads((directory / "meta.json").read_text())
+    assert meta["finished"] is True
+    assert meta["lost"] == 65535
+    assert meta["samples"] == FIXTURE_ROWS + 2 + 65535
+    assert meta["bdf_not_written"] in str(raised.value)
+    assert "65535 samples were lost" in meta["bdf_not_written"]
+    assert sorted(f.name for f in directory.iterdir()) == [
+        "clock.jsonl",
+        "markers.jsonl",
+        "meta.json",
+        "raw.bin",
+    ]
+    recording = eno.read_recording(directory)
+    assert recording.meta == meta
+    assert recording.data.shape == (FIXTURE_ROWS + 2, 4)
+    dev.hang_up()
+    dev.check()
 
 
 def test_a_recording_with_too_many_lost_samples_gets_no_bdf(start_6s, tmp_path):

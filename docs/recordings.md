@@ -14,6 +14,8 @@
 
 `raw.bin`, `markers.jsonl` and `clock.jsonl` are written as bytes arrive. `meta.json` says `"finished": false` from the start and is rewritten when the recording is closed.
 
+`meta.json` and `recording.bdf` are each written under a temporary name in the folder, `meta.json.tmp` and `recording.bdf.tmp`, and then renamed. A file or a symbolic link already at the temporary name is removed (a link's target is left alone) and the temporary file is created new, so nothing is written through a link. A directory at the temporary name is left as it is, and the next name is used instead: `meta.json.1.tmp`, up to `meta.json.7.tmp`. No temporary file is left when the recording is closed.
+
 ## Where a recording starts
 
 The first recording opened on a connection before 300,000 bytes (about 60 seconds) have arrived starts at the first byte of the connection, so its sample numbers are the stream's. Any other recording starts when it is opened and numbers its samples from there.
@@ -44,6 +46,7 @@ The first line is for sample 0 and the following lines are for samples 250, 500 
 |`samples`|Sample positions: samples received plus samples lost. Set when the recording is closed.|
 |`lost`|Samples lost. Set when the recording is closed.|
 |`library_version`|The version of the library that wrote it.|
+|`bdf_not_written`|`null` when `recording.bdf` was written. Otherwise the reason the closed recording has none, as text: `the recording has no samples`, or the message of the error that closing gave. Also `null` in a recording that was never closed, and absent from recordings written before this field existed.|
 
 ## markers.jsonl
 
@@ -59,9 +62,11 @@ Each one-second record has 120 bytes for annotations. Annotations are written in
 
 The file holds one value for every sample position, lost samples included, and the lost count comes from the packet counter: one packet with a wrong counter can add up to 65,535 positions (262 seconds). `recording.bdf` is therefore not written when the lost samples number more than 10 times the samples received plus 15,000 (60 seconds' worth). A recording of 1,000 samples is exported with up to 25,000 lost samples and not with 25,001.
 
+A packet whose counter is the same as that of the packet before it is read like any other step of the counter: as 65,535 lost samples. One such packet is over the limit in a recording of fewer than 5,054 samples received (about 20 seconds), which then has no `recording.bdf`. Whether the headset ever sends the same counter twice is not known; the capture files kept with the tests have no such packet.
+
 The number of one-second records is limited as well, to the samples received times 11 divided by 250 (rounded up), plus 60, plus one for each marker, plus 2. With at most one `lost` annotation in a record, the lost samples cannot add records for their annotations; markers can, one each at most.
 
-When that happens, or when the file cannot be written for any other reason, the other four files are complete: `meta.json` says `"finished": true` and has the full `samples` and `lost` counts, and `read_recording` and `replay` read the recording as usual. `Recording.close()` raises `OSError`, whose message gives the numbers and the limit. In Rust, `RecordingWriter::close` returns an `io::Error` of kind `InvalidData` that holds an `open_eno::bdf::TooManyLost` or an `open_eno::bdf::TooManyRecords` with the numbers.
+When that happens, or when the file cannot be written for any other reason, the recording is closed all the same and the other four files are complete: `meta.json` says `"finished": true`, has the full `samples` and `lost` counts and gives the reason in `bdf_not_written`, and `read_recording` and `replay` read the recording as usual. `Recording.close()` raises `OSError`, whose message gives the numbers and the limit; the same message is the text in `bdf_not_written`. In Rust, `RecordingWriter::close` returns an `io::Error` of kind `InvalidData` that holds an `open_eno::bdf::TooManyLost` or an `open_eno::bdf::TooManyRecords` with the numbers.
 
 The files were opened with MNE and pyedflib during development and gave the same microvolts as the raw data.
 

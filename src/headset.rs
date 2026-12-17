@@ -87,7 +87,7 @@ enum Slot {
     Open(Box<RecordingWriter>),
     Closed {
         /// What closing gave, until the handle takes it.
-        result: Option<io::Result<Meta>>,
+        result: Option<Box<io::Result<Meta>>>,
         /// The link failure that closed it; `None` if the headset or the
         /// handle closed it.
         link_failure: Option<Error>,
@@ -107,7 +107,7 @@ impl Slot {
             };
             if let Slot::Open(writer) = mem::replace(self, closed) {
                 *self = Slot::Closed {
-                    result: Some(writer.close()),
+                    result: Some(Box::new(writer.close())),
                     link_failure,
                 };
             }
@@ -628,9 +628,10 @@ impl RecordingHandle {
         let mut slot = lock(&self.slot);
         slot.close(None);
         match &mut *slot {
-            Slot::Closed { result, .. } => result
-                .take()
-                .unwrap_or_else(|| Err(io::Error::other("the recording was already closed"))),
+            Slot::Closed { result, .. } => result.take().map_or_else(
+                || Err(io::Error::other("the recording was already closed")),
+                |result| *result,
+            ),
             Slot::Open(_) => unreachable!("closed just above"),
         }
     }

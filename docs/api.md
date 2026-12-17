@@ -46,7 +46,7 @@ The Python package is `open_eno`. Version string: `open_eno.__version__`. Consta
       heading_level: 3
       filters: ["!^_"]
 
-`Recording.close()` raises `OSError` when `recording.bdf` is not written, which includes a recording with more lost samples than the export allows; the other files are complete then. See [Recordings](recordings.md#when-recordingbdf-is-not-written).
+`Recording.close()` raises `OSError` when `recording.bdf` is not written, which includes a recording with more lost samples than the export allows; the recording is closed and the other files are complete then, and `meta.json` gives the reason in `bdf_not_written`. See [Recordings](recordings.md#when-recordingbdf-is-not-written).
 
 ::: open_eno.Chunk
     options:

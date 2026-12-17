@@ -393,3 +393,110 @@ fn a_clock_line_due_at_a_lost_sample_goes_to_the_next_sample_received() {
         .collect();
     assert_eq!(samples, [0, 252, 500, 750, 1000, 1100]);
 }
+
+/// Everything under `dir`, as sorted (relative path, contents) pairs;
+/// directories have `None`. Links are not followed.
+fn tree(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Option<Vec<u8>>)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            if path.symlink_metadata().unwrap().is_dir() {
+                out.push((name, None));
+                walk(root, &path, out);
+            } else {
+                out.push((name, Some(std::fs::read(&path).unwrap())));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn a_directory_named_like_a_temporary_file_is_left_alone_and_the_recording_closes() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("record-tmp-dirs");
+
+    // One in the way before the recording is created: an empty directory.
+    std::fs::create_dir(dir.join("meta.json.tmp")).unwrap();
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    assert_eq!(read_meta(&dir)["finished"], false);
+    assert!(dir.join("meta.json.tmp").is_dir());
+
+    // And before it is closed: directories with something in them.
+    writer.write(&input, STARTED + 1.0);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        let inside = dir.join(name).join("inner");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("kept.txt"), name.as_bytes()).unwrap();
+    }
+    let before = [
+        tree(&dir.join("meta.json.tmp")),
+        tree(&dir.join("recording.bdf.tmp")),
+    ];
+    assert_eq!(before[0].len(), 2);
+
+    let closed = writer.close().unwrap();
+    assert!(closed.finished);
+    assert_eq!(closed.samples, 1409);
+    assert_eq!(closed.bdf_not_written, None);
+    let on_disk: Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap())
+        .expect("meta.json is whole");
+    assert_eq!(on_disk, closed);
+    assert_eq!(
+        common::bdf::read_bdf(&dir.join("recording.bdf")).real_len(250.0),
+        1409
+    );
+
+    // The directories and what they hold are as they were, and nothing else
+    // was left behind.
+    let after = [
+        tree(&dir.join("meta.json.tmp")),
+        tree(&dir.join("recording.bdf.tmp")),
+    ];
+    assert_eq!(after, before);
+    let mut names: Vec<String> = std::fs::read_dir(&*dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "clock.jsonl",
+            "markers.jsonl",
+            "meta.json",
+            "meta.json.tmp",
+            "raw.bin",
+            "recording.bdf",
+            "recording.bdf.tmp"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_directory_named_like_a_temporary_file_is_removed_not_entered() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("record-tmp-dir-links");
+    let outside = TempDir::new("record-tmp-dir-links-outside");
+    std::fs::write(outside.join("kept.txt"), b"keep me").unwrap();
+    let before = tree(&outside);
+
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&input, STARTED + 1.0);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        std::os::unix::fs::symlink(&*outside, dir.join(name)).unwrap();
+    }
+    let closed = writer.close().unwrap();
+    assert!(read_meta(&dir)["finished"] == true);
+    assert_eq!(closed.bdf_not_written, None);
+    assert!(dir.join("recording.bdf").is_file());
+    assert_eq!(tree(&outside), before);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        assert!(dir.join(name).symlink_metadata().is_err(), "{name} left");
+    }
+}

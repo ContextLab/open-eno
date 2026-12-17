@@ -674,3 +674,156 @@ fn lost_runs_in_different_records_keep_their_own_annotations() {
         [&(4.0, "lost 3".to_string()), &(20.0, "lost 2".to_string())]
     );
 }
+
+#[test]
+fn a_repeated_counter_in_a_short_recording_closes_the_folder_and_says_why_there_is_no_bdf() {
+    // 101 packets (0.4 s); the counter 50 comes twice. A counter that does
+    // not move reads as 65,535 samples lost, more than 10 x 101 + 15,000.
+    let counters: Vec<u16> = (0..=50).chain(50..100).collect();
+    assert_eq!(counters.len(), 101);
+    let input = packets_with_counters(&counters);
+
+    let dir = TempDir::new("bdf-repeated-counter");
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    writer.mark("cue", STARTED + 0.5);
+    writer.write(&input, STARTED + 1.0);
+    let e = writer.close().unwrap_err();
+    let refusal = too_many_lost(&e).unwrap_or_else(|| panic!("not a TooManyLost: {e}"));
+    assert_eq!(
+        (refusal.lost, refusal.received, refusal.limit),
+        (65535, 101, 16010)
+    );
+
+    // The folder is closed: meta.json is final and gives the reason the
+    // caller was given, word for word.
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["finished"], true);
+    assert_eq!(meta["samples"], 101 + 65535);
+    assert_eq!(meta["lost"], 65535);
+    assert_eq!(meta["bdf_not_written"], e.to_string());
+    assert!(e.to_string().contains("recording.bdf was not written"));
+
+    let mut names: Vec<String> = std::fs::read_dir(&*dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["clock.jsonl", "markers.jsonl", "meta.json", "raw.bin"]
+    );
+
+    // Every sample received is there to read.
+    assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 101);
+    assert_eq!(rec.lost_runs, vec![(51, 65535)]);
+    assert_eq!(rec.markers.len(), 1);
+    assert_eq!(
+        rec.meta.bdf_not_written.as_deref(),
+        Some(e.to_string().as_str())
+    );
+}
+
+#[test]
+fn meta_json_says_whether_and_why_recording_bdf_is_missing() {
+    // Written: null.
+    let dir = TempDir::new("bdf-reason-none");
+    write_recording(&dir, &fixture("start_6s.bin"));
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert!(dir.join("recording.bdf").is_file());
+    assert!(meta.as_object().unwrap().contains_key("bdf_not_written"));
+    assert!(meta["bdf_not_written"].is_null());
+
+    // No samples: no file, and the reason.
+    let dir = TempDir::new("bdf-reason-empty");
+    let closed = RecordingWriter::create(&dir, None, STARTED)
+        .unwrap()
+        .close()
+        .unwrap();
+    assert!(dir.join("recording.bdf").symlink_metadata().is_err());
+    assert_eq!(
+        closed.bdf_not_written.as_deref(),
+        Some("the recording has no samples")
+    );
+    assert_eq!(read_recording(&dir).unwrap().meta, closed);
+
+    // The export could not be written: the error's own text.
+    let dir = TempDir::new("bdf-reason-io");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&fixture("start_6s.bin"), STARTED + 1.0);
+    std::fs::create_dir(dir.join("recording.bdf")).unwrap();
+    let e = writer.close().unwrap_err();
+    let meta = read_recording(&dir).unwrap().meta;
+    assert!(meta.finished);
+    assert_eq!(meta.samples, 1409);
+    assert_eq!(meta.bdf_not_written, Some(e.to_string()));
+
+    // A meta.json written before the field existed still reads.
+    let path = dir.join("meta.json");
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("bdf_not_written");
+    std::fs::write(&path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+    assert_eq!(read_recording(&dir).unwrap().meta.bdf_not_written, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn write_bdf_replaces_a_symbolic_link_and_never_writes_through_one() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("bdf-direct-links");
+    let outside = TempDir::new("bdf-direct-links-outside");
+    write_recording(&dir, &fixture("start_6s.bin"));
+    let rec = read_recording(&dir).unwrap();
+    let expected = std::fs::read(dir.join("recording.bdf")).unwrap();
+
+    // A link to a file where the export goes, and one at its temporary name.
+    let victim = outside.join("victim");
+    let other = outside.join("other");
+    std::fs::write(&victim, b"keep me").unwrap();
+    std::fs::write(&other, b"keep me too").unwrap();
+    let out = dir.join("out.bdf");
+    symlink(&victim, &out).unwrap();
+    symlink(&other, dir.join("out.bdf.tmp")).unwrap();
+    write_bdf(&out, &rec).unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+    assert_eq!(std::fs::read(&other).unwrap(), b"keep me too");
+    assert!(out.symlink_metadata().unwrap().file_type().is_file());
+    assert_eq!(std::fs::read(&out).unwrap(), expected);
+    assert!(dir.join("out.bdf.tmp").symlink_metadata().is_err());
+
+    // A link to a file that does not exist: the file is not created.
+    let absent = outside.join("absent");
+    let dangling = dir.join("dangling.bdf");
+    symlink(&absent, &dangling).unwrap();
+    write_bdf(&dangling, &rec).unwrap();
+    assert!(absent.symlink_metadata().is_err());
+    assert!(dangling.symlink_metadata().unwrap().file_type().is_file());
+    assert_eq!(std::fs::read(&dangling).unwrap(), expected);
+
+    // An ordinary file there is replaced, as before.
+    let plain = dir.join("plain.bdf");
+    std::fs::write(&plain, b"old").unwrap();
+    write_bdf(&plain, &rec).unwrap();
+    assert_eq!(std::fs::read(&plain).unwrap(), expected);
+
+    // A refused recording goes through no link and leaves both as they were.
+    let empty = TempDir::new("bdf-direct-links-empty");
+    RecordingWriter::create(&empty, None, STARTED)
+        .unwrap()
+        .close()
+        .unwrap();
+    let refused = dir.join("refused.bdf");
+    symlink(&victim, &refused).unwrap();
+    symlink(&other, dir.join("refused.bdf.tmp")).unwrap();
+    write_bdf(&refused, &read_recording(&empty).unwrap()).unwrap_err();
+    for name in ["refused.bdf", "refused.bdf.tmp"] {
+        let kind = dir.join(name).symlink_metadata().unwrap().file_type();
+        assert!(kind.is_symlink(), "{name}");
+    }
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+    assert_eq!(std::fs::read(&other).unwrap(), b"keep me too");
+}
