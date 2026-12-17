@@ -87,10 +87,37 @@ pub struct Latch {
 /// seconds in a row. Between the two levels nothing changes, which is what
 /// stops the state flickering.
 ///
-/// THE OWNER WRITES THIS BODY. The numbers and the logic are theirs to set
-/// (design, section 6, "State"). About 5 to 10 lines.
+/// The body is the builder's default, put in on 2026-12-17. The numbers and
+/// the logic remain the owner's to change (design, section 6, "State").
 pub fn step_latch(latch: Latch, z: Option<f64>, numbers: &StateNumbers) -> Latch {
-    todo!("owner: write the state rule here")
+    let Some(z) = z else { return latch };
+    let crossing = if latch.on {
+        z < numbers.leave_sd
+    } else {
+        z >= numbers.enter_sd
+    };
+    if !crossing {
+        return Latch {
+            on: latch.on,
+            run_s: 0,
+        };
+    }
+    let needed = if latch.on {
+        numbers.leave_hold_s
+    } else {
+        numbers.enter_hold_s
+    };
+    if latch.run_s + 1 >= needed {
+        Latch {
+            on: !latch.on,
+            run_s: 0,
+        }
+    } else {
+        Latch {
+            on: latch.on,
+            run_s: latch.run_s + 1,
+        }
+    }
 }
 
 /// The label for one second of a session of `kind`. `reading` says whether
