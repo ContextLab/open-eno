@@ -129,7 +129,10 @@ Input: four channels at 250 Hz, in microvolts, with the library's gap and marker
 
 - **Reference.** The hardware reference is unknown, so everything is computed from reference-free
   combinations: the four-channel average reference for the brain view, and C3 and C4 against the
-  mean of A1 and A2 for the indices.
+  mean of A1 and A2 for the indices. The one exception is the sensor links, which the owner
+  decided on 2026-12-17 to compute on the four signals as the headset delivers them (filtered,
+  not re-referenced). Their values therefore depend on where the hardware reference is (section
+  8, "Sensor links"; section 13 item 4).
 - **Filtering.** High-pass near 1 Hz, low-pass near 45 Hz, a notch at the mains frequency (60 Hz
   by default, 50 Hz as a setting). Causal filters throughout: the Summary shows the numbers the
   session showed, and those are the numbers saved. **(builder's call)**
@@ -225,6 +228,46 @@ kept between the sensors.**
   every 5 s, each needing at least 30 usable 2 s segments, as in open-cognionics; the live view
   shows no links for the first 40 s and says so. A link is drawn only when it stands above a
   null from time-shifted copies.
+- **Signals the links are computed on.** The raw signals: each channel as delivered, against
+  the headset's own reference, after the filters and with no re-referencing (the owner's
+  decision of 2026-12-17; this design first said the four-channel average reference). The two
+  were compared by simulation only; nothing below was measured on a headset. Model: the same
+  fsaverage head, every cortical source an independent 1/f series, a background alpha rhythm at
+  the back of the head, 2 µV of independent noise at every electrode including the reference,
+  and two single sources sharing a 10 Hz rhythm a quarter cycle apart, each as strong in the
+  alpha band as the background at the site above it. 500 windows of 40 s per case, alpha band,
+  the null as built (40 time-shifted copies, 95th percentile of the largest of the six). The
+  hardware reference was tried at the left mastoid (M1), at both mastoids linked, at the
+  forehead (Fpz) and at the vertex (Cz).
+  - With no lagged coupling, a given link is drawn in 1.5 % of windows on either kind of signal,
+    and at least one of the six in 7 to 8 % of windows (three bands pooled; the null aims at
+    5 %).
+  - With one lagged pair of sources under two sensors (mean over the six pairs): on the average
+    reference the true link is drawn in 99 % of windows together with 3.1 of the 5 others, and
+    it is the only link drawn in 1 % of windows. On the raw signals:
+
+    |Hardware reference at|True link drawn|Other links drawn (of 5)|Only the true link drawn|
+    |-|-|-|-|
+    |Fpz|99 %|0.8|48 %|
+    |Cz|95 %|1.0|42 %|
+    |M1|92 %|1.5|30 %|
+    |Linked mastoids|98 %|2.1|11 %|
+
+  - With sources a quarter as strong, the true link is drawn in 29 to 43 % of windows on the
+    raw signals, depending on the reference site (lowest at the mastoids), and in 39 % on the
+    average reference; the other links drawn are 0.15 to 0.36 and 0.47 per window.
+  - Where the raw signals are worse: when one of the two sources lies under the reference site
+    itself and the other under one sensor, the reference carries that source into all four
+    channels. With the reference at Fpz (other source under C3) 3.4 of the 6 links are drawn,
+    and at Cz (other source under C4) 3.5; the average reference draws 0.2 and 1.4.
+  - Three bipolar derivations (C3−A1, C4−A2, A1−A2) were also tried: with one lagged pair
+    under two sensors, 1.9 of their 3 links are drawn. Not adopted.
+
+  So neither kind of signal draws only the real link once the head's own spreading of each
+  source is in the model. Averaged over the six pairs, the raw signals draw fewer extra links
+  at each of the four reference sites tried (for single pairs from 0.3 to 3.8 of 5; the
+  average reference 2.6 to 3.5), unless the reference site carries a lagged source. Which case
+  holds for this headset is unknown (section 13 item 4).
 - **Weights.** The model is built at development time by a script in `scripts/model/`. The app
   ships only the resulting weight matrix and its provenance (versions, positions, date). MNE is
   not needed to run the app. Inverse method for the shipped weights: eLORETA, which does not
@@ -325,7 +368,11 @@ session from the Log. CSV export writes one row per task stretch.
    longer than the 40 s that exist.
 4. The headset's reference and ground positions, the socket spacing, and which channel is the
    left and which the right. The last is settled by lifting one contact at a time with the
-   headset worn.
+   headset worn. The reference position now matters for the sensor links, which are computed
+   on the raw signals (section 8): in simulation the number of links drawn beyond the real one
+   ran from 0.8 to 2.1 of 5 across four candidate sites, and a lagged source under the
+   reference site itself drew 3.4 to 3.5 links between sensors with none of them real. No
+   link value from a worn headset has been examined.
 5. Distribution: an app that others can open without warnings needs an Apple Developer signing
    identity and notarisation. That is the owner's account and decision. Until then the app is
    built locally.
