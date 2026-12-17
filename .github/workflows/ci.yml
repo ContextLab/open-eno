@@ -82,3 +82,7 @@ jobs:
       # The web-view tests each open the app; one at a time.
       - name: cargo test
         run: cargo test -- --test-threads=1
+        env:
+          # The Intel runner gives the web view no WebGL context (seen 2026-12-17); the 3D tests
+          # there require the self-test to report exactly that.
+          OPEN_ENO_TEST_EXPECT_NO_WEBGL: ${{ matrix.os == 'macos-15-intel' && '1' || '' }}

@@ -34,8 +34,12 @@ register("events_arrive", async () => {
     times.push(performance.now());
   });
   const sent = 100;
+  const started = performance.now();
   await invoke("selftest_burst", { count: sent, perSecond: 20 });
-  await sleep(7000);
+  // The sender sleeps between events, so on a busy machine the burst takes longer than its
+  // nominal 5 s. Wait until every event is here, for 15 s at most.
+  while (seen.length < sent && performance.now() - started < 15000) await sleep(100);
+  await sleep(300);
   stop();
   const gaps = times
     .slice(1)
@@ -47,6 +51,7 @@ register("events_arrive", async () => {
     in_order: seen.every((i, k) => k === 0 || i > seen[k - 1]),
     median_gap_ms: gaps.length ? Math.round(gaps[Math.floor(gaps.length / 2)] * 10) / 10 : null,
     largest_gap_ms: gaps.length ? Math.round(gaps[gaps.length - 1] * 10) / 10 : null,
+    burst_took_ms: times.length ? Math.round(times[times.length - 1] - started) : null,
   };
   expect(info.received >= 99 && info.in_order, "events were lost or out of order", info);
   return info;

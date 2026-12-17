@@ -76,6 +76,19 @@ when the user works in another app. On the same Mac:
 An earlier version of the 3D check waited for animation frames with no time limit and so never
 ended when the window was covered by another app's window. It now stops waiting after 2.5 s.
 
+## On the CI runners
+
+The same tests run on GitHub's `macos-15` (Apple silicon) and `macos-15-intel` runners, which
+are virtual machines.
+
+- With a fixed 7 s wait, only 53 to 70 of the 100 events had arrived there: the sender sleeps
+  between events and the burst takes longer than its nominal 5 s on those machines. The check
+  now waits until all 100 are in (15 s at most) and reports how long the burst took; it still
+  requires at least 99, in order.
+- The Intel runner gives the web view no WebGL context, so three.js cannot start there. On that
+  runner only (`OPEN_ENO_TEST_EXPECT_NO_WEBGL=1`) the 3D tests require the self-test to report
+  exactly that. This says nothing about real Intel Macs, which have not been tried.
+
 ## What this does not show
 
 - Nobody has listened to sound from the app; the audio was measured from rendered samples.

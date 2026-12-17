@@ -8,6 +8,11 @@ const HEIGHT = 480;
 const GROUND = [0x12, 0x18, 0x26];
 
 register("three_renders", async () => {
+  // Asked of a canvas of its own first, so a web view with no WebGL is reported as that.
+  const probe = document.createElement("canvas");
+  const webgl = (probe.getContext("webgl2") ?? probe.getContext("webgl")) !== null;
+  expect(webgl, "this web view gives no WebGL context", { webgl_available: false });
+
   const canvas = document.createElement("canvas");
   canvas.style.cssText = "position: fixed; left: 0; top: 0";
   document.body.appendChild(canvas);
@@ -78,6 +83,7 @@ register("three_renders", async () => {
   const total = WIDTH * HEIGHT;
   const debug = gl.getExtension("WEBGL_debug_renderer_info");
   const info = {
+    webgl_available: true,
     webgl_version: gl.getParameter(gl.VERSION),
     renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : null,
     max_texture_size: gl.getParameter(gl.MAX_TEXTURE_SIZE),

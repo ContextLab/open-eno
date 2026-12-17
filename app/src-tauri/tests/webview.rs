@@ -196,9 +196,25 @@ fn vendored_three_is_the_pinned_copy() {
     }
 }
 
+/// Set on a machine known to give the web view no WebGL (a CI runner without a GPU). The 3D
+/// tests then require the check to say exactly that, in place of requiring a picture.
+fn no_webgl_expected() -> bool {
+    std::env::var("OPEN_ENO_TEST_EXPECT_NO_WEBGL").is_ok_and(|v| v == "1")
+}
+
+fn assert_reports_no_webgl(three: &Value) {
+    assert_eq!(three["pass"], false, "{three:#}");
+    assert_eq!(three["info"]["webgl_available"], false, "{three:#}");
+}
+
 #[test]
 fn three_renders_a_lit_scene() {
     let run = run_app("3d", &[]);
+    if no_webgl_expected() {
+        assert_reports_no_webgl(run.result("three_renders"));
+        run.done();
+        return;
+    }
     run.assert_passed(&["three_renders"]);
     let i = &run.result("three_renders")["info"];
     assert!(i["webgl_version"].as_str().unwrap().contains("WebGL"));
@@ -223,7 +239,11 @@ fn with_the_window_hidden_events_and_audio_carry_on() {
     assert_eq!(live["state_after_resume"], "running", "{live:#}");
     let three = run.result("three_renders");
     assert_eq!(three["info"]["page"]["before"]["visibility"], "hidden");
-    // The picture is still drawn when asked for directly, with or without animation frames.
-    assert_eq!(three["pass"], true, "{three:#}");
+    if no_webgl_expected() {
+        assert_reports_no_webgl(three);
+    } else {
+        // The picture is still drawn when asked for directly, with or without animation frames.
+        assert_eq!(three["pass"], true, "{three:#}");
+    }
     run.done();
 }
