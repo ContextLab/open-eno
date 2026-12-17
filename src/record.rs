@@ -21,7 +21,7 @@
 //! sample the decoder emits from `raw.bin`, the same index
 //! [`crate::replay`] gives; lost samples count.
 
-use crate::bdf::write_bdf;
+use crate::bdf::write_bdf_to;
 use crate::packet::{Decoder, Event, CHANNELS, MICROVOLTS_PER_COUNT, SAMPLE_RATE};
 use crate::replay::{read_recording, ReadError};
 use crate::timing::ClockModel;
@@ -102,16 +102,41 @@ pub struct ClockPoint {
     pub unix_time: f64,
 }
 
-fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
-    let text = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
-    let tmp = dir.join("meta.json.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, dir.join("meta.json"))
-}
-
-/// Create `path`, failing if it exists.
+/// Create `path`, failing if it exists. A symbolic link at `path` counts as
+/// existing and is not followed.
 fn create_new(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Write the file `name` in `dir` whole: `fill` writes it under the name
+/// `<name>.tmp`, which is then renamed to `name`. Anything already at the
+/// temporary name is removed first and the file is created new, so a symbolic
+/// link left there is removed, never followed (removing a link leaves its
+/// target alone). A failure removes the temporary file and leaves `name` as
+/// it was.
+fn write_whole(
+    dir: &Path,
+    name: &str,
+    fill: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.tmp"));
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let result = create_new(&tmp)
+        .and_then(fill)
+        .and_then(|()| fs::rename(&tmp, dir.join(name)));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
+    let text = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
+    write_whole(dir, "meta.json", |mut file| file.write_all(&text))
 }
 
 /// Writes a recording folder from the bytes of a live stream.
@@ -300,12 +325,6 @@ impl RecordingWriter {
             ReadError::Io(e) => e,
             other => io::Error::other(other),
         })?;
-        let tmp = self.dir.join("recording.bdf.tmp");
-        let result =
-            write_bdf(&tmp, &rec).and_then(|()| fs::rename(&tmp, self.dir.join("recording.bdf")));
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        write_whole(&self.dir, "recording.bdf", |file| write_bdf_to(file, &rec))
     }
 }

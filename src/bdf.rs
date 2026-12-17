@@ -244,7 +244,23 @@ impl<'a> Positions<'a> {
 /// microvolts are exactly count x `MICROVOLTS_PER_COUNT`; the stored values are
 /// the raw counts, and one beyond +-7864320 (a saturated input) is stored as
 /// is, outside the declared range.
+///
+/// `path` is opened as [`File::create`] opens it, so a symbolic link there is
+/// followed; [`write_bdf_to`] takes a file the caller has opened.
 pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
+    export(rec, || File::create(path))
+}
+
+/// Write `rec` as a BDF+ file to `out` (an open file, or any writer), as
+/// [`write_bdf`] does. Nothing is opened by path. Nothing is written if the
+/// recording is refused.
+pub fn write_bdf_to<W: Write>(out: W, rec: &Recording) -> io::Result<()> {
+    export(rec, || Ok(out))
+}
+
+/// Checks `rec`, then writes it to what `open` returns; `open` is not called
+/// if the recording is refused.
+fn export<W: Write>(rec: &Recording, open: impl FnOnce() -> io::Result<W>) -> io::Result<()> {
     let meta = &rec.meta;
     let rate = meta.sample_rate;
     if !(1.0..=100_000.0).contains(&rate) || rate.fract() != 0.0 {
@@ -353,7 +369,7 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
     }
     debug_assert_eq!(h.len(), 256 * (signals + 1));
 
-    let mut out = BufWriter::new(File::create(path)?);
+    let mut out = BufWriter::new(open()?);
     out.write_all(&h)?;
     let mut positions = Positions::new(rec);
     let mut rows = vec![[0i32; 4]; spr];

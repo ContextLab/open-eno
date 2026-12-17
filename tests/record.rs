@@ -256,3 +256,63 @@ fn marks_in_the_first_second_of_a_joined_recording_get_their_sample() {
         assert_eq!(rec.data[sample as usize], reference[3001 + sample as usize]);
     }
 }
+
+/// A symbolic link named `name` in `dir` that points at a new file outside
+/// it holding `contents` (which also names it); returns the file's path.
+#[cfg(unix)]
+fn plant_link(dir: &Path, outside: &Path, name: &str, contents: &[u8]) -> std::path::PathBuf {
+    let victim = outside.join(format!("victim-{}", String::from_utf8_lossy(contents)));
+    assert!(!victim.exists());
+    std::fs::write(&victim, contents).unwrap();
+    let link = dir.join(name);
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    victim
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_named_like_a_temporary_file_is_not_followed() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("record-symlink");
+    let outside = TempDir::new("record-symlink-outside");
+
+    // Planted before the recording is created.
+    let first = plant_link(&dir, &outside, "meta.json.tmp", b"keep me 1");
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), b"keep me 1");
+    let meta = dir.join("meta.json");
+    assert!(meta.symlink_metadata().unwrap().file_type().is_file());
+    assert_eq!(read_meta(&dir)["finished"], false);
+    assert!(dir.join("meta.json.tmp").symlink_metadata().is_err());
+
+    // Planted again, for both temporary files, before the recording is closed.
+    writer.write(&input, STARTED + 1.0);
+    let second = plant_link(&dir, &outside, "meta.json.tmp", b"keep me 2");
+    let third = plant_link(&dir, &outside, "recording.bdf.tmp", b"keep me 3");
+    let closed = writer.close().unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), b"keep me 1");
+    assert_eq!(std::fs::read(&second).unwrap(), b"keep me 2");
+    assert_eq!(std::fs::read(&third).unwrap(), b"keep me 3");
+
+    assert!(meta.symlink_metadata().unwrap().file_type().is_file());
+    let on_disk: Meta = serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
+    assert_eq!(on_disk, closed);
+    assert!(on_disk.finished);
+    assert_eq!(on_disk.samples, 1409);
+
+    let bdf = dir.join("recording.bdf");
+    assert!(bdf.symlink_metadata().unwrap().file_type().is_file());
+    let direct = outside.join("direct.bdf");
+    let rec = open_eno::replay::read_recording(&dir).unwrap();
+    open_eno::bdf::write_bdf(&direct, &rec).unwrap();
+    assert_eq!(
+        std::fs::read(&bdf).unwrap(),
+        std::fs::read(&direct).unwrap()
+    );
+    assert_eq!(common::bdf::read_bdf(&bdf).real_len(250.0), 1409);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        assert!(dir.join(name).symlink_metadata().is_err(), "{name} left");
+    }
+}
