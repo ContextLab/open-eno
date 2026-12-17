@@ -205,11 +205,15 @@ The owner therefore chose, on 2026-12-17: **five merged areas showing activity o
 kept between the sensors.**
 
 - **Areas.** Five nodes inside the brain in the glass head, sized and coloured by the chosen
-  band's inferred power, with soft shading of each area's cortex. Each area is read against its
-  own baseline, the reading the 72 % figures above were measured with. The five-area weights are
-  computed from the forward model for the merged regions, and their recovery rates are measured
-  before the view is built; the model report says the inner (limbic) lobes are never recovered,
-  so "middle" is dropped, leaving four, unless the five-area measurement shows otherwise.
+  band's inferred power, with soft shading of each area's cortex. Each area has its own weights,
+  computed from the forward model for the merged region. Measured for the five areas, with a
+  noisy source at 40 random places per area (chance is 20 %): the correct area is named 45 % of
+  the time with the beamformer and 43 % with eLORETA, and 42 % with the sensors moved 15 mm. By
+  area (beamformer): left upper 48 %, right upper 45 %, left lower 30 %, right lower 40 %, middle
+  60 %. Sources directly under C3 or C4 were named correctly 20 times of 20.
+- **Middle.** It is kept, and marked in the view as the least reliable: only 30 % of the times
+  the model answers "middle" is the source there, and sources at the back of the head are often
+  named middle. **(builder's call)**
 - **Sides.** The library's documentation records that the left and right channel labels have not
   been confirmed on a headset. The view shows sides only once that check has been done (section
   13).
