@@ -19,6 +19,7 @@ fn main() {
         }
     };
     let page = run.as_ref().map_or("index.html", |r| r.page);
+    let selftest_run = run.is_some();
     let builder = tauri::Builder::default();
     // The self-test commands exist only in a self-test run.
     let builder = if run.is_some() {
@@ -37,6 +38,17 @@ fn main() {
                 .title("open-eno")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(1024.0, 700.0)
+                .on_page_load(move |_, payload| {
+                    // In a self-test run, say how far the page got: a run with no report
+                    // then shows whether the page ever loaded.
+                    if selftest_run {
+                        eprintln!(
+                            "open-eno self-test: page {:?} {}",
+                            payload.event(),
+                            payload.url()
+                        );
+                    }
+                })
                 .build()?;
             if let Some(run) = run {
                 match run.window {

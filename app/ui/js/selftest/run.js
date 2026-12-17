@@ -40,8 +40,15 @@ function limited(promise, ms) {
 /** How the page stood when a check ran: a hidden or unfocused window changes what timers do. */
 const standing = () => ({ visibility: document.visibilityState, focused: document.hasFocus() });
 
+const loadFailures = [];
+
+/** A module of checks that could not be loaded: reported as a failed check. */
+export function noteLoadFailure(module, error) {
+  loadFailures.push({ name: `load ${module}`, pass: false, info: { error: String(error?.message ?? error) } });
+}
+
 export async function run() {
-  const results = [];
+  const results = [...loadFailures];
   const status = document.getElementById("status");
   const progress = (running) =>
     invoke("selftest_progress", { results, console: consoleLines, running }).catch(() => {});
