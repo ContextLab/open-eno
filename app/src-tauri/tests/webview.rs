@@ -113,3 +113,48 @@ fn audio_worklet_renders_what_was_asked() {
     let live = &result(&all, "live_context_without_gesture")["info"];
     assert!(live["state_after_resume"].is_string());
 }
+
+#[test]
+fn vendored_three_is_the_pinned_copy() {
+    use sha2::{Digest, Sha256};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/vendor/three");
+    let version = std::fs::read_to_string(root.join("VERSION")).unwrap();
+    for (file, sum) in [
+        (
+            "build/three.module.js",
+            "af527c374b56b8688737a42d7fcea7cb8aaeb57a4e3c6da98b4dffd55bcc3514",
+        ),
+        (
+            "examples/jsm/controls/OrbitControls.js",
+            "69ab5639202b919c9f92013222efdd6abe3c5bcc25fc3c8d68ae6133fafcbcdf",
+        ),
+        (
+            "LICENSE",
+            "7dddf7c5b8fd10ee654db8857d75d104b5557889aa5a91fc4ca545ea7c07062f",
+        ),
+    ] {
+        assert!(version.contains(sum), "VERSION does not list {file}");
+        let bytes = std::fs::read(root.join(file)).unwrap();
+        let found: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(found, sum, "{file} is not the pinned copy");
+    }
+}
+
+#[test]
+fn three_renders_a_lit_scene() {
+    let (_code, all, dir) = run_selftest("3d");
+    let r = result(&all, "three_renders");
+    assert_eq!(r["pass"], true, "{r}");
+    let i = &r["info"];
+    assert!(i["webgl_version"].as_str().unwrap().contains("WebGL"));
+    assert!(i["lit_fraction"].as_f64().unwrap() > 0.05);
+    assert!(i["background_fraction"].as_f64().unwrap() > 0.30);
+    assert!(i["distinct_colours"].as_u64().unwrap() > 200);
+    assert!(i["frames_in_2s"].as_u64().unwrap() >= 60);
+    let png = std::fs::read(dir.join("scene.png")).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(png.len() > 10_000);
+}
