@@ -925,3 +925,233 @@ fn the_mains_frequency_is_a_number_of_hz_in_json() {
     };
     assert_eq!(serde_json::to_value(&config).unwrap()["mains"], 50.0);
 }
+
+/// The chunks the library's `Chunker` makes of `bytes`, 25 samples each,
+/// and the sample index of every row it received, from a `Decoder` given
+/// the same bytes.
+fn real_chunks(bytes: &[u8]) -> (Vec<open_eno::chunk::Chunk>, Vec<u64>) {
+    use open_eno::packet::{Decoder, Event};
+    let mut chunker = Chunker::new(25);
+    let mut chunks = chunker.push(bytes, 1_795_000_000.0);
+    chunks.extend(chunker.finish());
+    let mut decoder = Decoder::new();
+    let mut events = decoder.push(bytes);
+    events.extend(decoder.finish());
+    let indices: Vec<u64> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Sample(sample) => Some(sample.index),
+            Event::Lost { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        chunks.iter().map(|c| c.data.len()).sum::<usize>(),
+        indices.len()
+    );
+    (chunks, indices)
+}
+
+/// Whether samples were lost among the rows of each chunk, from the true
+/// index of every row.
+fn lost_inside(chunks: &[open_eno::chunk::Chunk], indices: &[u64]) -> Vec<bool> {
+    let mut at = 0;
+    chunks
+        .iter()
+        .map(|chunk| {
+            let rows = &indices[at..at + chunk.data.len()];
+            at += chunk.data.len();
+            assert_eq!(rows[0], chunk.first_sample);
+            rows[rows.len() - 1] - rows[0] != rows.len() as u64 - 1
+        })
+        .collect()
+}
+
+/// The lines of the chunks from `from` on, given to an analyzer that starts
+/// at the first of them with `push_chunk`; and the lines of the same rows
+/// given by their true indices with `push`, leaving out the chunks that
+/// lost samples among their rows. No call may fail.
+fn by_chunk_and_by_index(
+    chunks: &[open_eno::chunk::Chunk],
+    inside: &[bool],
+    from: usize,
+) -> (Vec<Metrics>, Vec<Metrics>) {
+    let start = chunks[from].first_sample;
+    let config = || Config::new(SessionKind::Focus);
+    let mut by_chunk = Analyzer::starting_at(config(), start);
+    let mut by_index = Analyzer::starting_at(config(), start);
+    let (mut lines, mut expected) = (Vec::new(), Vec::new());
+    for (i, chunk) in chunks.iter().enumerate().skip(from) {
+        let taken = by_chunk.push_chunk(chunk);
+        assert!(
+            taken.is_ok(),
+            "chunk {i} at {}: {taken:?}",
+            chunk.first_sample
+        );
+        lines.extend(taken.unwrap());
+        if !inside[i] {
+            expected.extend(by_index.push(chunk.first_sample, &chunk.data).unwrap());
+        }
+    }
+    (lines, expected)
+}
+
+#[test]
+fn a_real_stream_whose_first_chunk_reports_a_loss_stays_in_step() {
+    // Packets 1000 to 1002 are missing. The 1000 rows before them fill 40
+    // chunks, so the loss falls before row 0 of chunk 40.
+    let (chunks, indices) = real_chunks(&damaged_capture());
+    let inside = lost_inside(&chunks, &indices);
+    assert_eq!((chunks[40].first_sample, chunks[40].lost), (1003, 3));
+    assert!(!inside[40]);
+    let (lines, expected) = by_chunk_and_by_index(&chunks, &inside, 40);
+    assert!(lines.len() >= 34);
+    assert_eq!(lines, expected);
+    // The rows of the first chunk are used: segment 0 has contact classes.
+    assert!(at(&lines, 2).contact.is_some());
+
+    // A stream that starts at the chunk in which packet 5000 was damaged:
+    // its rows are not used, and what follows is in step.
+    let first = inside.iter().position(|&lost| lost).unwrap();
+    assert!(chunks[first].lost > 0 && first > 40);
+    let (lines, expected) = by_chunk_and_by_index(&chunks, &inside, first);
+    assert!(lines.len() >= 15);
+    assert_eq!(lines, expected);
+    assert_eq!(at(&lines, 2).contact, None);
+    assert!(at(&lines, 3).contact.is_some());
+}
+
+#[test]
+fn a_real_stream_with_a_loss_on_a_later_chunk_stays_in_step() {
+    let (chunks, indices) = real_chunks(&damaged_capture());
+    let inside = lost_inside(&chunks, &indices);
+    // From a chunk before both losses, and from one between them.
+    for from in [20, 100] {
+        assert_eq!(chunks[from].lost, 0);
+        let (lines, expected) = by_chunk_and_by_index(&chunks, &inside, from);
+        assert!(lines.len() >= 29);
+        assert_eq!(lines, expected, "from chunk {from}");
+    }
+}
+
+/// The first ten seconds of `worn_cues_40s.bin` with five runs of packets
+/// removed. Packet `n` is 20 bytes at byte `7 + 20 n`.
+fn ten_seconds_with_gaps() -> Vec<u8> {
+    let bytes = common::fixture("worn_cues_40s.bin");
+    let at = |packet: usize| 7 + 20 * packet;
+    // (first packet removed, how many). The rows before packets 250 and
+    // 745 fill whole chunks of 25; the other runs fall inside chunks.
+    // Nothing is removed between packets 1050 and 2100.
+    let gaps = [(250, 5), (400, 40), (745, 7), (900, 150), (2100, 2)];
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (packet, count) in gaps {
+        out.extend_from_slice(&bytes[from..at(packet)]);
+        from = at(packet + count);
+    }
+    out.extend_from_slice(&bytes[from..at(2500)]);
+    out
+}
+
+#[test]
+fn ten_real_seconds_with_gaps_give_the_same_lines_by_chunk_and_by_index() {
+    let (chunks, indices) = real_chunks(&ten_seconds_with_gaps());
+    let inside = lost_inside(&chunks, &indices);
+    assert_eq!(indices.len(), 2500 - 204);
+    // Two losses fall before row 0 of a chunk and three among the rows.
+    let reported: Vec<(u64, u64, bool)> = chunks
+        .iter()
+        .zip(&inside)
+        .filter(|(chunk, _)| chunk.lost > 0)
+        .map(|(chunk, &inside)| (chunk.first_sample, chunk.lost, inside))
+        .collect();
+    assert_eq!(
+        reported.iter().map(|r| (r.1, r.2)).collect::<Vec<_>>(),
+        vec![(5, false), (40, true), (7, false), (150, true), (2, true)]
+    );
+    assert_eq!(reported[0].0, 255);
+
+    // From the start of the stream, with the analyzer that starts at 0.
+    let mut analyzer = Analyzer::new(Config::new(SessionKind::Focus));
+    let mut from_zero = Vec::new();
+    for chunk in &chunks {
+        from_zero.extend(analyzer.push_chunk(chunk).unwrap());
+    }
+    let (lines, expected) = by_chunk_and_by_index(&chunks, &inside, 0);
+    assert_eq!(lines.len(), 10);
+    assert_eq!(lines, expected);
+    assert_eq!(from_zero, expected);
+    // Some segments are whole and some are not.
+    assert!(lines.iter().any(|line| line.contact.is_some()));
+    assert!(lines.iter().any(|line| line.contact.is_none()));
+
+    // From every chunk in turn: the stream never puts the analyzer out of
+    // step, and the lines are those of the same rows given by index.
+    for from in 0..chunks.len() {
+        let (lines, expected) = by_chunk_and_by_index(&chunks, &inside, from);
+        assert_eq!(lines, expected, "from chunk {from}");
+    }
+}
+
+#[test]
+fn rows_held_back_are_settled_by_what_comes_next() {
+    const START: u64 = 123_456;
+    let x = steady(40);
+    let first = open_eno::chunk::Chunk {
+        index: 7,
+        first_sample: START,
+        time: 0.0,
+        lost: 3,
+        data: x[..25].to_vec(),
+    };
+    let clean = run(Config::new(SessionKind::RecordOnly), &x);
+
+    // The next rows follow at once: nothing was lost among the held rows.
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::RecordOnly), START);
+    assert_eq!(analyzer.push_chunk(&first).unwrap(), Vec::new());
+    // Rows from before the end of the held chunk are refused.
+    assert_eq!(
+        analyzer.push(START + 24, &x[24..]),
+        Err(AnalysisError::OutOfOrder {
+            expected: START + 25,
+            got: START + 24
+        })
+    );
+    assert_eq!(analyzer.push(START + 25, &x[25..]).unwrap(), clean);
+
+    // The next rows follow 3 later: the 3 were lost among the held rows.
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::RecordOnly), START);
+    assert_eq!(analyzer.push_chunk(&first).unwrap(), Vec::new());
+    let lines = analyzer.push(START + 28, &x[28..]).unwrap();
+    let expected = Analyzer::new(Config::new(SessionKind::RecordOnly))
+        .push(28, &x[28..])
+        .unwrap();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn real_chunks_that_report_losses_one_after_another_stay_in_step() {
+    // Chunk 10 lost 5 samples before its first row and 3 among its rows;
+    // chunk 11 lost 4 among its rows; chunk 39 lost two runs among its rows.
+    let bytes = common::fixture("worn_cues_40s.bin");
+    let at = |packet: usize| 7 + 20 * packet;
+    let mut stream = Vec::new();
+    let mut from = 0;
+    for (packet, count) in [(250, 5), (260, 3), (290, 4), (1000, 6), (1010, 2)] {
+        stream.extend_from_slice(&bytes[from..at(packet)]);
+        from = at(packet + count);
+    }
+    stream.extend_from_slice(&bytes[from..at(2500)]);
+    let (chunks, indices) = real_chunks(&stream);
+    let inside = lost_inside(&chunks, &indices);
+    let reported: Vec<(usize, u64, bool)> = (0..chunks.len())
+        .filter(|&i| chunks[i].lost > 0)
+        .map(|i| (i, chunks[i].lost, inside[i]))
+        .collect();
+    assert_eq!(reported, vec![(10, 8, true), (11, 4, true), (39, 8, true)]);
+    for from in 0..chunks.len() {
+        let (lines, expected) = by_chunk_and_by_index(&chunks, &inside, from);
+        assert_eq!(lines, expected, "from chunk {from}");
+    }
+    let (lines, _) = by_chunk_and_by_index(&chunks, &inside, 0);
+    assert_seconds(&lines, 10);
+}

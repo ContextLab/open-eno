@@ -222,6 +222,19 @@ pub struct Analyzer {
     focus_latch: Latch,
     calm_latch: Latch,
     links: Option<Links>,
+    /// A chunk whose rows wait for the next call (see
+    /// [`Analyzer::push_chunk`]). Its first row has index `next`.
+    held: Option<Held>,
+}
+
+/// A chunk of which it is not yet known how many samples were lost among
+/// its rows.
+struct Held {
+    /// The rows, or none when they are already known to be unusable and
+    /// have been counted as lost.
+    rows: Vec<[f64; 4]>,
+    /// The most samples that can have been lost among or after the rows.
+    max_inside: u64,
 }
 
 impl Analyzer {
@@ -237,9 +250,9 @@ impl Analyzer {
     /// `first_sample` are refused as out of order.
     ///
     /// With chunks, `first_sample` is the index at which the first chunk
-    /// given begins. If that chunk says samples were lost, they count as
-    /// lost inside it (see [`Analyzer::push_chunk`]): the chunk does not say
-    /// whether they came before its first row.
+    /// given begins. If that chunk says samples were lost, it does not say
+    /// whether they came before its first row or among its rows; the next
+    /// call settles it (see [`Analyzer::push_chunk`]).
     pub fn starting_at(config: Config, first_sample: u64) -> Analyzer {
         let chains = std::array::from_fn(|_| Chain::eeg(config.mains));
         Analyzer {
@@ -259,6 +272,7 @@ impl Analyzer {
             focus_latch: Latch::default(),
             calm_latch: Latch::default(),
             links: None,
+            held: None,
         }
     }
 
@@ -266,7 +280,9 @@ impl Analyzer {
     /// has index `first_sample`, and returns the lines of the seconds they
     /// complete. The indices between the end of the last call and
     /// `first_sample` were lost; they count as lost also when `rows` is
-    /// empty.
+    /// empty. Rows held from a chunk ([`Analyzer::push_chunk`]) are settled
+    /// first: taken if `first_sample` is the index after them, counted as
+    /// lost if it is later.
     ///
     /// # Errors
     ///
@@ -282,39 +298,92 @@ impl Analyzer {
         let lost = self.lost_before(first_sample)?;
         check_run(lost)?;
         let mut lines = Vec::new();
+        self.settle(lost == 0, &mut lines);
         self.skip_to(first_sample, &mut lines);
-        for row in rows {
-            self.sample(row);
-            if (self.next - self.origin).is_multiple_of(SECOND) {
-                lines.push(self.second());
-            }
-        }
+        self.take(rows, &mut lines);
         Ok(lines)
     }
 
-    /// Takes one chunk. A chunk says how many samples were lost before its
-    /// first row or inside it, not where. When more were lost than lie
-    /// between the end of the last call and the chunk's first row, some were
-    /// lost inside the chunk, and all of it counts as lost: its rows and the
-    /// samples lost among them. Otherwise it is [`Analyzer::push`] of its
-    /// rows.
+    /// Takes one chunk, as [`crate::chunk::Chunker`] makes them.
+    ///
+    /// A chunk's `first_sample` is the index of its first row, and its
+    /// `lost` counts the samples lost since the chunk before it: those
+    /// between that chunk's last row and this one's first, and those among
+    /// this one's rows. It does not say where they were. The analyzer knows
+    /// how many indices lie between the end of the last call and
+    /// `first_sample`; any of `lost` beyond that number were lost among the
+    /// rows. Then the whole chunk counts as lost, its rows and the samples
+    /// lost among them, because the rows cannot be placed. A chunk with no
+    /// loss among its rows is [`Analyzer::push`] of its rows.
+    ///
+    /// That count is exact when the analyzer has been given every chunk
+    /// from index 0. On an analyzer that starts part-way
+    /// ([`Analyzer::starting_at`] above 0), the first chunk's `lost` may be
+    /// samples from before the start, so it is not known whether any were
+    /// lost among its rows. Such a chunk is held back: it gives no line,
+    /// and the index at which the next call begins settles it. If that is
+    /// the index after the held rows, nothing was lost among them and they
+    /// are taken first; if it is later, they count as lost. When the next
+    /// chunk reports losses of its own that cannot be told apart from the
+    /// held chunk's, it is held or counted as lost in the same way. Rows
+    /// still held when the stream ends are not used. In no case does the
+    /// analyzer move past the index at which a following chunk begins.
     ///
     /// # Errors
     ///
     /// As [`Analyzer::push`]; [`AnalysisError::GapTooLong`] also when the
     /// chunk says more than [`MAX_LOST_SAMPLES`] were lost.
     pub fn push_chunk(&mut self, chunk: &Chunk) -> Result<Vec<Metrics>, AnalysisError> {
-        let before = self.lost_before(chunk.first_sample)?;
-        if chunk.lost <= before {
-            return self.push(chunk.first_sample, &chunk.data);
-        }
+        let gap = self.lost_before(chunk.first_sample)?;
+        check_run(gap)?;
         check_run(chunk.lost)?;
-        let end = chunk
-            .first_sample
-            .saturating_add(chunk.data.len() as u64)
-            .saturating_add(chunk.lost - before);
+        // The fewest and the most samples that were lost among the rows.
+        let (fewest, most) = match &self.held {
+            // The held chunk ends where this one begins: none of this
+            // chunk's losses came before its first row.
+            Some(_) if gap == 0 => (chunk.lost, chunk.lost),
+            // The gap is shared between the held chunk, which lost at most
+            // `max_inside`, and the losses before this chunk's first row.
+            Some(held) => (
+                chunk.lost - gap.min(chunk.lost),
+                chunk
+                    .lost
+                    .saturating_sub(gap.saturating_sub(held.max_inside)),
+            ),
+            // The first input of a late start: the losses may be from
+            // before the start.
+            None if self.origin > 0 && self.next == self.origin => {
+                (0, chunk.lost.saturating_sub(gap))
+            }
+            None => {
+                let inside = chunk.lost.saturating_sub(gap);
+                (inside, inside)
+            }
+        };
         let mut lines = Vec::new();
-        self.skip_to(end, &mut lines);
+        self.settle(gap == 0, &mut lines);
+        if most == 0 {
+            self.skip_to(chunk.first_sample, &mut lines);
+            self.take(&chunk.data, &mut lines);
+        } else if fewest == 0 {
+            self.skip_to(chunk.first_sample, &mut lines);
+            self.held = Some(Held {
+                rows: chunk.data.clone(),
+                max_inside: most,
+            });
+        } else {
+            let end = chunk
+                .first_sample
+                .saturating_add(chunk.data.len() as u64)
+                .saturating_add(fewest);
+            self.skip_to(end, &mut lines);
+            if most > fewest {
+                self.held = Some(Held {
+                    rows: Vec::new(),
+                    max_inside: most - fewest,
+                });
+            }
+        }
         Ok(lines)
     }
 
@@ -351,14 +420,38 @@ impl Analyzer {
         Ok(lines)
     }
 
-    /// The number of indices between the next one and `first_sample`.
+    /// The number of indices between the end of what has been given, held
+    /// rows included, and `first_sample`.
     fn lost_before(&self, first_sample: u64) -> Result<u64, AnalysisError> {
+        let held = self.held.as_ref().map_or(0, |h| h.rows.len() as u64);
+        let expected = self.next.saturating_add(held);
         first_sample
-            .checked_sub(self.next)
+            .checked_sub(expected)
             .ok_or(AnalysisError::OutOfOrder {
-                expected: self.next,
+                expected,
                 got: first_sample,
             })
+    }
+
+    /// Ends the wait of a held chunk: its rows are taken when `whole`, and
+    /// otherwise left for the caller to skip as lost.
+    fn settle(&mut self, whole: bool, lines: &mut Vec<Metrics>) {
+        if let Some(held) = self.held.take() {
+            if whole {
+                self.take(&held.rows, lines);
+            }
+        }
+    }
+
+    /// Takes consecutive rows from the next index on, adding the lines of
+    /// the seconds they complete.
+    fn take(&mut self, rows: &[[f64; 4]], lines: &mut Vec<Metrics>) {
+        for row in rows {
+            self.sample(row);
+            if (self.next - self.origin).is_multiple_of(SECOND) {
+                lines.push(self.second());
+            }
+        }
     }
 
     /// Counts the indices from the next one up to `end` as lost, adding the
