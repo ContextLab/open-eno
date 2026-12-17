@@ -8,7 +8,7 @@
 use super::filter::Mains;
 use super::spectrum::{bin_power, SegmentFft};
 use super::SEGMENT_SAMPLES;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Samples at each end of a segment whose means give the drift: half a
 /// second at 250 Hz.
@@ -20,7 +20,7 @@ const MAINS_HALF_WIDTH_BINS: usize = 2;
 const BINS_PER_HZ: f64 = 2.0;
 
 /// The class of one sensor's contact in one segment, from [`classify`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Contact {
     Good,
@@ -97,7 +97,8 @@ fn mean(x: &[f64]) -> f64 {
 ///
 /// # Panics
 ///
-/// Panics unless each slice holds [`SEGMENT_SAMPLES`] samples.
+/// Panics unless `raw` holds [`SEGMENT_SAMPLES`] samples and `filtered`
+/// holds [`SEGMENT_SAMPLES`] samples.
 pub fn contact_features(
     raw: &[f64],
     filtered: &[f64],
@@ -105,9 +106,14 @@ pub fn contact_features(
     fft: &SegmentFft,
 ) -> ContactFeatures {
     assert_eq!(
+        raw.len(),
+        SEGMENT_SAMPLES,
+        "the raw segment is {SEGMENT_SAMPLES} samples"
+    );
+    assert_eq!(
         filtered.len(),
         SEGMENT_SAMPLES,
-        "a segment is {SEGMENT_SAMPLES} samples"
+        "the filtered segment is {SEGMENT_SAMPLES} samples"
     );
     let level_uv = (filtered.iter().map(|v| v * v).sum::<f64>() / filtered.len() as f64).sqrt();
 
@@ -131,12 +137,15 @@ pub fn contact_features(
     }
 }
 
-/// The class of a set of features: off if the level is below
-/// `flat_level_uv` or any feature is above its off value, otherwise weak if
-/// any feature is above its weak value, otherwise good. A feature equal to
-/// a value is not above it.
+/// The class of a set of features: off if any feature is not finite (NaN or
+/// infinite), if the level is below `flat_level_uv` or if any feature is
+/// above its off value; otherwise weak if any feature is above its weak
+/// value; otherwise good. A feature equal to a value is neither above nor
+/// below it.
 pub fn classify(f: &ContactFeatures, t: &Thresholds) -> Contact {
-    if f.level_uv < t.flat_level_uv
+    let finite = f.level_uv.is_finite() && f.mains_uv.is_finite() && f.drift_uv.is_finite();
+    if !finite
+        || f.level_uv < t.flat_level_uv
         || f.level_uv > t.off_level_uv
         || f.mains_uv > t.off_mains_uv
         || f.drift_uv > t.off_drift_uv
@@ -154,7 +163,7 @@ pub fn classify(f: &ContactFeatures, t: &Thresholds) -> Contact {
 
 /// Whether a segment is used: no sensor's contact is off, and `peak_uv`, the
 /// largest absolute filtered sample of the segment in any derivation, is not
-/// above `amplitude_limit_uv`.
+/// above `amplitude_limit_uv`. A peak that is NaN is not used.
 pub fn segment_usable(contact: &[Contact; 4], peak_uv: f64, t: &Thresholds) -> bool {
     !contact.contains(&Contact::Off) && peak_uv <= t.amplitude_limit_uv
 }
