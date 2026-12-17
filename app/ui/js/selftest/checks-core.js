@@ -53,21 +53,29 @@ register("events_arrive", async () => {
 });
 
 register("outside_request_blocked", async () => {
+  const target = "https://example.invalid/";
   let violation = null;
   const note = (event) => {
-    violation = { blocked_uri: event.blockedURI, directive: event.effectiveDirective };
+    // Only a block of this very request counts.
+    if (event.blockedURI.startsWith("https://example.invalid")) {
+      violation = { blocked_uri: event.blockedURI, directive: event.effectiveDirective };
+    }
   };
   document.addEventListener("securitypolicyviolation", note);
   let rejected = false;
   try {
-    await fetch("https://example.invalid/");
+    await fetch(target);
   } catch {
     rejected = true;
   }
   await sleep(200);
   document.removeEventListener("securitypolicyviolation", note);
   const info = { rejected, violation_seen: violation !== null, ...(violation ?? {}) };
-  expect(rejected && violation !== null, "the request was not stopped by the policy", info);
+  expect(
+    rejected && violation !== null && violation.directive === "connect-src",
+    "the request was not stopped by the policy",
+    info,
+  );
   return info;
 });
 

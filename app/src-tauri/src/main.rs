@@ -24,6 +24,7 @@ fn main() {
     let builder = if run.is_some() {
         builder.invoke_handler(tauri::generate_handler![
             selftest::selftest_report,
+            selftest::selftest_progress,
             selftest::selftest_save_png,
             selftest::selftest_burst
         ])
@@ -32,12 +33,25 @@ fn main() {
     };
     builder
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()))
+            let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()))
                 .title("open-eno")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(1024.0, 700.0)
                 .build()?;
             if let Some(run) = run {
+                match run.window {
+                    // Kept above other windows: a covered window stops drawing frames.
+                    selftest::WindowState::Front => {
+                        let _ = window.set_always_on_top(true);
+                        let _ = window.set_focus();
+                    }
+                    selftest::WindowState::Hidden => {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            let _ = window.hide();
+                        });
+                    }
+                }
                 run.start(app);
             }
             Ok(())

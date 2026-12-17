@@ -1,8 +1,8 @@
 # Web-view proof
 
 The Mac app (`app/`) draws its screens and makes its sound in the system web view. Before
-anything was built on that, a self-test checked inside the built app that the pieces the later
-stages rely on work there. This page records what was tested and what was measured.
+anything was built on that, a self-test checked inside the app (the debug build that `cargo
+test` makes, not a packaged bundle) that the pieces the later stages rely on work there. This page records what was tested and what was measured.
 
 ## How to run it
 
@@ -12,11 +12,13 @@ From `app/src-tauri/`:
 cargo test --test webview -- --test-threads=1
 ```
 
-Each test starts the built app with `OPEN_ENO_APP_SELFTEST` set to a folder. The app then loads
+Each test starts the app with `OPEN_ENO_APP_SELFTEST` set to a folder. The app then loads
 `app/ui/selftest.html` in place of its normal page; the page runs its checks and hands the
 results to the backend, which writes `results.json` (and `scene.png`) to the folder and exits
-with 0 when every check passed, 1 when one failed and 2 when no report arrived in time. The app
-opens a window, so the tests need a desktop session.
+with 0 when every check passed, 1 when one failed and 2 when no report arrived in time. After
+every check the page also writes `progress.json`, so a run that never reports still shows which
+check was running. The app opens a window, so the tests need a desktop session. In a normal run
+the window is kept above other windows, because a covered window is given no animation frames.
 
 ## Where it was run
 
@@ -58,9 +60,26 @@ shown.
 - 16.5 % of the pixels lit, 52.9 % background, 2625 distinct colours. The saved picture was
   looked at: a shaded sphere inside a fainter one on a navy ground.
 
+## With the window hidden
+
+One test hides the window a second after the start (`OPEN_ENO_APP_SELFTEST_WINDOW=hidden`), as
+when the user works in another app. On the same Mac:
+
+- The page reported `visibilityState` `hidden`.
+- Events still arrived: 100 of 100, in order, median gap 54 ms.
+- A 7 s timer in the page took 7.1 s.
+- The offline audio render gave the same values, and a live audio context still reached
+  `running`.
+- No animation frames were delivered. A picture asked for directly, outside an animation frame,
+  was still drawn and passed the pixel checks.
+
+An earlier version of the 3D check waited for animation frames with no time limit and so never
+ended when the window was covered by another app's window. It now stops waiting after 2.5 s.
+
 ## What this does not show
 
 - Nobody has listened to sound from the app; the audio was measured from rendered samples.
 - The real scenes (head, brain, headset) and the real sound engine were not run; the probes are
   much lighter.
-- Long sessions, a window in the background, and Macs with Intel chips or older macOS versions.
+- Long sessions (a hidden window was tested for about ten seconds, not for an hour).
+- Macs with Intel chips or older macOS versions.

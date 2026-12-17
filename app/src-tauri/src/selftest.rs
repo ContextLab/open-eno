@@ -22,6 +22,7 @@ pub const EXIT_NO_REPORT: i32 = 2;
 const PAGES: [&str; 2] = ["selftest.html", "selftest-silent.html"];
 const DEFAULT_TIMEOUT_S: u64 = 60;
 const PNG_PREFIX: &str = "data:image/png;base64,";
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Values in one `selftest-tick` event: about what one update of four signal traces holds.
 const TICK_VALUES: usize = 52;
 
@@ -30,6 +31,17 @@ pub struct Run {
     dir: PathBuf,
     pub page: &'static str,
     timeout: Duration,
+    /// What to do with the window once it is up (`OPEN_ENO_APP_SELFTEST_WINDOW`).
+    pub window: WindowState,
+}
+
+/// How the window stands during the run.
+#[derive(Clone, Copy, PartialEq)]
+pub enum WindowState {
+    /// In front, as a person would use it.
+    Front,
+    /// Hidden one second after the start, as when the user works in another app.
+    Hidden,
 }
 
 /// Where the commands write.
@@ -62,6 +74,12 @@ impl Run {
         let Some(dir) = std::env::var_os("OPEN_ENO_APP_SELFTEST") else {
             return Ok(None);
         };
+        if dir.is_empty() {
+            return Err("OPEN_ENO_APP_SELFTEST is empty; it must name a folder".into());
+        }
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("the folder {} cannot be made: {e}", dir.display()))?;
         let page = match std::env::var("OPEN_ENO_APP_SELFTEST_PAGE") {
             Err(_) => PAGES[0],
             Ok(asked) => PAGES
@@ -76,10 +94,16 @@ impl Run {
                 .parse()
                 .map_err(|_| format!("{text:?} is not a number of seconds"))?,
         };
+        let window = match std::env::var("OPEN_ENO_APP_SELFTEST_WINDOW").as_deref() {
+            Err(_) | Ok("front") => WindowState::Front,
+            Ok("hidden") => WindowState::Hidden,
+            Ok(other) => return Err(format!("{other:?} is not a window state")),
+        };
         Ok(Some(Run {
-            dir: PathBuf::from(dir),
+            dir,
             page,
             timeout: Duration::from_secs(timeout),
+            window,
         }))
     }
 
@@ -116,6 +140,21 @@ pub fn selftest_report(
     std::process::exit(if passed { EXIT_PASS } else { EXIT_FAILED });
 }
 
+/// What the page has so far, written as `progress.json` after every check, so that a run that
+/// never reports still shows which checks ended, which was running and what the page logged.
+#[tauri::command]
+pub fn selftest_progress(
+    out: State<'_, OutDir>,
+    results: Vec<CheckResult>,
+    console: Vec<String>,
+    running: Option<String>,
+) -> Result<(), String> {
+    let progress =
+        serde_json::json!({ "results": results, "console": console, "running": running });
+    let text = serde_json::to_string_pretty(&progress).map_err(|e| e.to_string())?;
+    std::fs::write(out.0.join("progress.json"), text).map_err(|e| e.to_string())
+}
+
 /// Save a PNG the page drew as `<name>.png`; returns the number of bytes written.
 #[tauri::command]
 pub fn selftest_save_png(
@@ -138,6 +177,9 @@ pub fn selftest_save_png(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|e| e.to_string())?;
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err("the data is not a PNG".into());
+    }
     std::fs::write(out.0.join(format!("{name}.png")), &bytes).map_err(|e| e.to_string())?;
     Ok(bytes.len() as u64)
 }

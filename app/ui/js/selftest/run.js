@@ -26,17 +26,40 @@ export function expect(condition, message, info) {
   }
 }
 
+/** Longest one check may take; a check still running then has failed. */
+const CHECK_LIMIT_MS = 20000;
+
+function limited(promise, ms) {
+  let timer;
+  const late = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new Error(`not finished after ${ms / 1000} s`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/** How the page stood when a check ran: a hidden or unfocused window changes what timers do. */
+const standing = () => ({ visibility: document.visibilityState, focused: document.hasFocus() });
+
 export async function run() {
   const results = [];
   const status = document.getElementById("status");
+  const progress = (running) =>
+    invoke("selftest_progress", { results, console: consoleLines, running }).catch(() => {});
   for (const { name, fn } of checks) {
     if (status) status.textContent = `Running ${name}.`;
+    await progress(name);
+    const before = standing();
+    const started = performance.now();
+    let entry;
     try {
-      results.push({ name, pass: true, info: (await fn()) ?? {} });
+      entry = { name, pass: true, info: (await limited(fn(), CHECK_LIMIT_MS)) ?? {} };
     } catch (error) {
-      results.push({ name, pass: false, info: { error: String(error.message ?? error), ...(error.info ?? {}) } });
+      entry = { name, pass: false, info: { error: String(error.message ?? error), ...(error.info ?? {}) } };
     }
+    entry.info.page = { before, after: standing(), took_ms: Math.round(performance.now() - started) };
+    results.push(entry);
   }
   if (status) status.textContent = "Done.";
+  await progress(null);
   await invoke("selftest_report", { results, console: consoleLines, userAgent: navigator.userAgent });
 }

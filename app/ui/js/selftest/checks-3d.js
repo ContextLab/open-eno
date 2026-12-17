@@ -35,16 +35,27 @@ register("three_renders", async () => {
     ),
   );
 
+  // Two seconds of animation frames. A hidden or covered window gets none, so the wait is
+  // also ended by a timer; the picture is then still drawn below, outside any frame.
   let frames = 0;
   const started = performance.now();
   await new Promise((done) => {
+    let over = false;
+    const end = () => {
+      if (!over) {
+        over = true;
+        done();
+      }
+    };
+    setTimeout(end, 2500);
     const frame = (now) => {
+      if (over) return;
       const t = (now - started) / 1000;
       light.position.set(3 * Math.cos(t * 2), 2, 3 * Math.sin(t * 2) + 2.5);
       renderer.render(scene, camera);
       frames += 1;
       if (now - started < 2000) requestAnimationFrame(frame);
-      else done();
+      else end();
     };
     requestAnimationFrame(frame);
   });

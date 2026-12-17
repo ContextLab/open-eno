@@ -1,105 +1,91 @@
-//! The self-test, run in the system web view of the built app.
+//! The self-test, run in the system web view of the app's test build.
 //!
 //! Each test starts the app with `OPEN_ENO_APP_SELFTEST` set and reads what it wrote. The app
 //! opens a window, so these tests need a desktop session; run them one at a time
-//! (`--test-threads=1`).
+//! (`--test-threads=1`). A run's folder is removed when its test passes and kept when it fails.
 
 use std::{path::PathBuf, process::Command};
+
+use serde_json::Value;
+
+/// One finished run of the app in self-test mode.
+struct Run {
+    code: i32,
+    /// `results.json`; `Null` when the page never reported.
+    all: Value,
+    /// `progress.json`: what the page had got to, for a run that never reported.
+    progress: Value,
+    dir: PathBuf,
+}
 
 fn fresh_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("open-eno-selftest-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-pub fn run_selftest(tag: &str) -> (i32, serde_json::Value, PathBuf) {
+fn read_json(path: PathBuf) -> Value {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn run_app(tag: &str, env: &[(&str, &str)]) -> Run {
     let dir = fresh_dir(tag);
-    let status = Command::new(env!("CARGO_BIN_EXE_open-eno-app"))
-        .env("OPEN_ENO_APP_SELFTEST", &dir)
-        .status()
-        .unwrap();
-    let text = std::fs::read_to_string(dir.join("results.json")).unwrap_or_else(|_| "{}".into());
-    (
-        status.code().unwrap_or(-1),
-        serde_json::from_str(&text).unwrap(),
+    let mut command = Command::new(env!("CARGO_BIN_EXE_open-eno-app"));
+    command.env("OPEN_ENO_APP_SELFTEST", &dir);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let status = command.status().unwrap();
+    Run {
+        code: status.code().unwrap_or(-1),
+        all: read_json(dir.join("results.json")),
+        progress: read_json(dir.join("progress.json")),
         dir,
-    )
+    }
 }
 
-fn result<'a>(all: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
-    all["results"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no results: {all}"))
-        .iter()
-        .find(|r| r["name"] == name)
-        .unwrap_or_else(|| panic!("no result named {name}: {all}"))
-}
+impl Run {
+    /// The result of one check; panics with everything the page reported when it is missing.
+    fn result(&self, name: &str) -> &Value {
+        let found = self.all["results"]
+            .as_array()
+            .and_then(|list| list.iter().find(|r| r["name"] == name));
+        found.unwrap_or_else(|| {
+            panic!(
+                "no result named {name} (exit code {}).\nresults: {:#}\nprogress: {:#}",
+                self.code, self.all, self.progress
+            )
+        })
+    }
 
-#[test]
-fn core_checks_pass_in_the_system_web_view() {
-    let (code, all, dir) = run_selftest("core");
-    for name in [
-        "invoke_round_trip",
-        "events_arrive",
-        "outside_request_blocked",
-        "fonts_loaded",
-    ] {
+    fn assert_passed(&self, names: &[&str]) {
+        for name in names {
+            let r = self.result(name);
+            assert_eq!(r["pass"], true, "{name}: {r:#}");
+        }
+    }
+
+    fn assert_quiet_console(&self) {
         assert_eq!(
-            result(&all, name)["pass"],
-            true,
-            "{name}: {}",
-            result(&all, name)
+            self.all["console"].as_array().map(Vec::len),
+            Some(0),
+            "{}",
+            self.all["console"]
         );
     }
-    let ev = &result(&all, "events_arrive")["info"];
-    assert_eq!(ev["sent"], 100);
-    assert!(ev["received"].as_u64().unwrap() >= 99);
-    assert!(ev["in_order"].as_bool().unwrap());
-    assert_eq!(
-        result(&all, "outside_request_blocked")["info"]["violation_seen"],
-        true
-    );
-    let probe = std::fs::read(dir.join("probe.png")).unwrap();
-    assert_eq!(&probe[..8], b"\x89PNG\r\n\x1a\n");
-    assert!(
-        all["console"].as_array().unwrap().is_empty(),
-        "{}",
-        all["console"]
-    );
-    assert_eq!(code, 0);
+
+    /// The test passed: its folder is no longer needed.
+    fn done(self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
-#[test]
-fn a_page_that_never_reports_ends_the_run_with_code_2() {
-    let dir = fresh_dir("silent");
-    let status = Command::new(env!("CARGO_BIN_EXE_open-eno-app"))
-        .env("OPEN_ENO_APP_SELFTEST", &dir)
-        .env("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-silent.html")
-        .env("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "5")
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(2));
-    assert!(!dir.join("results.json").exists());
-}
-
-#[test]
-fn a_page_that_is_not_a_self_test_page_is_refused() {
-    let dir = fresh_dir("refused");
-    let status = Command::new(env!("CARGO_BIN_EXE_open-eno-app"))
-        .env("OPEN_ENO_APP_SELFTEST", &dir)
-        .env("OPEN_ENO_APP_SELFTEST_PAGE", "index.html")
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(2));
-}
-
-#[test]
-fn audio_worklet_renders_what_was_asked() {
-    let (_code, all, _dir) = run_selftest("audio");
-    let w = result(&all, "worklet_offline_render");
-    assert_eq!(w["pass"], true, "{w}");
-    let i = &w["info"];
+fn assert_audio(run: &Run) {
+    run.assert_passed(&["worklet_offline_render", "worklet_from_blob"]);
+    let i = &run.result("worklet_offline_render")["info"];
     assert_eq!(i["sample_rate"], 48000);
     assert_eq!(i["seconds"], 4);
     for ch in ["left", "right"] {
@@ -109,9 +95,76 @@ fn audio_worklet_renders_what_was_asked() {
     }
     assert!((i["left"]["hz"].as_f64().unwrap() - 220.0).abs() < 0.3);
     assert!((i["right"]["hz"].as_f64().unwrap() - 230.0).abs() < 0.3);
-    assert_eq!(result(&all, "worklet_from_blob")["pass"], true);
-    let live = &result(&all, "live_context_without_gesture")["info"];
+}
+
+fn assert_events(run: &Run) {
+    run.assert_passed(&["events_arrive"]);
+    let ev = &run.result("events_arrive")["info"];
+    assert_eq!(ev["sent"], 100);
+    assert!(ev["received"].as_u64().unwrap() >= 99);
+    assert!(ev["in_order"].as_bool().unwrap());
+}
+
+#[test]
+fn core_checks_pass_in_the_system_web_view() {
+    let run = run_app("core", &[]);
+    run.assert_passed(&[
+        "invoke_round_trip",
+        "outside_request_blocked",
+        "fonts_loaded",
+    ]);
+    assert_events(&run);
+    let blocked = &run.result("outside_request_blocked")["info"];
+    assert_eq!(blocked["violation_seen"], true);
+    assert_eq!(blocked["directive"], "connect-src");
+    assert!(blocked["blocked_uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://example.invalid"));
+    let probe = std::fs::read(run.dir.join("probe.png")).unwrap();
+    assert_eq!(&probe[..8], b"\x89PNG\r\n\x1a\n");
+    run.assert_quiet_console();
+    assert_eq!(run.code, 0);
+    run.done();
+}
+
+#[test]
+fn a_page_that_never_reports_ends_the_run_with_code_2() {
+    let run = run_app(
+        "silent",
+        &[
+            ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-silent.html"),
+            ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "5"),
+        ],
+    );
+    assert_eq!(run.code, 2);
+    assert!(run.all.is_null());
+    run.done();
+}
+
+#[test]
+fn a_page_that_is_not_a_self_test_page_is_refused() {
+    let run = run_app("refused", &[("OPEN_ENO_APP_SELFTEST_PAGE", "index.html")]);
+    assert_eq!(run.code, 2);
+    run.done();
+}
+
+#[test]
+fn an_empty_folder_name_is_refused() {
+    let status = Command::new(env!("CARGO_BIN_EXE_open-eno-app"))
+        .env("OPEN_ENO_APP_SELFTEST", "")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
+}
+
+#[test]
+fn audio_worklet_renders_what_was_asked() {
+    let run = run_app("audio", &[]);
+    assert_audio(&run);
+    let live = &run.result("live_context_without_gesture")["info"];
     assert!(live["state_after_resume"].is_string());
+    run.done();
 }
 
 #[test]
@@ -145,16 +198,32 @@ fn vendored_three_is_the_pinned_copy() {
 
 #[test]
 fn three_renders_a_lit_scene() {
-    let (_code, all, dir) = run_selftest("3d");
-    let r = result(&all, "three_renders");
-    assert_eq!(r["pass"], true, "{r}");
-    let i = &r["info"];
+    let run = run_app("3d", &[]);
+    run.assert_passed(&["three_renders"]);
+    let i = &run.result("three_renders")["info"];
     assert!(i["webgl_version"].as_str().unwrap().contains("WebGL"));
     assert!(i["lit_fraction"].as_f64().unwrap() > 0.05);
     assert!(i["background_fraction"].as_f64().unwrap() > 0.30);
     assert!(i["distinct_colours"].as_u64().unwrap() > 200);
-    assert!(i["frames_in_2s"].as_u64().unwrap() >= 60);
-    let png = std::fs::read(dir.join("scene.png")).unwrap();
+    assert!(i["frames_in_2s"].as_u64().unwrap() >= 60, "{i:#}");
+    let png = std::fs::read(run.dir.join("scene.png")).unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     assert!(png.len() > 10_000);
+    run.done();
+}
+
+/// What keeps working when the user is in another app: the window is hidden a second after the
+/// start. Events and sound must carry on; drawing may stop, and the run must still end.
+#[test]
+fn with_the_window_hidden_events_and_audio_carry_on() {
+    let run = run_app("hidden", &[("OPEN_ENO_APP_SELFTEST_WINDOW", "hidden")]);
+    assert_events(&run);
+    assert_audio(&run);
+    let live = &run.result("live_context_without_gesture")["info"];
+    assert_eq!(live["state_after_resume"], "running", "{live:#}");
+    let three = run.result("three_renders");
+    assert_eq!(three["info"]["page"]["before"]["visibility"], "hidden");
+    // The picture is still drawn when asked for directly, with or without animation frames.
+    assert_eq!(three["pass"], true, "{three:#}");
+    run.done();
 }
