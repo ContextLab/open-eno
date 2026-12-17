@@ -11,8 +11,19 @@
 //! say what produced the lag.
 //!
 //! The threshold comes from the same segments with the channels shifted
-//! against each other in time, which keeps each channel's own spectrum and
-//! removes any steady phase difference between channels.
+//! against each other by whole segments. A shift keeps each channel's own
+//! spectrum. It breaks up a phase difference that the two channels share
+//! only because they move together from one moment to the next, as two
+//! copies of a noisy source do: after the shift the segments paired with
+//! each other are from different times and their phase difference varies.
+//!
+//! It does not break up a phase difference between two components that each
+//! keep their own phase through the whole window, such as two steady tones
+//! of one frequency. Those are the same in every segment, so every shifted
+//! copy gives the value again: the threshold equals the value and the pair
+//! is not drawn. The threshold of a band is taken from the largest of the
+//! six pairs, so one such pair raises the threshold of that band for all
+//! six.
 //!
 //! # The signals the links are computed on
 //!
@@ -52,6 +63,12 @@ const MIN_DENOMINATOR: f64 = 1e-30;
 /// Smallest sum of `|I|` over the segments, as a part of the larger of the
 /// two channels' summed power in the bin, for which a bin has a value.
 const MIN_CROSS_PART: f64 = 1e-9;
+/// Smallest summed power of a channel in a bin, as a part of its summed
+/// power in bins 1 to 249, for which the channel holds a signal in the bin:
+/// 1e-9 in amplitude.
+const MIN_BIN_PART: f64 = 1e-18;
+/// The bins a channel's whole power is summed over: all but 0 Hz and 125 Hz.
+const POWER_BINS: std::ops::RangeInclusive<usize> = 1..=249;
 /// Smallest distance around the circle of segments between the shifts of
 /// two channels.
 const MIN_SHIFT_DISTANCE: usize = 2;
@@ -109,11 +126,34 @@ pub fn surrogate_shifts(rng: &mut SplitMix64, k: usize) -> [usize; 4] {
     }
 }
 
+/// For each channel and each bin up to the end of the beta band, whether the
+/// channel's power in the bin, summed over the segments, is below
+/// [`MIN_BIN_PART`] of its power in all of [`POWER_BINS`], summed likewise.
+/// Shifting a channel by whole segments around the circle changes neither
+/// sum.
+fn empty_bins(segments: &[SegmentCoefficients]) -> [Vec<bool>; 4] {
+    std::array::from_fn(|c| {
+        let power = |f: usize| -> f64 { segments.iter().map(|s| s[c][f].norm_sqr()).sum() };
+        let whole: f64 = POWER_BINS.map(power).sum();
+        (0..band_bins(BETA).end)
+            .map(|f| power(f) < MIN_BIN_PART * whole)
+            .collect()
+    })
+}
+
 /// The dwPLI of each pair in each band, where channel `c` of segment `r` is
-/// channel `c` of `segments[(r + shifts[c]) % K]`.
-fn shifted_dwpli(segments: &[SegmentCoefficients], shifts: [usize; 4]) -> BandValues<[f64; 6]> {
+/// channel `c` of `segments[(r + shifts[c]) % K]`, and `empty` is
+/// [`empty_bins`] of the segments.
+fn shifted_dwpli(
+    segments: &[SegmentCoefficients],
+    shifts: [usize; 4],
+    empty: &[Vec<bool>; 4],
+) -> BandValues<[f64; 6]> {
     let k = segments.len();
     let bin_value = |(i, j): (usize, usize), f: usize| -> f64 {
+        if empty[i][f] || empty[j][f] {
+            return 0.0;
+        }
         let mut sum = 0.0;
         let mut sum_of_magnitudes = 0.0;
         let mut sum_of_squares = 0.0;
@@ -158,32 +198,45 @@ fn shifted_dwpli(segments: &[SegmentCoefficients], shifts: [usize; 4]) -> BandVa
 /// `((Σ I)² − Σ I²) / ((Σ |I|)² − Σ I²)`. The value of a band is the mean
 /// over its bins.
 ///
-/// A bin is 0 instead in two cases:
+/// A channel with no signal in a bin still has the rounding of the transform
+/// there, about 1e-15 of the largest coefficient of the segment. The
+/// estimator is a ratio, so on rounding alone it returns values as large as
+/// on a signal. A bin is therefore 0 instead in three cases:
 ///
-/// - `Σ |I|` is below 1e-9 times the larger of `Σ |X_i|²` and `Σ |X_j|²`,
-///   the sums being over the same segments. A channel with no signal in a
-///   bin still has the rounding of the transform there, about 1e-15 of the
-///   largest coefficient of the segment. Next to a channel that does hold a
-///   signal, that makes `I` small but far from zero, and the estimator would
-///   return a value made of rounding alone. Both sides of the comparison
-///   scale with the square of the signals, so the rule does not depend on
-///   their units, and a channel at a thousandth of the amplitude of the
-///   other keeps its value.
+/// - Either channel is empty in the bin: its power there, summed over the
+///   segments, is below 1e-18 times its own power in bins 1 to 249, summed
+///   over the same segments (1e-9 in amplitude).
+/// - `Σ |I|` is below 1e-9 times the larger of `Σ |X_i|²` and `Σ |X_j|²` in
+///   the bin, the sums being over the same segments.
 /// - The denominator is not above 1e-30, which covers signals that are all
 ///   zero.
 ///
+/// The first two compare a channel with itself or with the other channel,
+/// and both sides scale alike, so they do not depend on the units of the
+/// signals or on one channel being weaker than the other: a channel at a
+/// thousandth of the amplitude of the other keeps its value. The third is
+/// an absolute number: it sets to 0 every bin of signals whose coefficients
+/// are below about 1e-8, which for a sine wave is an amplitude of about
+/// 1e-10 in the units given. Signals in microvolts are far above that.
+///
+/// A sample that is NaN or infinite makes every coefficient of its channel
+/// in the segments that contain it not finite. The comparisons above are
+/// then false, so the three pairs of that channel are 0 in every band, in
+/// the shifted copies behind [`null_threshold`] as well, and the other
+/// three pairs are as they would be without it. No value is NaN. Four
+/// channels that are not finite give 0 for every value and every threshold.
+///
 /// The shifted copies behind [`null_threshold`] are computed by the same
-/// rule.
+/// rules.
 ///
 /// # Panics
 ///
-/// Panics if a channel of a segment has fewer coefficients than the beta
-/// band reaches.
+/// Panics if a channel of a segment has fewer than 250 coefficients.
 pub fn dwpli(segments: &[SegmentCoefficients]) -> Option<BandValues<[f64; 6]>> {
     if segments.len() < MIN_LINK_SEGMENTS {
         return None;
     }
-    Some(shifted_dwpli(segments, [0; 4]))
+    Some(shifted_dwpli(segments, [0; 4], &empty_bins(segments)))
 }
 
 /// The value at `quantile` of the way through the sorted `values`, with
@@ -214,13 +267,14 @@ pub fn null_threshold(segments: &[SegmentCoefficients], seed: u64) -> Option<Ban
         return None;
     }
     let mut rng = SplitMix64::new(seed);
+    let empty = empty_bins(segments);
     let largest = |values: [f64; 6]| values.into_iter().fold(f64::NEG_INFINITY, f64::max);
     let mut theta = Vec::with_capacity(SURROGATES);
     let mut alpha = Vec::with_capacity(SURROGATES);
     let mut beta = Vec::with_capacity(SURROGATES);
     for _ in 0..SURROGATES {
         let shifts = surrogate_shifts(&mut rng, segments.len());
-        let value = shifted_dwpli(segments, shifts);
+        let value = shifted_dwpli(segments, shifts, &empty);
         theta.push(largest(value.theta));
         alpha.push(largest(value.alpha));
         beta.push(largest(value.beta));

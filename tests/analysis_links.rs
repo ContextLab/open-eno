@@ -274,3 +274,115 @@ fn the_values_do_not_depend_on_the_scale_of_the_signals() {
         assert_near(other_threshold.beta, threshold.beta, 1e-9, "beta threshold");
     }
 }
+
+/// The signals of `a_steady_quarter_cycle_lag_is_one_and_zero_lag_is_zero`
+/// with every channel multiplied by `scale`.
+fn tones(scale: f64) -> Vec<[f64; 4]> {
+    let n = 10000;
+    let ten = tone(&[(10.0, scale)], 0.0, n);
+    let ten_late = tone(&[(10.0, scale)], -FRAC_PI_2, n);
+    let six = tone(&[(6.0, scale)], 0.0, n);
+    rows(&ten, &ten_late, &ten, &six)
+}
+
+#[test]
+fn bins_that_hold_only_rounding_are_zero_at_every_scale() {
+    let at_one = links(40, &segments(&tones(1.0)), 7).unwrap();
+    // Three of alpha's ten bins hold the tone. Channel 1 is a quarter cycle
+    // from channels 0 and 2, which are the same: alpha of pairs (0, 1) and
+    // (1, 2), at positions 6 and 9, is 0.3. Nothing else holds a signal in
+    // two channels at once with a lag between them.
+    let mut expected = [0.0; 18];
+    expected[6] = 0.3;
+    expected[9] = 0.3;
+    for (position, (v, e)) in all_values(&at_one.value).iter().zip(expected).enumerate() {
+        assert!((v - e).abs() < 1e-9, "value {position}: {v} is not {e}");
+    }
+    for scale in [1e-5, 1.0, 1e3, 1e5, 1e8] {
+        let scaled = links(40, &segments(&tones(scale)), 7).unwrap();
+        for (position, (s, v)) in all_values(&scaled.value)
+            .iter()
+            .zip(all_values(&at_one.value))
+            .enumerate()
+        {
+            assert!(
+                (s - v).abs() < 1e-9,
+                "times {scale}, value {position}: {s} is not {v}"
+            );
+        }
+        assert_eq!(scaled.drawn, at_one.drawn, "times {scale}");
+    }
+}
+
+#[test]
+fn a_steady_tone_pair_is_in_its_own_null_and_is_not_drawn() {
+    // A limit of the time-shift null, on record: two tones of one frequency
+    // keep their phase difference under any shift of whole segments, so
+    // every shifted copy gives the value again, the threshold equals the
+    // value, and the pair is not drawn.
+    let n = 10000;
+    let ten = tone(&[(10.0, 1.0)], 0.0, n);
+    let ten_late = tone(&[(10.0, 1.0)], -FRAC_PI_2, n);
+    let silent = vec![0.0; n];
+    let result = links(40, &segments(&rows(&ten, &ten_late, &silent, &silent)), 7).unwrap();
+    assert_near(result.value.alpha[0], 0.3, 1e-9, "alpha of A2-A1");
+    assert_near(
+        result.threshold.alpha,
+        result.value.alpha[0],
+        1e-9,
+        "alpha threshold",
+    );
+    assert!(!result.drawn.alpha[0]);
+    assert_eq!(result.drawn.alpha, [false; 6]);
+}
+
+#[test]
+fn a_channel_that_is_not_finite_has_no_links_and_nothing_is_nan() {
+    let clean = lagged_noise(1, 10000);
+    let clean_value = dwpli(&segments(&clean)).unwrap();
+    let no_nan = |result: &open_eno::analysis::links::Links| {
+        let thresholds = [
+            result.threshold.theta,
+            result.threshold.alpha,
+            result.threshold.beta,
+        ];
+        assert!(all_values(&result.value).iter().all(|v| v.is_finite()));
+        assert!(thresholds.iter().all(|v| v.is_finite()));
+    };
+
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        // One sample of channel 2, which is in two of the 39 segments.
+        let mut x = clean.clone();
+        x[5100][2] = bad;
+        let result = links(40, &segments(&x), 7).unwrap();
+        no_nan(&result);
+        for band in [result.value.theta, result.value.alpha, result.value.beta] {
+            for (pair, (i, j)) in PAIRS.into_iter().enumerate() {
+                if i == 2 || j == 2 {
+                    assert_eq!(band[pair], 0.0, "{bad}: pair {:?}", (i, j));
+                }
+            }
+        }
+        // The pairs without channel 2 are as they were.
+        for pair in [0, 2, 4] {
+            assert_eq!(result.value.alpha[pair], clean_value.alpha[pair], "{bad}");
+        }
+        assert!(result.drawn.alpha[0] && result.drawn.alpha[4], "{bad}");
+    }
+
+    let result = links(40, &segments(&vec![[f64::NAN; 4]; 10000]), 7).unwrap();
+    no_nan(&result);
+    assert_eq!(all_values(&result.value), vec![0.0; 18]);
+    let zero = BandValues {
+        theta: 0.0,
+        alpha: 0.0,
+        beta: 0.0,
+    };
+    assert_eq!(result.threshold, zero);
+    let nothing = BandValues {
+        theta: [false; 6],
+        alpha: [false; 6],
+        beta: [false; 6],
+    };
+    assert_eq!(result.drawn, nothing);
+}

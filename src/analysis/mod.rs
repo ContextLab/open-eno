@@ -1,9 +1,10 @@
 //! Signal analysis of the four channels (feature `analysis`).
 //!
 //! A sample row holds the four channels in the order of
-//! [`crate::packet::CHANNELS`]: A2, A1, C4, C3. The derivations here are
-//! differences between channels, so anything added equally to all four
-//! cancels.
+//! [`crate::packet::CHANNELS`]: A2, A1, C4, C3. [`central`] and
+//! [`average_reference`] are differences between channels, so anything added
+//! equally to all four cancels in them. The links ([`links`]) are computed on
+//! the four channels as they are given, so there it does not cancel.
 
 pub mod filter;
 pub mod index;
