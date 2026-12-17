@@ -77,3 +77,52 @@ fn the_rules_give_the_known_notes_and_targets() {
     assert_eq!(r["damaged_settings_normalised"], true);
     assert_eq!(r["normalise_keeps_valid_settings"], true);
 }
+
+#[test]
+fn the_pad_and_the_pedal_tone_have_the_asked_frequencies() {
+    let r = &front().result("layers_pad_pedal")["info"];
+    let f = |path: &str| {
+        r.pointer(path)
+            .unwrap_or_else(|| panic!("{path}"))
+            .as_f64()
+            .unwrap()
+    };
+    // Focus defaults: pedal D3; right ear higher by the beat.
+    assert!((f("/focus_follow0/left_hz") - 146.83).abs() < 0.05);
+    assert!((f("/focus_follow0/right_hz") - 162.83).abs() < 0.05);
+    assert!((f("/focus_c08/right_hz") - f("/focus_c08/left_hz") - 16.84).abs() < 0.1);
+    assert!((f("/focus_c02/right_hz") - f("/focus_c02/left_hz") - 15.16).abs() < 0.1);
+    for hz in ["2.5", "40"] {
+        let d = f(&format!("/beat_{hz}/right_hz")) - f(&format!("/beat_{hz}/left_hz"));
+        assert!((d - hz.parse::<f64>().unwrap()).abs() < 0.1, "{hz}: {d}");
+    }
+    // Meditation defaults: pedal A2, 8 Hz.
+    assert!((f("/meditation_follow0/left_hz") - 110.0).abs() < 0.05);
+    assert!((f("/meditation_follow0/right_hz") - 118.0).abs() < 0.05);
+    // Isochronic: one frequency in both ears, the level beating at 10 Hz.
+    assert!((f("/isochronic10/right_hz") - f("/isochronic10/left_hz")).abs() < 0.05);
+    assert!(f("/isochronic10/envelope_db_at_10hz") > 15.0);
+    assert!(f("/binaural10/envelope_db_at_10hz") < 6.0);
+    // Beat off: one frequency, no beating.
+    assert!((f("/beat_off/right_hz") - f("/beat_off/left_hz")).abs() < 0.05);
+    // With the beat off the pad itself must not beat anywhere in the range a beat can be set
+    // to, in either ear; nor may the right ear in binaural mode.
+    for hz in ["2.5", "5", "10", "20", "40"] {
+        for ear in ["left", "right"] {
+            let level = f(&format!("/beat_off/envelope_db/{hz}/{ear}"));
+            assert!(level < 6.0, "beat off, {hz} Hz, {ear}: {level}");
+        }
+    }
+    assert!(f("/binaural10/envelope_db/10/right") < 6.0);
+    // The first chord's five notes stand out of what lies between them.
+    for (i, hz) in [293.66, 369.99, 440.00, 554.37, 659.26].iter().enumerate() {
+        assert!(f(&format!("/focus_follow0/chord_db/{i}")) > 10.0, "{hz}");
+    }
+    // The control value moves the brightness, and only when following is on.
+    assert!(f("/focus_c08/centroid_hz") > 1.15 * f("/focus_c02/centroid_hz"));
+    assert!((f("/focus_follow0/centroid_hz") - f("/focus_follow0_c02/centroid_hz")).abs() < 2.0);
+    assert!(f("/meditation_c08/centroid_hz") < f("/meditation_c02/centroid_hz"));
+    // The same notes at another sample rate.
+    assert!((f("/focus_follow0_44100/left_hz") - 146.83).abs() < 0.05);
+    assert!((f("/focus_follow0_44100/right_hz") - 162.83).abs() < 0.05);
+}
