@@ -1,7 +1,8 @@
 //! Signals with known answers for the analysis tests: sums of sine waves at
 //! the headset's 250 Hz sample rate, a sensor pattern carrying such a sum,
 //! seeded noise with a lagged shared source, two four-channel signals for the
-//! per-second analyzer, and the worn recording.
+//! per-second analyzer, white noise and a sum of sine waves for the app-style
+//! values, and the worn and desk recordings.
 
 use super::fixture;
 use open_eno::packet::{Decoder, Event};
@@ -74,6 +75,24 @@ pub fn worn() -> Vec<[f64; 4]> {
     data
 }
 
+/// Every sample of `desk_6min.bin`, in microvolts: 93620 rows, none lost.
+pub fn desk() -> Vec<[f64; 4]> {
+    let mut decoder = Decoder::new();
+    let mut events = decoder.push(&fixture("desk_6min.bin"));
+    events.extend(decoder.finish());
+    let mut data = Vec::new();
+    for event in events {
+        match event {
+            Event::Sample(sample) => data.push(sample.microvolts),
+            Event::Lost { at_index, count } => {
+                panic!("desk_6min.bin lost {count} samples at {at_index}")
+            }
+        }
+    }
+    assert_eq!(data.len(), 93620);
+    data
+}
+
 /// One draw from the standard normal distribution by the Box–Muller
 /// transform: with `u1` and `u2` two successive values of
 /// `(next_u64() >> 11) / 2⁵³`, the value is `sqrt(−2 ln(1 − u1)) cos(2π u2)`.
@@ -110,6 +129,35 @@ pub fn lagged_noise(seed: u64, n: usize) -> Vec<[f64; 4]> {
             ]
         })
         .collect()
+}
+
+/// `n` rows of four independent channels of noise with a standard deviation
+/// of 5 µV: with one generator seeded with `seed`, each value is
+/// `5.0 * gaussian(..)`, drawn row by row and channel by channel.
+#[cfg(feature = "analysis")]
+pub fn white_noise(seed: u64, n: usize) -> Vec<[f64; 4]> {
+    let mut rng = open_eno::analysis::links::SplitMix64::new(seed);
+    (0..n)
+        .map(|_| std::array::from_fn(|_| 5.0 * gaussian(&mut rng)))
+        .collect()
+}
+
+/// `seconds` seconds of sine waves for the app-style values, all at phase 0.
+/// A2 is 2 Hz at amplitude 10. A1 is 2, 6 and 10 Hz at 10, 10 and 20; C4 is
+/// 2, 10 and 20 Hz at 10, 10 and 20; C3 is 2, 6, 20 and 35 Hz at 10 each.
+/// The 2 Hz part cancels in each channel minus A2.
+pub fn app_tones(seconds: usize) -> Vec<[f64; 4]> {
+    let n = seconds * 250;
+    rows(
+        &tone(&[(2.0, 10.0)], 0.0, n),
+        &tone(&[(2.0, 10.0), (6.0, 10.0), (10.0, 20.0)], 0.0, n),
+        &tone(&[(2.0, 10.0), (10.0, 10.0), (20.0, 20.0)], 0.0, n),
+        &tone(
+            &[(2.0, 10.0), (6.0, 10.0), (20.0, 10.0), (35.0, 10.0)],
+            0.0,
+            n,
+        ),
+    )
 }
 
 /// `seconds` seconds of four steady channels. A2 is a 2 Hz sine wave of

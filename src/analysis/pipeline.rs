@@ -21,10 +21,16 @@
 //!   the state rule ([`super::state`]).
 //! - Every 5 seconds from second 40, the links ([`super::links`]) are
 //!   computed from the usable segments of the last 40 seconds.
+//! - From second 10, the app-style values ([`super::appstyle`]) are computed
+//!   from the last 10 seconds of the samples as they came, not filtered.
+//!   They are there whatever the contact classes say, and only when none of
+//!   those 10 seconds was lost; the line also says whether the nine segments
+//!   of the same 10 seconds were all usable.
 //!
 //! The lines are numbers computed from the four signals. They do not say
 //! what produced the signals.
 
+use super::appstyle::{AppStyle, AppValues, CALM_LEVEL, FOCUS_LEVEL, WINDOW_SAMPLES};
 use super::filter::{Chain, Mains};
 use super::index::{baseline_stats, central_indices, BaselineStats};
 use super::links::{links, Links, SegmentCoefficients, LINK_STEP_S, LINK_WINDOW_S};
@@ -118,6 +124,19 @@ pub struct Metrics {
     /// The mean band powers over the usable segments, or `None` when fewer
     /// than 5 of the last 9 are usable or the indices have no value.
     pub band_power: Option<BandPower>,
+    /// The app-style values of the last 10 seconds of samples as they came:
+    /// `None` before second 10, when a sample of those 10 seconds was lost,
+    /// and when [`AppStyle::second`] gives none. They do not depend on the
+    /// contact classes.
+    pub app: Option<AppValues>,
+    /// Whether `app` is there and the nine segments of the same 10 seconds
+    /// were all usable.
+    pub app_clean: bool,
+    /// The label from the two app-style ratios: `None` in a record-only
+    /// session, [`State::NoReading`] unless `app_clean`; otherwise from
+    /// whether the focus ratio is at or above [`FOCUS_LEVEL`] and the calm
+    /// ratio at or above [`CALM_LEVEL`], as [`state_for`] combines them.
+    pub app_state: Option<State>,
     /// The focus index of the central channels, when there is a reading.
     pub focus: Option<f64>,
     /// The calm index of the central channels, when there is a reading.
@@ -199,6 +218,7 @@ struct Segment {
 pub struct Analyzer {
     config: Config,
     fft: SegmentFft,
+    app: AppStyle,
     chains: [Chain; 4],
     /// Whether each channel's chain is to be set to its next sample.
     reset: [bool; 4],
@@ -212,6 +232,9 @@ pub struct Analyzer {
     /// The last samples given, at most one segment of them: each row as it
     /// came and after the filters.
     recent: VecDeque<([f64; 4], [f64; 4])>,
+    /// The last samples given since the last lost one, as they came: at
+    /// most one window of the app-style values.
+    app_rows: VecDeque<[f64; 4]>,
     /// The last segments, oldest first.
     segments: VecDeque<Segment>,
     focus_values: Vec<f64>,
@@ -258,12 +281,14 @@ impl Analyzer {
         Analyzer {
             config,
             fft: SegmentFft::new(),
+            app: AppStyle::new(),
             chains,
             reset: [true; 4],
             origin: first_sample,
             next: first_sample,
             last_lost: None,
             recent: VecDeque::with_capacity(SEGMENT_SAMPLES),
+            app_rows: VecDeque::with_capacity(WINDOW_SAMPLES),
             segments: VecDeque::with_capacity(KEPT_SEGMENTS + 1),
             focus_values: Vec::new(),
             calm_values: Vec::new(),
@@ -462,6 +487,7 @@ impl Analyzer {
         }
         self.reset = [true; 4];
         self.recent.clear();
+        self.app_rows.clear();
         while self.next < end {
             let second = (self.next - self.origin) / SECOND;
             let boundary = self
@@ -501,6 +527,10 @@ impl Analyzer {
             self.recent.pop_front();
         }
         self.recent.push_back((*row, filtered));
+        if self.app_rows.len() == WINDOW_SAMPLES {
+            self.app_rows.pop_front();
+        }
+        self.app_rows.push_back(*row);
         self.next += 1;
     }
 
@@ -655,11 +685,33 @@ impl Analyzer {
             self.links = links(n, &coefficients, self.config.link_seed);
         }
 
+        // The rows kept are consecutive and end at the next index, so a full
+        // window of them is the last 10 seconds with nothing lost.
+        let app = if self.app_rows.len() == WINDOW_SAMPLES {
+            self.app.second(self.app_rows.make_contiguous())
+        } else {
+            None
+        };
+        let app_clean = app.is_some() && count as u64 == WINDOW_SEGMENTS;
+        let app_state = match &app {
+            _ if self.config.kind == SessionKind::RecordOnly => None,
+            Some(values) if app_clean => state_for(
+                self.config.kind,
+                true,
+                values.focus.is_some_and(|v| v >= FOCUS_LEVEL),
+                values.calm.is_some_and(|v| v >= CALM_LEVEL),
+            ),
+            _ => Some(State::NoReading),
+        };
+
         Metrics {
             second: n,
             usable_fraction: count as f64 / WINDOW_SEGMENTS as f64,
             contact,
             band_power,
+            app,
+            app_clean,
+            app_state,
             focus,
             calm,
             in_baseline,

@@ -79,6 +79,12 @@ fn assert_all_finite(lines: &[Metrics]) {
                 );
             }
         }
+        if let Some(app) = &line.app {
+            let shares = [app.theta, app.alpha, app.beta, app.gamma];
+            for value in shares.into_iter().chain(app.calm).chain(app.focus) {
+                assert!(value.is_finite(), "second {n}: {app:?}");
+            }
+        }
         if let Some(baseline) = &line.baseline {
             for stats in [baseline.focus, baseline.calm] {
                 assert!(stats.median.is_finite() && stats.sd.is_finite());
