@@ -93,3 +93,23 @@ fn a_page_that_is_not_a_self_test_page_is_refused() {
         .unwrap();
     assert_eq!(status.code(), Some(2));
 }
+
+#[test]
+fn audio_worklet_renders_what_was_asked() {
+    let (_code, all, _dir) = run_selftest("audio");
+    let w = result(&all, "worklet_offline_render");
+    assert_eq!(w["pass"], true, "{w}");
+    let i = &w["info"];
+    assert_eq!(i["sample_rate"], 48000);
+    assert_eq!(i["seconds"], 4);
+    for ch in ["left", "right"] {
+        let rms = i[ch]["rms"].as_f64().unwrap();
+        assert!((rms - 0.1768).abs() < 0.005, "{ch} rms {rms}");
+        assert!(i[ch]["peak"].as_f64().unwrap() <= 0.2501);
+    }
+    assert!((i["left"]["hz"].as_f64().unwrap() - 220.0).abs() < 0.3);
+    assert!((i["right"]["hz"].as_f64().unwrap() - 230.0).abs() < 0.3);
+    assert_eq!(result(&all, "worklet_from_blob")["pass"], true);
+    let live = &result(&all, "live_context_without_gesture")["info"];
+    assert!(live["state_after_resume"].is_string());
+}
