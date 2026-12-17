@@ -1,7 +1,11 @@
 // The self-test runner. Checks register themselves; run() calls each in turn, catches what it
 // throws, and hands every result to the backend in one report, which ends the app.
 //
-// register(name, fn): fn is async and returns an object of what it measured; it throws to fail.
+// register(name, fn, limitMs): fn is async and returns an object of what it measured; it throws
+// to fail. A check still running after limitMs has failed.
+
+/** Longest one check may take unless it asks for more. */
+const CHECK_LIMIT_MS = 20000;
 
 const checks = [];
 const consoleLines = [];
@@ -13,8 +17,8 @@ export const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
 export const listen = (name, fn) => window.__TAURI__.event.listen(name, fn);
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-export function register(name, fn) {
-  checks.push({ name, fn });
+export function register(name, fn, limitMs = CHECK_LIMIT_MS) {
+  checks.push({ name, fn, limitMs });
 }
 
 /** Fail the check this is called from unless `condition` holds. */
@@ -25,9 +29,6 @@ export function expect(condition, message, info) {
     throw error;
   }
 }
-
-/** Longest one check may take; a check still running then has failed. */
-const CHECK_LIMIT_MS = 20000;
 
 function limited(promise, ms) {
   let timer;
@@ -52,14 +53,14 @@ export async function run() {
   const status = document.getElementById("status");
   const progress = (running) =>
     invoke("selftest_progress", { results, console: consoleLines, running }).catch(() => {});
-  for (const { name, fn } of checks) {
+  for (const { name, fn, limitMs } of checks) {
     if (status) status.textContent = `Running ${name}.`;
     await progress(name);
     const before = standing();
     const started = performance.now();
     let entry;
     try {
-      entry = { name, pass: true, info: (await limited(fn(), CHECK_LIMIT_MS)) ?? {} };
+      entry = { name, pass: true, info: (await limited(fn(), limitMs)) ?? {} };
     } catch (error) {
       entry = { name, pass: false, info: { error: String(error.message ?? error), ...(error.info ?? {}) } };
     }

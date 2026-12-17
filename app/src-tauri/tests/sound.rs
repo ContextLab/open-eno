@@ -1,0 +1,50 @@
+//! The sound engine, rendered and measured in the system web view of the app's test build.
+//!
+//! The self-test page `selftest-sound.html` is run twice, once with the window in front and once
+//! hidden, and every test here reads what one of those runs measured. The app opens a window, so
+//! these tests need a desktop session; run them one at a time (`--test-threads=1`).
+
+mod common;
+
+use std::sync::OnceLock;
+
+use common::{fresh_target_dir, run_app_in, Run};
+
+const PAGE: (&str, &str) = ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-sound.html");
+const LIMIT: (&str, &str) = ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "300");
+
+/// The run with the window in front, started once and shared.
+fn front() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| run_app_in(fresh_target_dir("sound-front"), &[PAGE, LIMIT]))
+}
+
+/// The run with the window hidden a second after the start.
+#[allow(dead_code)] // first used by the live-sound test
+fn hidden() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let window = ("OPEN_ENO_APP_SELFTEST_WINDOW", "hidden");
+        run_app_in(fresh_target_dir("sound-hidden"), &[PAGE, LIMIT, window])
+    })
+}
+
+#[test]
+fn the_measuring_functions_give_known_answers() {
+    let m = &front().result("measure_known_signals")["info"];
+    assert!((m["sine_hz"].as_f64().unwrap() - 220.0).abs() < 0.02);
+    assert!((m["sine_rms"].as_f64().unwrap() - 0.17678).abs() < 1e-4);
+    assert!((m["two_tone_centroid_hz"].as_f64().unwrap() - 400.0).abs() < 5.0);
+    assert!(m["tremolo_10hz_db"].as_f64().unwrap() > 15.0);
+    assert!(m["tremolo_at_7hz_db"].as_f64().unwrap() < 6.0);
+    assert!((m["pulses_lag_s"].as_f64().unwrap() - 0.714).abs() < 0.004);
+    assert!(m["planted_step_click_ratio"].as_f64().unwrap() > 50.0);
+    assert!(m["faded_step_click_ratio"].as_f64().unwrap() <= 2.0);
+}
+
+#[test]
+fn a_worklet_can_import_a_module() {
+    let w = front().result("worklet_import");
+    assert_eq!(w["pass"], true, "{w}");
+    assert_eq!(w["info"]["value_from_imported_module"], 42);
+}

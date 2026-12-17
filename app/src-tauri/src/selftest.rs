@@ -19,7 +19,11 @@ pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_NO_REPORT: i32 = 2;
 
 /// Pages a self-test run may load.
-const PAGES: [&str; 2] = ["selftest.html", "selftest-silent.html"];
+const PAGES: [&str; 3] = [
+    "selftest.html",
+    "selftest-silent.html",
+    "selftest-sound.html",
+];
 const DEFAULT_TIMEOUT_S: u64 = 60;
 const PNG_PREFIX: &str = "data:image/png;base64,";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";

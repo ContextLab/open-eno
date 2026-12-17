@@ -4,84 +4,13 @@
 //! opens a window, so these tests need a desktop session; run them one at a time
 //! (`--test-threads=1`). A run's folder is removed when its test passes and kept when it fails.
 
-use std::{path::PathBuf, process::Command};
+mod common;
+
+use std::process::Command;
 
 use serde_json::Value;
 
-/// One finished run of the app in self-test mode.
-struct Run {
-    code: i32,
-    /// `results.json`; `Null` when the page never reported.
-    all: Value,
-    /// `progress.json`: what the page had got to, for a run that never reported.
-    progress: Value,
-    dir: PathBuf,
-}
-
-fn fresh_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("open-eno-selftest-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-fn read_json(path: PathBuf) -> Value {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null)
-}
-
-fn run_app(tag: &str, env: &[(&str, &str)]) -> Run {
-    let dir = fresh_dir(tag);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_open-eno-app"));
-    command.env("OPEN_ENO_APP_SELFTEST", &dir);
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let status = command.status().unwrap();
-    Run {
-        code: status.code().unwrap_or(-1),
-        all: read_json(dir.join("results.json")),
-        progress: read_json(dir.join("progress.json")),
-        dir,
-    }
-}
-
-impl Run {
-    /// The result of one check; panics with everything the page reported when it is missing.
-    fn result(&self, name: &str) -> &Value {
-        let found = self.all["results"]
-            .as_array()
-            .and_then(|list| list.iter().find(|r| r["name"] == name));
-        found.unwrap_or_else(|| {
-            panic!(
-                "no result named {name} (exit code {}).\nresults: {:#}\nprogress: {:#}",
-                self.code, self.all, self.progress
-            )
-        })
-    }
-
-    fn assert_passed(&self, names: &[&str]) {
-        for name in names {
-            let r = self.result(name);
-            assert_eq!(r["pass"], true, "{name}: {r:#}");
-        }
-    }
-
-    fn assert_quiet_console(&self) {
-        assert_eq!(
-            self.all["console"].as_array().map(Vec::len),
-            Some(0),
-            "{}",
-            self.all["console"]
-        );
-    }
-
-    /// The test passed: its folder is no longer needed.
-    fn done(self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
+use common::{run_app, Run};
 
 fn assert_audio(run: &Run) {
     run.assert_passed(&["worklet_offline_render", "worklet_from_blob"]);
