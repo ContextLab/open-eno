@@ -478,3 +478,352 @@ fn long_non_ascii_and_control_byte_labels() {
         .iter()
         .all(|l| l.len() <= open_eno::bdf::MAX_LABEL_BYTES));
 }
+
+/// Real packets of `worn_cues_40s.bin` (packet n starts at byte 7 + 20 n),
+/// one for each of `counters`, with the two counter bytes overwritten.
+fn packets_with_counters(counters: &[u16]) -> Vec<u8> {
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut out = Vec::with_capacity(20 * counters.len());
+    for (n, counter) in counters.iter().enumerate() {
+        let mut packet = bytes[7 + 20 * n..7 + 20 * (n + 1)].to_vec();
+        assert_eq!(&packet[..2], b"bS");
+        packet[2..4].copy_from_slice(&counter.to_be_bytes());
+        out.extend_from_slice(&packet);
+    }
+    out
+}
+
+/// The refusal inside an export error, if that is what it is.
+fn too_many_lost(e: &std::io::Error) -> Option<&open_eno::bdf::TooManyLost> {
+    e.get_ref()?.downcast_ref()
+}
+
+#[test]
+fn counters_that_claim_huge_gaps_get_no_bdf_and_keep_the_raw_recording() {
+    // 40 packets (0.16 s of data) whose counters go up by 30000 each time:
+    // 39 gaps of 29999, 1,169,961 samples "lost". Exported by position that
+    // is 4680 one-second records, 14.6 MB, from 800 bytes.
+    let counters: Vec<u16> = (0..40u32).map(|i| (i * 30000 % 65536) as u16).collect();
+    let input = packets_with_counters(&counters);
+    assert_eq!(input.len(), 800);
+    let lost = 39 * 29999;
+
+    let dir = TempDir::new("bdf-huge-gaps");
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    writer.mark("before", STARTED + 0.5);
+    for (i, piece) in input.chunks(400).enumerate() {
+        writer.write(piece, STARTED + 1.0 + i as f64 * 0.1);
+    }
+    let e = writer.close().unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    let refusal = too_many_lost(&e).unwrap_or_else(|| panic!("not a TooManyLost: {e}"));
+    assert_eq!(refusal.lost, lost);
+    assert_eq!(refusal.received, 40);
+    assert_eq!(refusal.limit, 10 * 40 + 60 * 250);
+    let text = e.to_string();
+    for number in ["1169961", "40", "15400"] {
+        assert!(text.contains(number), "{number} not in: {text}");
+    }
+
+    // No export, whole or partial, and nothing large.
+    assert!(dir.join("recording.bdf").symlink_metadata().is_err());
+    assert!(dir.join("recording.bdf.tmp").symlink_metadata().is_err());
+    for entry in std::fs::read_dir(&*dir).unwrap() {
+        let entry = entry.unwrap();
+        let size = entry.metadata().unwrap().len();
+        assert!(size < 1_000_000, "{:?} is {size} bytes", entry.file_name());
+    }
+
+    // The raw recording is whole and reads back.
+    assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["finished"], true);
+    assert_eq!(meta["samples"], 40 + lost);
+    assert_eq!(meta["lost"], lost);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 40);
+    // The same 40 packets with counters 0..40 give the 40 rows.
+    let mut plain = Decoder::new();
+    let mut events = plain.push(&packets_with_counters(&(0..40).collect::<Vec<u16>>()));
+    events.extend(plain.finish());
+    let expected: Vec<[f64; 4]> = events
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Sample(s) => Some(s.microvolts),
+            Event::Lost { .. } => None,
+        })
+        .collect();
+    assert_eq!(expected.len(), 40);
+    assert_eq!(rec.data, expected);
+    assert_eq!(rec.lost_runs.len(), 39);
+    assert!(rec.lost_runs.iter().all(|&(_, count)| count == 29999));
+    assert_eq!(rec.meta.lost, lost);
+    assert_eq!(rec.markers.len(), 1);
+    assert!(dir.join("markers.jsonl").is_file());
+    assert!(dir.join("clock.jsonl").is_file());
+    let replayed: usize = open_eno::replay::replay(&dir, false, 25)
+        .unwrap()
+        .map(|c| c.data.len())
+        .sum();
+    assert_eq!(replayed, 40);
+
+    // The same refusal from the writer called directly, and no file made.
+    let direct = dir.join("direct.bdf");
+    let e = write_bdf(&direct, &rec).unwrap_err();
+    assert_eq!(too_many_lost(&e).map(|r| r.lost), Some(lost));
+    assert!(direct.symlink_metadata().is_err());
+}
+
+#[test]
+fn lost_samples_at_the_limit_export_and_one_more_is_refused() {
+    // 300 packets with one gap. The limit is 10 x 300 + 60 x 250 = 18000.
+    let with_gap = |gap: u16| -> Vec<u8> {
+        let counters: Vec<u16> = (0..300u16)
+            .map(|i| if i < 150 { i } else { i + gap })
+            .collect();
+        packets_with_counters(&counters)
+    };
+
+    let dir = TempDir::new("bdf-at-limit");
+    write_recording(&dir, &with_gap(18000));
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.lost_runs, vec![(150, 18000)]);
+    let path = dir.join("recording.bdf");
+    assert_values(&path, &positions(&with_gap(18000)));
+    let bdf = read_bdf(&path);
+    assert_eq!(bdf.records, 74);
+    assert!(all_labels(&bdf).contains(&(0.6, "lost 18000".to_string())));
+
+    let dir = TempDir::new("bdf-over-limit");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&with_gap(18001), STARTED + 1.0);
+    let e = writer.close().unwrap_err();
+    let refusal = too_many_lost(&e).unwrap_or_else(|| panic!("not a TooManyLost: {e}"));
+    assert_eq!(
+        (refusal.lost, refusal.received, refusal.limit),
+        (18001, 300, 18000)
+    );
+    assert!(dir.join("recording.bdf").symlink_metadata().is_err());
+    assert_eq!(read_recording(&dir).unwrap().data.len(), 300);
+}
+
+#[test]
+fn a_one_sample_gap_on_every_packet_exports_without_extra_records() {
+    // 1000 packets whose counters go up by 2: 999 gaps of one sample, 125 of
+    // them in every one-second record. One annotation each would need about
+    // 170 records beyond the 8 the 1999 positions fill.
+    let counters: Vec<u16> = (0..1000u16).map(|i| 2 * i).collect();
+    let input = packets_with_counters(&counters);
+    let dir = TempDir::new("bdf-gap-per-packet");
+    write_recording(&dir, &input);
+
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 1000);
+    assert_eq!(rec.lost_runs.len(), 999);
+    assert!(rec.lost_runs.iter().all(|&(_, count)| count == 1));
+    assert_eq!(rec.meta.samples, 1999);
+    assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
+
+    let path = dir.join("recording.bdf");
+    assert_values(&path, &positions(&input));
+    let bdf = read_bdf(&path);
+    assert_eq!(bdf.records, 8);
+    assert!(bdf.records as u64 <= open_eno::bdf::record_limit(1000, 2, 250));
+    // Header of 6 x 256 bytes, then 8 records of 4 x 250 x 3 + 120 bytes.
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1536 + 8 * 3120);
+
+    // One summary annotation in each record, at the record's first lost
+    // sample; together they count every lost sample and every gap.
+    let lost: Vec<(f64, String)> = all_labels(&bdf)
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("lost "))
+        .collect();
+    assert_eq!(lost.len(), 8, "{lost:?}");
+    assert_eq!(lost[0], (0.004, "lost 125 in 125 gaps".to_string()));
+    assert_eq!(lost[7].1, "lost 124 in 124 gaps");
+    let mut samples = 0;
+    for (k, (onset, text)) in lost.iter().enumerate() {
+        let words: Vec<&str> = text.split(' ').collect();
+        assert_eq!(words.len(), 5, "{text}");
+        assert_eq!(words[1], words[3], "{text}");
+        samples += words[1].parse::<u64>().unwrap();
+        // The first lost position of record k is 250 k + 1.
+        assert!((onset - (250 * k + 1) as f64 / 250.0).abs() < 1e-9);
+    }
+    assert_eq!(samples, 999);
+    let markers: Vec<String> = all_labels(&bdf)
+        .into_iter()
+        .map(|(_, t)| t)
+        .filter(|t| !t.starts_with("lost "))
+        .collect();
+    assert_eq!(markers, ["first", "second", "padding"]);
+}
+
+#[test]
+fn lost_runs_in_different_records_keep_their_own_annotations() {
+    let dir = TempDir::new("bdf-separate-runs");
+    write_recording(&dir, &common::damaged_capture());
+    let labels = all_labels(&read_bdf(&dir.join("recording.bdf")));
+    let lost: Vec<&(f64, String)> = labels
+        .iter()
+        .filter(|(_, t)| t.starts_with("lost"))
+        .collect();
+    assert_eq!(
+        lost,
+        [&(4.0, "lost 3".to_string()), &(20.0, "lost 2".to_string())]
+    );
+}
+
+#[test]
+fn a_repeated_counter_in_a_short_recording_closes_the_folder_and_says_why_there_is_no_bdf() {
+    // 101 packets (0.4 s); the counter 50 comes twice. A counter that does
+    // not move reads as 65,535 samples lost, more than 10 x 101 + 15,000.
+    let counters: Vec<u16> = (0..=50).chain(50..100).collect();
+    assert_eq!(counters.len(), 101);
+    let input = packets_with_counters(&counters);
+
+    let dir = TempDir::new("bdf-repeated-counter");
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    writer.mark("cue", STARTED + 0.5);
+    writer.write(&input, STARTED + 1.0);
+    let e = writer.close().unwrap_err();
+    let refusal = too_many_lost(&e).unwrap_or_else(|| panic!("not a TooManyLost: {e}"));
+    assert_eq!(
+        (refusal.lost, refusal.received, refusal.limit),
+        (65535, 101, 16010)
+    );
+
+    // The folder is closed: meta.json is final and gives the reason the
+    // caller was given, word for word.
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["finished"], true);
+    assert_eq!(meta["samples"], 101 + 65535);
+    assert_eq!(meta["lost"], 65535);
+    assert_eq!(meta["bdf_not_written"], e.to_string());
+    assert!(e.to_string().contains("recording.bdf was not written"));
+
+    let mut names: Vec<String> = std::fs::read_dir(&*dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["clock.jsonl", "markers.jsonl", "meta.json", "raw.bin"]
+    );
+
+    // Every sample received is there to read.
+    assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 101);
+    assert_eq!(rec.lost_runs, vec![(51, 65535)]);
+    assert_eq!(rec.markers.len(), 1);
+    assert_eq!(
+        rec.meta.bdf_not_written.as_deref(),
+        Some(e.to_string().as_str())
+    );
+}
+
+#[test]
+fn meta_json_says_whether_and_why_recording_bdf_is_missing() {
+    // Written: null.
+    let dir = TempDir::new("bdf-reason-none");
+    write_recording(&dir, &fixture("start_6s.bin"));
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert!(dir.join("recording.bdf").is_file());
+    assert!(meta.as_object().unwrap().contains_key("bdf_not_written"));
+    assert!(meta["bdf_not_written"].is_null());
+
+    // No samples: no file, and the reason.
+    let dir = TempDir::new("bdf-reason-empty");
+    let closed = RecordingWriter::create(&dir, None, STARTED)
+        .unwrap()
+        .close()
+        .unwrap();
+    assert!(dir.join("recording.bdf").symlink_metadata().is_err());
+    assert_eq!(
+        closed.bdf_not_written.as_deref(),
+        Some("the recording has no samples")
+    );
+    assert_eq!(read_recording(&dir).unwrap().meta, closed);
+
+    // The export could not be written: the error's own text.
+    let dir = TempDir::new("bdf-reason-io");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&fixture("start_6s.bin"), STARTED + 1.0);
+    std::fs::create_dir(dir.join("recording.bdf")).unwrap();
+    let e = writer.close().unwrap_err();
+    let meta = read_recording(&dir).unwrap().meta;
+    assert!(meta.finished);
+    assert_eq!(meta.samples, 1409);
+    assert_eq!(meta.bdf_not_written, Some(e.to_string()));
+
+    // A meta.json written before the field existed still reads.
+    let path = dir.join("meta.json");
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("bdf_not_written");
+    std::fs::write(&path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+    assert_eq!(read_recording(&dir).unwrap().meta.bdf_not_written, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn write_bdf_replaces_a_symbolic_link_and_never_writes_through_one() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("bdf-direct-links");
+    let outside = TempDir::new("bdf-direct-links-outside");
+    write_recording(&dir, &fixture("start_6s.bin"));
+    let rec = read_recording(&dir).unwrap();
+    let expected = std::fs::read(dir.join("recording.bdf")).unwrap();
+
+    // A link to a file where the export goes, and one at its temporary name.
+    let victim = outside.join("victim");
+    let other = outside.join("other");
+    std::fs::write(&victim, b"keep me").unwrap();
+    std::fs::write(&other, b"keep me too").unwrap();
+    let out = dir.join("out.bdf");
+    symlink(&victim, &out).unwrap();
+    symlink(&other, dir.join("out.bdf.tmp")).unwrap();
+    write_bdf(&out, &rec).unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+    assert_eq!(std::fs::read(&other).unwrap(), b"keep me too");
+    assert!(out.symlink_metadata().unwrap().file_type().is_file());
+    assert_eq!(std::fs::read(&out).unwrap(), expected);
+    assert!(dir.join("out.bdf.tmp").symlink_metadata().is_err());
+
+    // A link to a file that does not exist: the file is not created.
+    let absent = outside.join("absent");
+    let dangling = dir.join("dangling.bdf");
+    symlink(&absent, &dangling).unwrap();
+    write_bdf(&dangling, &rec).unwrap();
+    assert!(absent.symlink_metadata().is_err());
+    assert!(dangling.symlink_metadata().unwrap().file_type().is_file());
+    assert_eq!(std::fs::read(&dangling).unwrap(), expected);
+
+    // An ordinary file there is replaced, as before.
+    let plain = dir.join("plain.bdf");
+    std::fs::write(&plain, b"old").unwrap();
+    write_bdf(&plain, &rec).unwrap();
+    assert_eq!(std::fs::read(&plain).unwrap(), expected);
+
+    // A refused recording goes through no link and leaves both as they were.
+    let empty = TempDir::new("bdf-direct-links-empty");
+    RecordingWriter::create(&empty, None, STARTED)
+        .unwrap()
+        .close()
+        .unwrap();
+    let refused = dir.join("refused.bdf");
+    symlink(&victim, &refused).unwrap();
+    symlink(&other, dir.join("refused.bdf.tmp")).unwrap();
+    write_bdf(&refused, &read_recording(&empty).unwrap()).unwrap_err();
+    for name in ["refused.bdf", "refused.bdf.tmp"] {
+        let kind = dir.join(name).symlink_metadata().unwrap().file_type();
+        assert!(kind.is_symlink(), "{name}");
+    }
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+    assert_eq!(std::fs::read(&other).unwrap(), b"keep me too");
+}

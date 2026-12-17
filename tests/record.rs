@@ -256,3 +256,247 @@ fn marks_in_the_first_second_of_a_joined_recording_get_their_sample() {
         assert_eq!(rec.data[sample as usize], reference[3001 + sample as usize]);
     }
 }
+
+/// A symbolic link named `name` in `dir` that points at a new file outside
+/// it holding `contents` (which also names it); returns the file's path.
+#[cfg(unix)]
+fn plant_link(dir: &Path, outside: &Path, name: &str, contents: &[u8]) -> std::path::PathBuf {
+    let victim = outside.join(format!("victim-{}", String::from_utf8_lossy(contents)));
+    assert!(!victim.exists());
+    std::fs::write(&victim, contents).unwrap();
+    let link = dir.join(name);
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    victim
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_named_like_a_temporary_file_is_not_followed() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("record-symlink");
+    let outside = TempDir::new("record-symlink-outside");
+
+    // Planted before the recording is created.
+    let first = plant_link(&dir, &outside, "meta.json.tmp", b"keep me 1");
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), b"keep me 1");
+    let meta = dir.join("meta.json");
+    assert!(meta.symlink_metadata().unwrap().file_type().is_file());
+    assert_eq!(read_meta(&dir)["finished"], false);
+    assert!(dir.join("meta.json.tmp").symlink_metadata().is_err());
+
+    // Planted again, for both temporary files, before the recording is closed.
+    writer.write(&input, STARTED + 1.0);
+    let second = plant_link(&dir, &outside, "meta.json.tmp", b"keep me 2");
+    let third = plant_link(&dir, &outside, "recording.bdf.tmp", b"keep me 3");
+    let closed = writer.close().unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), b"keep me 1");
+    assert_eq!(std::fs::read(&second).unwrap(), b"keep me 2");
+    assert_eq!(std::fs::read(&third).unwrap(), b"keep me 3");
+
+    assert!(meta.symlink_metadata().unwrap().file_type().is_file());
+    let on_disk: Meta = serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
+    assert_eq!(on_disk, closed);
+    assert!(on_disk.finished);
+    assert_eq!(on_disk.samples, 1409);
+
+    let bdf = dir.join("recording.bdf");
+    assert!(bdf.symlink_metadata().unwrap().file_type().is_file());
+    let direct = outside.join("direct.bdf");
+    let rec = open_eno::replay::read_recording(&dir).unwrap();
+    open_eno::bdf::write_bdf(&direct, &rec).unwrap();
+    assert_eq!(
+        std::fs::read(&bdf).unwrap(),
+        std::fs::read(&direct).unwrap()
+    );
+    assert_eq!(common::bdf::read_bdf(&bdf).real_len(250.0), 1409);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        assert!(dir.join(name).symlink_metadata().is_err(), "{name} left");
+    }
+}
+
+#[test]
+fn clock_jsonl_has_no_lines_for_lost_samples() {
+    // 40 real packets with counters 30000 apart: 1,170,001 sample positions,
+    // 40 of them received. A line for every 250 positions would be 4681
+    // lines from 800 bytes.
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut input = Vec::new();
+    for n in 0..40usize {
+        let mut packet = bytes[worn_at(n)..worn_at(n + 1)].to_vec();
+        packet[2..4].copy_from_slice(&((n as u32 * 30000 % 65536) as u16).to_be_bytes());
+        input.extend_from_slice(&packet);
+    }
+    let dir = TempDir::new("record-clock-gaps");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    for (i, piece) in input.chunks(100).enumerate() {
+        writer.write(piece, STARTED + 1.0 + 0.02 * i as f64);
+    }
+    // The export is refused (too many lost samples); the clock file is whole.
+    assert!(writer.close().is_err());
+
+    let text = std::fs::read_to_string(dir.join("clock.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let samples: Vec<u64> = lines
+        .iter()
+        .map(|l| l["sample"].as_u64().unwrap())
+        .collect();
+    // At most one line for each sample received, and the one at the end.
+    assert!(samples.len() <= 41, "{} lines", samples.len());
+    assert_eq!(samples[0], 0);
+    assert_eq!(*samples.last().unwrap(), 39 * 30000 + 1);
+    assert!(samples.windows(2).all(|w| w[0] < w[1]));
+    // Every line but the last is at a sample that arrived: n x 30000.
+    for &sample in &samples[..samples.len() - 1] {
+        assert_eq!(sample % 30000, 0, "line at lost sample {sample}");
+    }
+    let times: Vec<f64> = lines
+        .iter()
+        .map(|l| l["unix_time"].as_f64().unwrap())
+        .collect();
+    assert!(times.windows(2).all(|w| w[0] <= w[1]));
+
+    let rec = open_eno::replay::read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 40);
+    let replay = open_eno::replay::replay(&dir, false, 25).unwrap();
+    assert!(replay.clock_error().is_none());
+    assert_eq!(replay.map(|c| c.data.len()).sum::<usize>(), 40);
+}
+
+#[test]
+fn a_clock_line_due_at_a_lost_sample_goes_to_the_next_sample_received() {
+    // Packets 249..252 of the stream are missing, so sample 250, where the
+    // second clock line belongs, never arrived: the line is at 252.
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut input = bytes[..worn_at(249)].to_vec();
+    input.extend_from_slice(&bytes[worn_at(252)..worn_at(1100)]);
+    let dir = TempDir::new("record-clock-shift");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    for (i, piece) in input.chunks(400).enumerate() {
+        writer.write(piece, STARTED + 1.0 + 0.08 * i as f64);
+    }
+    let meta = writer.close().unwrap();
+    assert_eq!((meta.samples, meta.lost), (1100, 3));
+    let text = std::fs::read_to_string(dir.join("clock.jsonl")).unwrap();
+    let samples: Vec<u64> = text
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).unwrap()["sample"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(samples, [0, 252, 500, 750, 1000, 1100]);
+}
+
+/// Everything under `dir`, as sorted (relative path, contents) pairs;
+/// directories have `None`. Links are not followed.
+fn tree(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Option<Vec<u8>>)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            if path.symlink_metadata().unwrap().is_dir() {
+                out.push((name, None));
+                walk(root, &path, out);
+            } else {
+                out.push((name, Some(std::fs::read(&path).unwrap())));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn a_directory_named_like_a_temporary_file_is_left_alone_and_the_recording_closes() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("record-tmp-dirs");
+
+    // One in the way before the recording is created: an empty directory.
+    std::fs::create_dir(dir.join("meta.json.tmp")).unwrap();
+    let mut writer = RecordingWriter::create(&dir, Some("P01"), STARTED).unwrap();
+    assert_eq!(read_meta(&dir)["finished"], false);
+    assert!(dir.join("meta.json.tmp").is_dir());
+
+    // And before it is closed: directories with something in them.
+    writer.write(&input, STARTED + 1.0);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        let inside = dir.join(name).join("inner");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("kept.txt"), name.as_bytes()).unwrap();
+    }
+    let before = [
+        tree(&dir.join("meta.json.tmp")),
+        tree(&dir.join("recording.bdf.tmp")),
+    ];
+    assert_eq!(before[0].len(), 2);
+
+    let closed = writer.close().unwrap();
+    assert!(closed.finished);
+    assert_eq!(closed.samples, 1409);
+    assert_eq!(closed.bdf_not_written, None);
+    let on_disk: Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap())
+        .expect("meta.json is whole");
+    assert_eq!(on_disk, closed);
+    assert_eq!(
+        common::bdf::read_bdf(&dir.join("recording.bdf")).real_len(250.0),
+        1409
+    );
+
+    // The directories and what they hold are as they were, and nothing else
+    // was left behind.
+    let after = [
+        tree(&dir.join("meta.json.tmp")),
+        tree(&dir.join("recording.bdf.tmp")),
+    ];
+    assert_eq!(after, before);
+    let mut names: Vec<String> = std::fs::read_dir(&*dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "clock.jsonl",
+            "markers.jsonl",
+            "meta.json",
+            "meta.json.tmp",
+            "raw.bin",
+            "recording.bdf",
+            "recording.bdf.tmp"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_directory_named_like_a_temporary_file_is_removed_not_entered() {
+    let input = fixture("start_6s.bin");
+    let dir = TempDir::new("record-tmp-dir-links");
+    let outside = TempDir::new("record-tmp-dir-links-outside");
+    std::fs::write(outside.join("kept.txt"), b"keep me").unwrap();
+    let before = tree(&outside);
+
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&input, STARTED + 1.0);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        std::os::unix::fs::symlink(&*outside, dir.join(name)).unwrap();
+    }
+    let closed = writer.close().unwrap();
+    assert!(read_meta(&dir)["finished"] == true);
+    assert_eq!(closed.bdf_not_written, None);
+    assert!(dir.join("recording.bdf").is_file());
+    assert_eq!(tree(&outside), before);
+    for name in ["meta.json.tmp", "recording.bdf.tmp"] {
+        assert!(dir.join(name).symlink_metadata().is_err(), "{name} left");
+    }
+}

@@ -32,6 +32,7 @@ So the counter restarts at 0 at the start of a stream and the first 5 packets of
 - After sample 0 a packet is accepted only with tags exactly 0x10, 0x11, 0x12, 0x13. This is stricter than the app's rule; all 11,407 ordinary packets seen live have those tags.
 - A packet with any other tag pattern counts as a framing error. The decoder searches for the next `bS`, and the samples it skipped are reported as lost by the counter.
 - Lost samples are counted from counter gaps after sample 0 only, so the restart of the counter at the start of a stream is not reported as a loss.
+- The gap is the step of the counter less 1, modulo 65,536. A counter equal to the one before it is therefore counted as 65,535 lost samples, and a counter that goes back by `k` as 65,535 - `k`. With a 16-bit counter these cannot be told from a real loss of that length. What the headset does in such a case has not been observed.
 - A sample is converted to microvolts as count x 5 / 2^23 / 100 x 10^6.
 
 ## Not ready

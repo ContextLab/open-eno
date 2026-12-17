@@ -3,14 +3,21 @@
 //! The folder holds `raw.bin` (every byte passed to [`RecordingWriter::write`],
 //! exactly as received), `meta.json` ([`Meta`]), `markers.jsonl` (one
 //! [`Marker`] per line), `clock.jsonl` (about one `{"sample", "unix_time"}`
-//! line a second) and `recording.bdf`, the BDF+ export that `close` derives from
-//! the other files ([`crate::bdf`]); a recording with no samples has none.
+//! line a second, only for samples that arrived) and `recording.bdf`, the BDF+ export that `close` derives from
+//! the other files ([`crate::bdf`]); a recording with no samples has none,
+//! nor has one with more lost samples than the export allows
+//! ([`crate::bdf::TooManyLost`]).
+//! A closed recording without the export gives the reason in `meta.json`
+//! ([`Meta::bdf_not_written`]).
 //! `raw.bin` with `meta.json` is the source of truth; the rest is derived.
 //!
 //! `raw.bin`, `markers.jsonl` and `clock.jsonl` are written on every call, so a
 //! crash loses at most the call in progress. `meta.json` says
 //! `"finished": false` from the start and is rewritten by
-//! [`RecordingWriter::close`]. A folder that already holds any of the five
+//! [`RecordingWriter::close`]; it and `recording.bdf` are written under a
+//! temporary name (`<name>.tmp`, or `<name>.1.tmp` and so on when a directory
+//! is in the way), created new and renamed, so never through a symbolic
+//! link. A folder that already holds any of the five
 //! files is refused with [`io::ErrorKind::AlreadyExists`], and nothing in it
 //! is changed.
 //!
@@ -21,12 +28,13 @@
 //! sample the decoder emits from `raw.bin`, the same index
 //! [`crate::replay`] gives; lost samples count.
 
-use crate::bdf::write_bdf;
+use crate::bdf::write_bdf_to;
 use crate::packet::{Decoder, Event, CHANNELS, MICROVOLTS_PER_COUNT, SAMPLE_RATE};
 use crate::replay::{read_recording, ReadError};
 use crate::timing::ClockModel;
+use crate::whole::{create_new, write_whole};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -38,6 +46,9 @@ pub const FILES: [&str; 5] = [
     "clock.jsonl",
     "recording.bdf",
 ];
+
+/// [`Meta::bdf_not_written`] of a recording that was closed with no samples.
+pub const NO_SAMPLES: &str = "the recording has no samples";
 
 /// Value of [`Meta::format`].
 pub const FORMAT: &str = "open-eno-recording";
@@ -63,6 +74,12 @@ pub struct Meta {
     /// Samples lost, from counter gaps.
     pub lost: u64,
     pub library_version: String,
+    /// Why the folder has no `recording.bdf`, set by `close`: the text of the
+    /// error `close` returned for the export, or that the recording has no
+    /// samples. `None` when the file was written, in a recording that was
+    /// never closed, and in one written before this field existed.
+    #[serde(default)]
+    pub bdf_not_written: Option<String>,
 }
 
 impl Meta {
@@ -80,6 +97,7 @@ impl Meta {
             samples: 0,
             lost: 0,
             library_version: env!("CARGO_PKG_VERSION").to_string(),
+            bdf_not_written: None,
         }
     }
 }
@@ -104,14 +122,7 @@ pub struct ClockPoint {
 
 fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
     let text = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
-    let tmp = dir.join("meta.json.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, dir.join("meta.json"))
-}
-
-/// Create `path`, failing if it exists.
-fn create_new(path: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
+    write_whole(&dir.join("meta.json"), |mut file| file.write_all(&text))
 }
 
 /// Writes a recording folder from the bytes of a live stream.
@@ -213,18 +224,21 @@ impl RecordingWriter {
         if events.is_empty() || !received_at.is_finite() {
             return;
         }
-        let end = self.decoder.samples();
+        // A line at the first sample and then at every `step`-th position.
+        // Only a sample that arrived gets a line: when the position a line
+        // is due at was lost, the line goes to the next sample received, and
+        // the ones after it stay on the multiples of `step`. So the lines
+        // number at most one for each sample received, whatever the packet
+        // counters say was lost in between.
         let step = SAMPLE_RATE as u64;
-        let mut next = match self.next_clock_line {
-            Some(next) => next,
-            None => {
-                self.write_clock(0);
-                step
+        let mut next = self.next_clock_line.unwrap_or(0);
+        for event in events {
+            if let Event::Sample(s) = event {
+                if s.index >= next {
+                    self.write_clock(s.index);
+                    next = (s.index / step + 1) * step;
+                }
             }
-        };
-        while next < end {
-            self.write_clock(next);
-            next += step;
         }
         self.next_clock_line = Some(next);
     }
@@ -264,9 +278,15 @@ impl RecordingWriter {
     }
 
     /// Write the last clock line, rewrite `meta.json` with `finished: true`,
-    /// write `recording.bdf` (not for a recording with no samples) and return the
-    /// metadata. If the export fails the
-    /// other files stay as written and the error is returned. A write error from earlier calls is returned first, before
+    /// write `recording.bdf` (not for a recording with no samples) and return
+    /// the metadata.
+    ///
+    /// If the export fails, or is refused because the recording counts more
+    /// lost samples than an export allows ([`crate::bdf::TooManyLost`]), the
+    /// recording is closed all the same: the other files stay as written,
+    /// `meta.json` has `finished: true` and the error's text in
+    /// `bdf_not_written` ([`Meta::bdf_not_written`]), and the error is
+    /// returned. A write error from earlier calls is returned first, before
     /// anything else is written.
     pub fn close(mut self) -> io::Result<Meta> {
         // A recording that started part-way through the stream and ended
@@ -284,10 +304,18 @@ impl RecordingWriter {
         self.meta.finished = true;
         self.meta.samples = end;
         self.meta.lost = self.decoder.lost();
-        write_meta(&self.dir, &self.meta)?;
         // A recording without samples has nothing to export.
+        self.meta.bdf_not_written = (end == 0).then(|| NO_SAMPLES.to_string());
+        write_meta(&self.dir, &self.meta)?;
         if end > 0 {
-            self.export_bdf()?;
+            if let Err(e) = self.export_bdf() {
+                // The folder is finished without the export: say why in it.
+                // The export's error is the one returned, also if this
+                // second write of `meta.json` fails (the first one stands).
+                self.meta.bdf_not_written = Some(e.to_string());
+                let _ = write_meta(&self.dir, &self.meta);
+                return Err(e);
+            }
         }
         Ok(self.meta)
     }
@@ -300,12 +328,8 @@ impl RecordingWriter {
             ReadError::Io(e) => e,
             other => io::Error::other(other),
         })?;
-        let tmp = self.dir.join("recording.bdf.tmp");
-        let result =
-            write_bdf(&tmp, &rec).and_then(|()| fs::rename(&tmp, self.dir.join("recording.bdf")));
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        write_whole(&self.dir.join("recording.bdf"), |file| {
+            write_bdf_to(file, &rec)
+        })
     }
 }
