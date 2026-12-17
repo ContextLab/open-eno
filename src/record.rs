@@ -3,7 +3,7 @@
 //! The folder holds `raw.bin` (every byte passed to [`RecordingWriter::write`],
 //! exactly as received), `meta.json` ([`Meta`]), `markers.jsonl` (one
 //! [`Marker`] per line), `clock.jsonl` (about one `{"sample", "unix_time"}`
-//! line a second) and `recording.bdf`, the BDF+ export that `close` derives from
+//! line a second, only for samples that arrived) and `recording.bdf`, the BDF+ export that `close` derives from
 //! the other files ([`crate::bdf`]); a recording with no samples has none,
 //! nor has one with more lost samples than the export allows
 //! ([`crate::bdf::TooManyLost`]).
@@ -240,18 +240,21 @@ impl RecordingWriter {
         if events.is_empty() || !received_at.is_finite() {
             return;
         }
-        let end = self.decoder.samples();
+        // A line at the first sample and then at every `step`-th position.
+        // Only a sample that arrived gets a line: when the position a line
+        // is due at was lost, the line goes to the next sample received, and
+        // the ones after it stay on the multiples of `step`. So the lines
+        // number at most one for each sample received, whatever the packet
+        // counters say was lost in between.
         let step = SAMPLE_RATE as u64;
-        let mut next = match self.next_clock_line {
-            Some(next) => next,
-            None => {
-                self.write_clock(0);
-                step
+        let mut next = self.next_clock_line.unwrap_or(0);
+        for event in events {
+            if let Event::Sample(s) = event {
+                if s.index >= next {
+                    self.write_clock(s.index);
+                    next = (s.index / step + 1) * step;
+                }
             }
-        };
-        while next < end {
-            self.write_clock(next);
-            next += step;
         }
         self.next_clock_line = Some(next);
     }

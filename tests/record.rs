@@ -316,3 +316,80 @@ fn a_symlink_named_like_a_temporary_file_is_not_followed() {
         assert!(dir.join(name).symlink_metadata().is_err(), "{name} left");
     }
 }
+
+#[test]
+fn clock_jsonl_has_no_lines_for_lost_samples() {
+    // 40 real packets with counters 30000 apart: 1,170,001 sample positions,
+    // 40 of them received. A line for every 250 positions would be 4681
+    // lines from 800 bytes.
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut input = Vec::new();
+    for n in 0..40usize {
+        let mut packet = bytes[worn_at(n)..worn_at(n + 1)].to_vec();
+        packet[2..4].copy_from_slice(&((n as u32 * 30000 % 65536) as u16).to_be_bytes());
+        input.extend_from_slice(&packet);
+    }
+    let dir = TempDir::new("record-clock-gaps");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    for (i, piece) in input.chunks(100).enumerate() {
+        writer.write(piece, STARTED + 1.0 + 0.02 * i as f64);
+    }
+    // The export is refused (too many lost samples); the clock file is whole.
+    assert!(writer.close().is_err());
+
+    let text = std::fs::read_to_string(dir.join("clock.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let samples: Vec<u64> = lines
+        .iter()
+        .map(|l| l["sample"].as_u64().unwrap())
+        .collect();
+    // At most one line for each sample received, and the one at the end.
+    assert!(samples.len() <= 41, "{} lines", samples.len());
+    assert_eq!(samples[0], 0);
+    assert_eq!(*samples.last().unwrap(), 39 * 30000 + 1);
+    assert!(samples.windows(2).all(|w| w[0] < w[1]));
+    // Every line but the last is at a sample that arrived: n x 30000.
+    for &sample in &samples[..samples.len() - 1] {
+        assert_eq!(sample % 30000, 0, "line at lost sample {sample}");
+    }
+    let times: Vec<f64> = lines
+        .iter()
+        .map(|l| l["unix_time"].as_f64().unwrap())
+        .collect();
+    assert!(times.windows(2).all(|w| w[0] <= w[1]));
+
+    let rec = open_eno::replay::read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 40);
+    let replay = open_eno::replay::replay(&dir, false, 25).unwrap();
+    assert!(replay.clock_error().is_none());
+    assert_eq!(replay.map(|c| c.data.len()).sum::<usize>(), 40);
+}
+
+#[test]
+fn a_clock_line_due_at_a_lost_sample_goes_to_the_next_sample_received() {
+    // Packets 249..252 of the stream are missing, so sample 250, where the
+    // second clock line belongs, never arrived: the line is at 252.
+    let bytes = fixture("worn_cues_40s.bin");
+    let mut input = bytes[..worn_at(249)].to_vec();
+    input.extend_from_slice(&bytes[worn_at(252)..worn_at(1100)]);
+    let dir = TempDir::new("record-clock-shift");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    for (i, piece) in input.chunks(400).enumerate() {
+        writer.write(piece, STARTED + 1.0 + 0.08 * i as f64);
+    }
+    let meta = writer.close().unwrap();
+    assert_eq!((meta.samples, meta.lost), (1100, 3));
+    let text = std::fs::read_to_string(dir.join("clock.jsonl")).unwrap();
+    let samples: Vec<u64> = text
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).unwrap()["sample"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(samples, [0, 252, 500, 750, 1000, 1100]);
+}

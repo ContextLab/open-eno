@@ -17,7 +17,9 @@
 //! Notes on behavior:
 //! * Samples are written by position. Lost samples repeat the previous sample
 //!   (zeros if there is none) and are annotated `lost <n>` at the first lost
-//!   sample.
+//!   sample. Several runs of lost samples that start in one record share one
+//!   annotation, `lost <n> in <m> gaps`, at the first lost sample of the
+//!   first run; `n` is their sum.
 //! * Markers become annotations at `sample / sample_rate` seconds.
 //! * A last record that is not full is padded by repeating the last sample
 //!   and annotated `padding` at the first padded sample.
@@ -32,6 +34,8 @@
 //!   is refused with [`TooManyLost`] and no file is created: the lost count
 //!   comes from the packet counter, which is device data, and every lost
 //!   position takes room in the file.
+//! * A recording that would need more records than [`record_limit`] allows
+//!   is refused with [`TooManyRecords`] and no file is created.
 //! * Labels are limited to [`MAX_LABEL_BYTES`] bytes (cut at a character
 //!   boundary) and the control bytes 0x00, 0x14 and 0x15 become spaces.
 //! * The header start time is the whole second of `started_unix` in UTC.
@@ -100,6 +104,72 @@ impl fmt::Display for TooManyLost {
 }
 
 impl std::error::Error for TooManyLost {}
+
+/// The most one-second records an export of `received` samples and `markers`
+/// markers may have, at `spr` samples a record:
+/// `ceil(received x (1 + LOST_PER_RECEIVED) / spr) + LOST_SECONDS_ALLOWED +
+/// markers + 2`. The first two terms are the records the sample positions
+/// fill when the lost samples are at their limit ([`TooManyLost`]). Each
+/// marker is allowed one more record, because a label of
+/// [`MAX_LABEL_BYTES`] bytes leaves no room for a second one in a record's
+/// annotation block; the last two are for the `padding` annotation and for
+/// rounding. Lost samples get at most one annotation in a record, which
+/// always has room for it, so they are allowed none.
+pub fn record_limit(received: u64, markers: u64, spr: u64) -> u64 {
+    received
+        .saturating_mul(1 + LOST_PER_RECEIVED)
+        .div_ceil(spr.max(1))
+        .saturating_add(LOST_SECONDS_ALLOWED)
+        .saturating_add(markers)
+        .saturating_add(2)
+}
+
+/// Why an export was refused: it would have more records than
+/// [`record_limit`] allows for what the recording holds. Carried inside the
+/// [`io::Error`] ([`io::ErrorKind::InvalidData`]) like [`TooManyLost`]. The
+/// check is made on the number of records the file would really have, after
+/// the annotations have been laid out and before any file is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooManyRecords {
+    /// One-second records the file would have.
+    pub records: u64,
+    /// The most it may have ([`record_limit`]).
+    pub limit: u64,
+    /// Samples received.
+    pub received: u64,
+    /// Markers in the recording.
+    pub markers: u64,
+}
+
+impl fmt::Display for TooManyRecords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "recording.bdf was not written: it would have {} one-second records, more than \
+             the {} an export of {} samples received and {} markers allows; the recording \
+             itself is complete",
+            self.records, self.limit, self.received, self.markers
+        )
+    }
+}
+
+impl std::error::Error for TooManyRecords {}
+
+fn check_records(records: u64, received: u64, markers: u64, spr: u64) -> io::Result<()> {
+    let limit = record_limit(received, markers, spr);
+    if records <= limit {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        TooManyRecords {
+            records,
+            limit,
+            received,
+            markers,
+        },
+    ))
+}
 
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -223,6 +293,33 @@ fn for_each_block(
     Ok(k)
 }
 
+/// The annotations for the lost runs (sorted, as [`check_positions`] has
+/// checked): `lost <n>` at the first lost sample of a run, and, where several
+/// runs start in one record, a single `lost <n> in <m> gaps` at the first
+/// lost sample of the first of them, `n` being their sum. So no record gets
+/// more than one, however many gaps the packet counters report.
+fn lost_annotations(runs: &[(u64, u64)], spr: u64) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < runs.len() {
+        let (at, mut lost) = runs[i];
+        let mut gaps = 1u64;
+        i += 1;
+        while let Some(&(next, count)) = runs.get(i).filter(|r| r.0 / spr == at / spr) {
+            debug_assert!(next > at);
+            lost = lost.saturating_add(count);
+            gaps += 1;
+            i += 1;
+        }
+        out.push(if gaps == 1 {
+            (at, format!("lost {lost}"))
+        } else {
+            (at, format!("lost {lost} in {gaps} gaps"))
+        });
+    }
+    out
+}
+
 fn bad_data(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -310,8 +407,9 @@ impl<'a> Positions<'a> {
 
 /// Write `rec` as a BDF+ file at `path`, replacing any file there. Fails with
 /// `InvalidInput`, creating nothing, if the recording has no samples, and
-/// with `InvalidData` holding a [`TooManyLost`], creating nothing, if it
-/// counts more lost samples than an export allows. The
+/// with `InvalidData` holding a [`TooManyLost`] or a [`TooManyRecords`],
+/// creating nothing, if it counts more lost samples, or would need more
+/// records, than an export allows. The
 /// header's EEG range is +-46875 uV for +-7864320 counts, so a reader's
 /// microvolts are exactly count x `MICROVOLTS_PER_COUNT`; the stored values are
 /// the raw counts, and one beyond +-7864320 (a saturated input) is stored as
@@ -373,11 +471,7 @@ fn export<W: Write>(rec: &Recording, open: impl FnOnce() -> io::Result<W>) -> io
         .iter()
         .map(|m| (m.sample, clean_label(&m.label)))
         .collect();
-    pending.extend(
-        rec.lost_runs
-            .iter()
-            .map(|&(at, count)| (at, format!("lost {count}"))),
-    );
+    pending.extend(lost_annotations(&rec.lost_runs, spr as u64));
     pending.sort_by_key(|(sample, _)| *sample);
     let mut records = for_each_block(&pending, data_records, spr as u64, |_, _| Ok(()))?;
     if records.saturating_mul(spr as u64) > total {
@@ -385,6 +479,7 @@ fn export<W: Write>(rec: &Recording, open: impl FnOnce() -> io::Result<W>) -> io
         pending.sort_by_key(|(sample, _)| *sample);
         records = for_each_block(&pending, data_records, spr as u64, |_, _| Ok(()))?;
     }
+    check_records(records, received, rec.markers.len() as u64, spr as u64)?;
 
     let secs = meta.started_unix.floor() as i64;
     let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
@@ -475,4 +570,43 @@ fn export<W: Write>(rec: &Recording, open: impl FnOnce() -> io::Result<W>) -> io
         out.write_all(&bytes)
     })?;
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_limit_counts_positions_at_the_lost_limit_and_a_record_a_marker() {
+        // 1000 samples at 250 Hz: 11000 / 250 = 44, + 60 + 3 markers + 2.
+        assert_eq!(record_limit(1000, 3, 250), 109);
+        // Rounded up: 11 x 1 / 250 is one record.
+        assert_eq!(record_limit(1, 0, 250), 63);
+        assert_eq!(record_limit(0, 0, 250), 62);
+        assert_eq!(record_limit(u64::MAX, u64::MAX, 250), u64::MAX);
+    }
+
+    #[test]
+    fn a_record_count_over_the_limit_is_refused_with_the_numbers() {
+        assert!(check_records(109, 1000, 3, 250).is_ok());
+        let e = check_records(110, 1000, 3, 250).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        let refusal = e
+            .get_ref()
+            .and_then(|r| r.downcast_ref::<TooManyRecords>())
+            .unwrap();
+        assert_eq!(
+            *refusal,
+            TooManyRecords {
+                records: 110,
+                limit: 109,
+                received: 1000,
+                markers: 3
+            }
+        );
+        let text = e.to_string();
+        for number in ["110", "109", "1000", "3 markers"] {
+            assert!(text.contains(number), "{number} not in: {text}");
+        }
+    }
 }

@@ -607,3 +607,70 @@ fn lost_samples_at_the_limit_export_and_one_more_is_refused() {
     assert!(dir.join("recording.bdf").symlink_metadata().is_err());
     assert_eq!(read_recording(&dir).unwrap().data.len(), 300);
 }
+
+#[test]
+fn a_one_sample_gap_on_every_packet_exports_without_extra_records() {
+    // 1000 packets whose counters go up by 2: 999 gaps of one sample, 125 of
+    // them in every one-second record. One annotation each would need about
+    // 170 records beyond the 8 the 1999 positions fill.
+    let counters: Vec<u16> = (0..1000u16).map(|i| 2 * i).collect();
+    let input = packets_with_counters(&counters);
+    let dir = TempDir::new("bdf-gap-per-packet");
+    write_recording(&dir, &input);
+
+    let rec = read_recording(&dir).unwrap();
+    assert_eq!(rec.data.len(), 1000);
+    assert_eq!(rec.lost_runs.len(), 999);
+    assert!(rec.lost_runs.iter().all(|&(_, count)| count == 1));
+    assert_eq!(rec.meta.samples, 1999);
+    assert_eq!(std::fs::read(dir.join("raw.bin")).unwrap(), input);
+
+    let path = dir.join("recording.bdf");
+    assert_values(&path, &positions(&input));
+    let bdf = read_bdf(&path);
+    assert_eq!(bdf.records, 8);
+    assert!(bdf.records as u64 <= open_eno::bdf::record_limit(1000, 2, 250));
+    // Header of 6 x 256 bytes, then 8 records of 4 x 250 x 3 + 120 bytes.
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1536 + 8 * 3120);
+
+    // One summary annotation in each record, at the record's first lost
+    // sample; together they count every lost sample and every gap.
+    let lost: Vec<(f64, String)> = all_labels(&bdf)
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("lost "))
+        .collect();
+    assert_eq!(lost.len(), 8, "{lost:?}");
+    assert_eq!(lost[0], (0.004, "lost 125 in 125 gaps".to_string()));
+    assert_eq!(lost[7].1, "lost 124 in 124 gaps");
+    let mut samples = 0;
+    for (k, (onset, text)) in lost.iter().enumerate() {
+        let words: Vec<&str> = text.split(' ').collect();
+        assert_eq!(words.len(), 5, "{text}");
+        assert_eq!(words[1], words[3], "{text}");
+        samples += words[1].parse::<u64>().unwrap();
+        // The first lost position of record k is 250 k + 1.
+        assert!((onset - (250 * k + 1) as f64 / 250.0).abs() < 1e-9);
+    }
+    assert_eq!(samples, 999);
+    let markers: Vec<String> = all_labels(&bdf)
+        .into_iter()
+        .map(|(_, t)| t)
+        .filter(|t| !t.starts_with("lost "))
+        .collect();
+    assert_eq!(markers, ["first", "second", "padding"]);
+}
+
+#[test]
+fn lost_runs_in_different_records_keep_their_own_annotations() {
+    let dir = TempDir::new("bdf-separate-runs");
+    write_recording(&dir, &common::damaged_capture());
+    let labels = all_labels(&read_bdf(&dir.join("recording.bdf")));
+    let lost: Vec<&(f64, String)> = labels
+        .iter()
+        .filter(|(_, t)| t.starts_with("lost"))
+        .collect();
+    assert_eq!(
+        lost,
+        [&(4.0, "lost 3".to_string()), &(20.0, "lost 2".to_string())]
+    );
+}
