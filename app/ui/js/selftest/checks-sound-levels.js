@@ -6,7 +6,15 @@ import { loadWorklets } from "../sound/loader.js";
 import { SHIPPED } from "../sound/presets.js";
 import { defaultsFor, normalise } from "../sound/settings.js";
 import { db, stats } from "./measure.js";
-import { collect, framesToRender, inBatches, renderEngine, renderLayers, stretch } from "./render.js";
+import {
+  collect,
+  framesToRender,
+  inBatches,
+  postsToExpect,
+  renderEngine,
+  renderLayers,
+  stretch,
+} from "./render.js";
 import { expect, register } from "./run.js";
 
 const SR = 48000;
@@ -71,7 +79,7 @@ async function limiterAlone() {
   const buffer = await ctx.startRendering();
   const left = buffer.getChannelData(0);
   const right = buffer.getChannelData(1);
-  const level = (await levels.settled(frames / (128 * Math.round(SR / 128 / 4)))).at(-1);
+  const level = (await levels.settled(postsToExpect(frames, SR))).at(-1);
   // The non-numbers went in from 0.5 to 0.6 s and come out one look-ahead later.
   const ahead = Math.round(LOOKAHEAD_S * SR);
   const inside = (x) => x.subarray(0.5 * SR + ahead, 0.6 * SR + ahead);

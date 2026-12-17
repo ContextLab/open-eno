@@ -8,13 +8,18 @@ import { sleep } from "./run.js";
 const framesPerPost = (sampleRate) => 128 * Math.max(1, Math.round(sampleRate / 128 / 4));
 
 /**
- * The number of frames to render for `seconds`: a whole number of message periods, so that the
- * last message describes at least everything that is kept.
+ * The number of frames to render for `seconds`: enough message periods to cover them, and one
+ * more. A message posted in the very last block of a render was seen not to arrive (once in
+ * about ten runs), so the renders never rely on it: the messages before it already describe
+ * everything that is kept.
  */
 export function framesToRender(seconds, sampleRate) {
   const per = framesPerPost(sampleRate);
-  return Math.ceil(Math.round(seconds * sampleRate) / per) * per;
+  return (Math.ceil(Math.round(seconds * sampleRate) / per) + 1) * per;
 }
+
+/** How many messages a render of `frames` is sure to deliver: all but the last. */
+export const postsToExpect = (frames, sampleRate) => frames / framesPerPost(sampleRate) - 1;
 
 /** Collect a port's messages of `type`; `settled(count)` waits until `count` have arrived. */
 export function collect(port, type) {
@@ -28,7 +33,7 @@ export function collect(port, type) {
     if (messages.length < count) {
       throw new Error(`${messages.length} of ${count} "${type}" messages arrived from the processor`);
     }
-    return messages;
+    return messages.slice(0, count);
   };
   return { messages, settled };
 }
@@ -69,8 +74,8 @@ export async function renderLayers({
   const states = collect(node.port, "state");
   node.connect(ctx.destination, 0);
   const buffer = await ctx.startRendering();
-  await states.settled(frames / framesPerPost(sampleRate));
-  return { ...channels(buffer, seconds), states: states.messages, state: states.messages.at(-1), sampleRate };
+  const kept = await states.settled(postsToExpect(frames, sampleRate));
+  return { ...channels(buffer, seconds), states: kept, state: kept.at(-1), sampleRate };
 }
 
 /**
@@ -93,15 +98,15 @@ export async function renderEngine({
   const states = collect(engine.nodes.layers.port, "state");
   const levels = collect(engine.nodes.limiter.port, "level");
   const buffer = await ctx.startRendering();
-  const posts = frames / framesPerPost(sampleRate);
-  await states.settled(posts);
-  await levels.settled(posts);
+  const posts = postsToExpect(frames, sampleRate);
+  const keptStates = await states.settled(posts);
+  const keptLevels = await levels.settled(posts);
   return {
     ...channels(buffer, seconds),
-    states: states.messages,
-    state: states.messages.at(-1),
-    levels: levels.messages,
-    level: levels.messages.at(-1),
+    states: keptStates,
+    state: keptStates.at(-1),
+    levels: keptLevels,
+    level: keptLevels.at(-1),
     sampleRate,
   };
 }

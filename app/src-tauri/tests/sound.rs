@@ -195,3 +195,57 @@ fn the_same_seed_gives_the_same_sound() {
     assert!(r["engine_largest_difference"].as_f64().unwrap() <= 1e-6);
     assert!(r["other_seed_largest_difference"].as_f64().unwrap() > 0.01);
 }
+
+#[test]
+fn a_change_of_any_setting_makes_no_click() {
+    let r = &front().result("changes")["info"];
+    let cases = r["cases"].as_object().unwrap();
+    for name in [
+        "palette_warm_to_glass",
+        "key_2_to_7",
+        "scale_lydian_to_dorian",
+        "pad_register_0_to_1",
+        "tone_0_to_1",
+        "width_0_to_1",
+        "reverb_0_to_1",
+        "chord_seconds_24_to_8",
+        "melody_on_to_off",
+        "melody_off_to_on",
+        "pulse_off_to_soft",
+        "pulse_soft_to_off",
+        "beat_binaural_to_isochronic",
+        "beat_binaural_to_off",
+        "beat_hz_16_to_40",
+        "beat_level_0_to_1",
+        "bed_none_to_pink",
+        "bed_pink_to_ocean",
+        "bed_pink_to_none",
+        "bed_level_0_to_1",
+        "follow_0_to_1_at_c1",
+        "control_0_to_1",
+        "control_1_to_0",
+        "kind_focus_to_meditation",
+        "preset_deep_work_to_singing_bowls",
+        "volume_1_to_0",
+        "volume_0_to_1",
+        "mute",
+        "unmute",
+        "fade_to_0_in_2s",
+    ] {
+        let ratio = cases[name]["click_ratio"].as_f64().unwrap();
+        assert!(ratio <= 2.0, "{name}: {ratio}");
+    }
+    assert_eq!(cases.len(), 30);
+    // The measure does see a change made at once: the same render cut to zero at 5.0 s.
+    assert!(r["hard_cut_click_ratio"].as_f64().unwrap() > 10.0);
+    // After a mute the output is silent; after the unmute it is back.
+    assert!(r["mute_rms_300ms_after"].as_f64().unwrap() < 1e-4);
+    assert!(r["unmute_rms_ratio"].as_f64().unwrap() > 0.8);
+    // A slider dragged fast: tone sent 60 times a second from 0 to 1 over 3 s.
+    assert!(r["drag"]["largest_click_ratio"].as_f64().unwrap() <= 2.0);
+    assert!((r["drag"]["bright_at_end"].as_f64().unwrap() - 1.0).abs() < 0.02);
+    // The control value with no reading: sent null at 5 s after 1.0, it settles at 0.5 and stays.
+    assert!((r["no_reading"]["control_at_30s"].as_f64().unwrap() - 0.5).abs() < 0.01);
+    assert!(r["no_reading"]["control_at_6s"].as_f64().unwrap() > 0.8);
+    assert!(r["no_reading"]["largest_click_ratio"].as_f64().unwrap() <= 2.0);
+}

@@ -4,6 +4,7 @@ import { noteLoadFailure, run } from "./run.js";
 
 const MODULES = ["./checks-measure.js", "./checks-sound-rules.js", "./checks-sound-layers.js", "./checks-sound-more-layers.js",
   "./checks-sound-levels.js",
+  "./checks-sound-changes.js",
 ];
 
 for (const module of MODULES) {
