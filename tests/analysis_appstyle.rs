@@ -9,6 +9,7 @@ use open_eno::analysis::appstyle::{
     TRIM_SAMPLES, WINDOW_SAMPLES,
 };
 use open_eno::analysis::pipeline::{Analyzer, Config, Metrics};
+use open_eno::analysis::quality::Contact;
 use open_eno::analysis::spectrum::Complex;
 use open_eno::analysis::state::{SessionKind, State};
 use std::f64::consts::TAU;
@@ -255,6 +256,99 @@ fn no_value_without_a_whole_finite_window() {
     }
     assert_eq!(app.second(&same_ears), None);
     assert_eq!(app.second(&vec![[0.0; 4]; 2500]), None);
+}
+
+// Expected values from a separate numpy and scipy implementation of the
+// method (scipy.signal.sosfilt from zero state, forwards and backwards).
+#[test]
+fn an_offset_on_one_channel_leaves_a_start_up_transient() {
+    // 5000 µV added to C4 only. An offset on all four cancels in every
+    // derivation (`tones_give_their_shares`); this one stays in C4 − A2.
+    // The filter starts from zero state at both ends, so the step it sees
+    // there rings for longer than the half second that is trimmed, and the
+    // values move: focus by 0.015. A second implementation with another
+    // filter structure differed from these numbers by up to 3.2e-7.
+    let app = AppStyle::new();
+    let mut x = app_tones(10);
+    for row in &mut x {
+        row[2] += 5000.0;
+    }
+    let expected = [
+        0.178641385,
+        0.333365826,
+        0.376907373,
+        0.111085415,
+        0.884476797,
+        2.109854739,
+    ];
+    let values = app.second(&x).unwrap();
+    assert_values(&values, &expected, 1e-5, "C4 plus 5000");
+    assert!((values.focus.unwrap() - TONES[5]).abs() > 0.01);
+
+    // The derivation alone: 10 Hz at amplitude 10 and 20 Hz at 20 would
+    // give alpha 0.2 and beta 0.8; the transient adds a little to theta.
+    let c4_a2: Vec<f64> = x.iter().map(|row| row[2] - row[0]).collect();
+    let shares = app.shares(&c4_a2).unwrap();
+    assert_near(shares.theta, 0.002451511, 1e-5, "C4 − A2, theta");
+    assert_near(shares.alpha, 0.200097722, 1e-5, "C4 − A2, alpha");
+    assert_near(shares.beta, 0.797249631, 1e-5, "C4 − A2, beta");
+    assert_near(shares.gamma, 0.000201137, 1e-5, "C4 − A2, gamma");
+}
+
+// Expected values from the same separate implementation.
+#[test]
+fn a_flat_channel_beside_a_live_a2_still_gives_values() {
+    // C3 is 0.0 throughout and A2 is noise. The method has no rejection and
+    // looks at C3 − A2 only, which is then A2 turned over: it has a spread
+    // and shares like any other signal, so there are values. They say
+    // nothing about C3. Only the line knows that the sensor is off.
+    let app = AppStyle::new();
+    let flat_c3 = |n: usize| -> Vec<[f64; 4]> {
+        let mut x = white_noise(3, n);
+        for row in &mut x {
+            row[3] = 0.0;
+        }
+        x
+    };
+    let x = flat_c3(2500);
+    let expected = [
+        0.097491036,
+        0.112418641,
+        0.453761416,
+        0.336328908,
+        0.247748347,
+        4.654391172,
+    ];
+    assert_values(&app.second(&x).unwrap(), &expected, 1e-6, "C3 flat");
+
+    let c3_a2: Vec<f64> = x.iter().map(|row| row[3] - row[0]).collect();
+    let a2: Vec<f64> = x.iter().map(|row| row[0]).collect();
+    let (turned, plain) = (app.shares(&c3_a2).unwrap(), app.shares(&a2).unwrap());
+    assert_near(turned.theta, plain.theta, 1e-12, "theta");
+    assert_near(turned.alpha, plain.alpha, 1e-12, "alpha");
+    assert_near(turned.beta, plain.beta, 1e-12, "beta");
+    assert_near(turned.gamma, plain.gamma, 1e-12, "gamma");
+    assert_near(plain.theta, 0.091786662, 1e-6, "A2, theta");
+    assert_near(plain.gamma, 0.344617053, 1e-6, "A2, gamma");
+
+    // In the line the values are there, marked not clean, and give no
+    // label: the contact class of C3 is off in every segment.
+    let lines = run(SessionKind::Focus, &flat_c3(10000));
+    assert_eq!(lines.len(), 40);
+    for line in &lines {
+        let n = line.second;
+        assert_eq!(line.app.is_some(), n >= 10, "second {n}");
+        assert!(!line.app_clean, "second {n}");
+        assert_eq!(line.app_state, Some(State::NoReading), "second {n}");
+        if n >= 2 {
+            assert_eq!(line.contact.unwrap()[3], Contact::Off, "second {n}");
+        }
+    }
+    let first = at(&lines, 10).app.as_ref().unwrap();
+    assert_values(first, &expected, 1e-6, "second 10");
+    let last = at(&lines, 40).app.as_ref().unwrap();
+    assert_near(last.calm.unwrap(), 0.346380762, 1e-6, "second 40, calm");
+    assert_near(last.focus.unwrap(), 4.424560551, 1e-6, "second 40, focus");
 }
 
 #[test]

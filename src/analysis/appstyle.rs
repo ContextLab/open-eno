@@ -15,9 +15,17 @@
 //! over the beta share, the focus ratio the beta share over the theta share
 //! ([`AppValues`]).
 //!
-//! There is no baseline, nothing is smoothed beyond the 10 s window, and no
-//! part of a window is left out. [`score`] turns the ratios of a session
-//! into a number from 0 to 100.
+//! There is no baseline and nothing is smoothed beyond the 10 s window.
+//! Nothing is rejected for what the signal holds: all seven segments of
+//! every window are used. The only samples of a window that are not used
+//! are the [`TRIM_SAMPLES`] at each end of the filtered signal. [`score`]
+//! turns the ratios of a session into a number from 0 to 100.
+//!
+//! Four details are this project's choices, made where the description of
+//! the method it follows was not exact: which band a bin on a band edge
+//! belongs to ([`band_bins`]), the upper edge of gamma at 45 Hz
+//! ([`GAMMA_UPPER_HZ`]), a standard deviation that divides by `n − 1`, and
+//! that all seven segments are kept.
 
 use super::spectrum::{Complex, ALPHA, BETA, THETA};
 use super::{A1, A2, C3, C4};
@@ -39,7 +47,8 @@ pub const FFT_STEP_SAMPLES: usize = 250;
 pub const SECTIONS: usize = 12;
 /// The edges of the band-pass filter, in Hz.
 pub const PASS_BAND_HZ: (f64, f64) = (0.5, 45.0);
-/// The upper edge of the gamma band, in Hz.
+/// The upper edge of the gamma band, in Hz. This project's choice: the
+/// description of the method did not settle it.
 pub const GAMMA_UPPER_HZ: f64 = 45.0;
 /// The calm ratio counts towards its score at or above this level.
 pub const CALM_LEVEL: f64 = 1.3;
@@ -148,7 +157,8 @@ pub fn forward_backward(sections: &[Section; SECTIONS], x: &[f64]) -> Vec<f64> {
 /// bin in `f64`, not by multiplying, so it is not exactly a third of the
 /// bin's number. The sum for bin 24 comes out just below 8 and the sum for
 /// bin 90 just below 30: the 8 Hz bin counts as theta and the 30 Hz bin as
-/// beta.
+/// beta. Which band the edge bins belong to is this project's choice: the
+/// description of the method did not settle it.
 pub fn band_bins(lo_hz: f64, hi_hz: f64) -> Range<usize> {
     let step = SAMPLE_RATE_HZ / FFT_SAMPLES as f64;
     let (mut lo, mut hi) = (None, None);
@@ -224,6 +234,10 @@ impl AppStyle {
     /// `None` when there are not exactly that many samples, when the
     /// filtered signal has no spread (a constant derivation) or a spread
     /// that is not finite, and when the four bands together have no power.
+    ///
+    /// The standard deviation divides by `n − 1` and every segment is used;
+    /// both are this project's choices, which the description of the method
+    /// did not settle. The first cannot change a share.
     pub fn shares(&self, derivation: &[f64]) -> Option<Shares> {
         if derivation.len() != WINDOW_SAMPLES {
             return None;
