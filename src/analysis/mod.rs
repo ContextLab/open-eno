@@ -7,6 +7,7 @@
 
 pub mod filter;
 pub mod index;
+pub mod quality;
 pub mod spectrum;
 
 use serde::Serialize;
