@@ -1,5 +1,6 @@
 //! Signals with known answers for the analysis tests: sums of sine waves at
-//! the headset's 250 Hz sample rate, and the worn recording.
+//! the headset's 250 Hz sample rate, seeded noise with a lagged shared source,
+//! and the worn recording.
 
 use super::fixture;
 use open_eno::packet::{Decoder, Event};
@@ -51,4 +52,42 @@ pub fn worn() -> Vec<[f64; 4]> {
     }
     assert_eq!(data.len(), 9996);
     data
+}
+
+/// One draw from the standard normal distribution by the Box–Muller
+/// transform: with `u1` and `u2` two successive values of
+/// `(next_u64() >> 11) / 2⁵³`, the value is `sqrt(−2 ln(1 − u1)) cos(2π u2)`.
+#[cfg(feature = "analysis")]
+pub fn gaussian(rng: &mut open_eno::analysis::links::SplitMix64) -> f64 {
+    let mut uniform = || (rng.next_u64() >> 11) as f64 / 9007199254740992.0;
+    let u1: f64 = uniform();
+    let u2: f64 = uniform();
+    (-2.0 * (1.0 - u1).ln()).sqrt() * (TAU * u2).cos()
+}
+
+/// `n` rows of noise with a shared source. Channels 0 and 3 hold the source
+/// at the same time, channel 1 holds it 6 samples (24 ms) later, and channel
+/// 2 holds none of it; each channel also has noise of its own.
+///
+/// With one generator seeded with `seed`, `g[r][c]` is filled with
+/// [`gaussian`] values for `r` in `0..n + 6` and `c` in `0..5`, row by row.
+/// Row `t` is `[g[t+6][0] + g[t+6][1], g[t][0] + g[t+6][2], g[t+6][3],
+/// g[t+6][0] + g[t+6][4]]`.
+#[cfg(feature = "analysis")]
+pub fn lagged_noise(seed: u64, n: usize) -> Vec<[f64; 4]> {
+    let mut rng = open_eno::analysis::links::SplitMix64::new(seed);
+    let g: Vec<[f64; 5]> = (0..n + 6)
+        .map(|_| std::array::from_fn(|_| gaussian(&mut rng)))
+        .collect();
+    (0..n)
+        .map(|t| {
+            let late = &g[t + 6];
+            [
+                late[0] + late[1],
+                g[t][0] + late[2],
+                late[3],
+                late[0] + late[4],
+            ]
+        })
+        .collect()
 }
