@@ -6,6 +6,7 @@
 //! cancels.
 
 pub mod filter;
+pub mod index;
 pub mod spectrum;
 
 use serde::Serialize;
