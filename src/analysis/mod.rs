@@ -8,6 +8,7 @@
 //! [`pipeline::Analyzer`] puts the parts together and gives one line of
 //! results for each second of a stream.
 
+pub mod areas;
 pub mod filter;
 pub mod index;
 pub mod links;

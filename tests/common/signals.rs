@@ -1,7 +1,7 @@
 //! Signals with known answers for the analysis tests: sums of sine waves at
-//! the headset's 250 Hz sample rate, seeded noise with a lagged shared source,
-//! two four-channel signals for the per-second analyzer, and the worn
-//! recording.
+//! the headset's 250 Hz sample rate, a sensor pattern carrying such a sum,
+//! seeded noise with a lagged shared source, two four-channel signals for the
+//! per-second analyzer, and the worn recording.
 
 use super::fixture;
 use open_eno::packet::{Decoder, Event};
@@ -29,6 +29,25 @@ pub fn rows(a2: &[f64], a1: &[f64], c4: &[f64], c3: &[f64]) -> Vec<[f64; 4]> {
     );
     (0..a2.len())
         .map(|i| [a2[i], a1[i], c4[i], c3[i]])
+        .collect()
+}
+
+/// `n` rows in which every channel holds the same sum of sine waves, each
+/// scaled by its entry of `pattern`: row `i` is
+/// `pattern[c] * tone(parts, 0.0, n)[i]` for each channel `c`.
+pub fn planted(pattern: &[f64; 4], parts: &[(f64, f64)], n: usize) -> Vec<[f64; 4]> {
+    tone(parts, 0.0, n)
+        .into_iter()
+        .map(|v| pattern.map(|p| p * v))
+        .collect()
+}
+
+/// The sum of two four-channel signals of equal length, sample by sample.
+pub fn add(a: &[[f64; 4]], b: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    assert_eq!(a.len(), b.len(), "the two signals differ in length");
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| std::array::from_fn(|c| x[c] + y[c]))
         .collect()
 }
 
