@@ -168,6 +168,41 @@ These indices are conventions from the literature applied to four dry sensors. T
 has to say what was computed and not that a mental state was measured. The exact sentences shown
 to users are for the owner to approve.
 
+**Amended 2026-12-17 (owner's decisions of that day).** Where this differs from the bullets
+above, this holds. The details and the evidence are in the stage 2 plan, Tasks 9 and 10.
+
+- **Two measures, the app-style one first.** The app computes and saves both, every second. Its
+  default scores follow the method of the vendor's app, so that the owner's sessions can be
+  compared with it: a 10 s window moved by 1 s, A1, C4 and C3 each against A2, a zero-phase
+  0.5 to 45 Hz band-pass, relative power in theta, alpha, beta and 30 to 45 Hz averaged over the
+  three; calm is alpha over beta counted at or above 1.3, focus is beta over theta counted at or
+  above 0.4; the score is the rounded percentage of seconds at or above the level. It has no
+  baseline and rejects nothing. The method was checked against the vendor's Android app; it is
+  written here in our own words and built from scratch, and no code, asset or text of that app
+  is in the repository. The project's own baseline-relative measure is computed and saved beside
+  it and can be switched to.
+- **Contact and the app-style values.** They are computed whatever the contact and saved with
+  the contact classes and a flag saying whether the same 10 s was usable under this app's rule.
+  A live value or state is shown only from a window that was. A session score counted over
+  every second, as the vendor's method counts, is shown only together with the number of those
+  seconds that were not usable. **(builder's call)**
+- **The own measure, revised.** Beta for the index is 13 to 20 Hz, because activity above 20 Hz
+  at the scalp is mostly muscle; power from 30 to 45 Hz is a muscle level, and a second in which
+  it is more than twice its baseline level gets no state and stays out of the baseline. Focus is
+  the logarithm of beta over alpha plus theta; calm is the logit of alpha's share of 4 to 20 Hz
+  power, and is to be described as relative alpha. The baseline's median and spread come from
+  the same 10 s series the rule tests, and need 45 seconds that pass that gate.
+  **(builder's call)**
+- **State rule.** The owner has delegated it to the builder. The earlier starting numbers
+  labelled an hour of white noise as focused or calm 64 % of the time. The numbers are now:
+  on after 10 s at or above 3.5 baseline standard deviations, off after 5 s below 2.0, and a
+  state does not outlive more than 30 s without a reading. In simulation they label stationary
+  noise in under 5 % of the seconds of every session (about 0.1 % on average), and a sustained
+  tripling of the band's power is labelled within 20 s. They are provisional and stay in one
+  documented place. **(builder's call)**
+- **Saved lines.** The baseline is written once, in the line of the second it closes, and the
+  sensor links in the lines of the seconds they are computed, not repeated in every line.
+
 ## 7. Sound
 
 The sound engine is generated, not played from files: a pad or drone, an optional melody, an
@@ -376,6 +411,16 @@ session from the Log. CSV export writes one row per task stretch.
 5. Distribution: an app that others can open without warnings needs an Apple Developer signing
    identity and notarisation. That is the owner's account and decision. Until then the app is
    built locally.
+6. The two measures (added 2026-12-17). Not verified on the headset: whether its central sensors
+   show any alpha change between open and closed eyes (the one published test of a dry headphone
+   with these four sites, a different product referenced to Cz, found none at the central site,
+   <https://doi.org/10.3390/s24248108>); every number of the state rule and of the muscle gate,
+   which were chosen on simulated noise; and what size of change in a worn recording the rule
+   responds to. For the app-style scores: the exact band-edge bins and the upper edge of the
+   highest band could not be settled and are builder's choices; no score computed here has been
+   compared with one the vendor's app showed for the same session; and the method gives a
+   headset lying on a desk a calm score of 99 and white noise a focus score of 100, so its
+   numbers mean nothing without the contact flag.
 
 ## 14. Left to the builder
 
