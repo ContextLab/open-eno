@@ -1,5 +1,5 @@
 //! Spectra of 2 second segments and the power in the theta, alpha and beta
-//! bands.
+//! bands, and in the two bands the indices use beside them.
 //!
 //! A segment of [`SEGMENT_SAMPLES`] samples at 250 Hz is multiplied by a Hann
 //! window and transformed. Bin `k` is centred on `k / 2` Hz. Powers are in
@@ -23,6 +23,13 @@ pub const THETA: (f64, f64) = (4.0, 8.0);
 pub const ALPHA: (f64, f64) = (8.0, 13.0);
 /// Beta band, in Hz: from the first value up to but not including the second.
 pub const BETA: (f64, f64) = (13.0, 30.0);
+/// The lower part of beta, in Hz, which the indices use
+/// ([`super::index`]): from the first value up to but not including the
+/// second.
+pub const BETA_LOW: (f64, f64) = (13.0, 20.0);
+/// The band of the muscle level ([`super::index::muscle_level`]), in Hz:
+/// from the first value up to but not including the second.
+pub const MUSCLE: (f64, f64) = (30.0, 45.0);
 
 /// Sample rate of the headset, in Hz.
 const SAMPLE_RATE_HZ: f64 = 250.0;
@@ -94,24 +101,30 @@ pub fn bin_power(c: Complex<f64>) -> f64 {
     2.0 * c.norm_sqr() / (SEGMENT_SAMPLES as f64 * WINDOW_SQUARED_SUM)
 }
 
-/// Power in each band, in µV²: the sum of [`bin_power`] over the bins of the
-/// band.
+/// Power in one band given in Hz, in µV²: the sum of [`bin_power`] over
+/// [`band_bins`] of the band.
+///
+/// # Panics
+///
+/// Panics unless there are [`BINS`] coefficients.
+pub fn power_in(coefficients: &[Complex<f64>], band: (f64, f64)) -> f64 {
+    assert_eq!(coefficients.len(), BINS, "a spectrum is {BINS} bins");
+    coefficients[band_bins(band)]
+        .iter()
+        .map(|&c| bin_power(c))
+        .sum()
+}
+
+/// Power in each band, in µV²: [`power_in`] theta, alpha and beta.
 ///
 /// # Panics
 ///
 /// Panics unless there are [`BINS`] coefficients.
 pub fn band_power(coefficients: &[Complex<f64>]) -> Bands {
-    assert_eq!(coefficients.len(), BINS, "a spectrum is {BINS} bins");
-    let sum = |band| -> f64 {
-        coefficients[band_bins(band)]
-            .iter()
-            .map(|&c| bin_power(c))
-            .sum()
-    };
     Bands {
-        theta: sum(THETA),
-        alpha: sum(ALPHA),
-        beta: sum(BETA),
+        theta: power_in(coefficients, THETA),
+        alpha: power_in(coefficients, ALPHA),
+        beta: power_in(coefficients, BETA),
     }
 }
 

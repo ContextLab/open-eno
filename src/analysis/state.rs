@@ -3,7 +3,8 @@
 //! A label is the outcome of a rule applied to the focus index and the calm
 //! index (see [`super::index`]): whether each index has stayed above a level
 //! set from the session's own baseline. It names what the rule gave for
-//! those numbers; it is not a measurement of a mental state.
+//! those numbers; it is not a measurement of a mental state. The numbers of
+//! the rule ([`StateNumbers`]) are provisional.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +34,9 @@ pub enum State {
     NoReading,
 }
 
-/// The numbers of the state rule (see [`step_latch`]).
+/// The numbers of the state rule (see [`step_latch`]) and of what is given
+/// to it. All of them are provisional: they were chosen by simulation on
+/// noise and have not been tried on a worn headset.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct StateNumbers {
     /// The level, in baseline standard deviations, at or above which an
@@ -46,17 +49,30 @@ pub struct StateNumbers {
     pub leave_sd: f64,
     /// Seconds in a row below `leave_sd` that turn an index off.
     pub leave_hold_s: u32,
+    /// The most seconds in a row without a z that a latch is kept through.
+    pub max_gap_s: u32,
+    /// The muscle gate: a second whose power from 30 to 45 Hz is more than
+    /// this many times the baseline's median has no z, and such a second is
+    /// left out of the baseline.
+    pub muscle_factor: f64,
+    /// Fewest seconds that pass the muscle gate for the baseline to close.
+    pub min_baseline_values: usize,
 }
 
 impl Default for StateNumbers {
-    /// The starting numbers: on after 5 seconds at or above 1.0, off after
-    /// 5 seconds below 0.5.
+    /// The starting numbers: on after 10 seconds at or above 3.5, off after
+    /// 5 seconds below 2.0, a latch dropped after more than 30 seconds
+    /// without a z, a muscle gate at 2 times the baseline's median, and a
+    /// baseline of at least 45 values.
     fn default() -> Self {
         Self {
-            enter_sd: 1.0,
-            enter_hold_s: 5,
-            leave_sd: 0.5,
+            enter_sd: 3.5,
+            enter_hold_s: 10,
+            leave_sd: 2.0,
             leave_hold_s: 5,
+            max_gap_s: 30,
+            muscle_factor: 2.0,
+            min_baseline_values: 45,
         }
     }
 }
@@ -69,6 +85,8 @@ pub struct Latch {
     /// Seconds in a row the index has been on the other side of the level
     /// that would change `on`.
     pub run_s: u32,
+    /// Seconds in a row without a z.
+    pub quiet_s: u32,
 }
 
 /// The state rule for one index (focus or calm), called once a second after
@@ -76,21 +94,35 @@ pub struct Latch {
 ///
 /// `latch.on` says whether the index currently counts as "above its level".
 /// `latch.run_s` is how many seconds in a row the index has been on the
-/// other side of the level that would change that. `z` is this second's
-/// index as a distance from the session's baseline median, in baseline
-/// standard deviations; `None` means this second had no reading. Returns
-/// the latch after this second.
+/// other side of the level that would change that, and `latch.quiet_s` how
+/// many seconds in a row had no z. `z` is this second's index as a distance
+/// from the session's baseline median, in baseline standard deviations;
+/// `None` means this second had none. Returns the latch after this second.
 ///
-/// Starting numbers (`StateNumbers::default()`): turn on once `z` has been
-/// at or above `enter_sd` (1.0) for `enter_hold_s` (5) seconds in a row;
-/// turn off once `z` has been below `leave_sd` (0.5) for `leave_hold_s` (5)
-/// seconds in a row. Between the two levels nothing changes, which is what
-/// stops the state flickering.
+/// With a z: turn on once `z` has been at or above `enter_sd` (3.5) for
+/// `enter_hold_s` (10) seconds in a row; turn off once `z` has been below
+/// `leave_sd` (2.0) for `leave_hold_s` (5) seconds in a row. The count
+/// starts again at any second that is not counting. Between the two levels
+/// nothing changes, which is what stops the state flickering.
 ///
-/// The body is the builder's default, put in on 2026-12-17. The numbers and
-/// the logic remain the owner's to change (design, section 6, "State").
+/// Without a z: the latch stays as it was, so a short loss of signal does
+/// not end a state, but only for `max_gap_s` (30) seconds in a row. One
+/// more and the latch starts again from off.
+///
+/// The numbers (`StateNumbers::default()`) were chosen by simulation on
+/// noise: of 300 simulated hours each of white noise and of 1/f noise, no
+/// session had an index on for as much as 5 % of its seconds. They are
+/// provisional. No source in the literature gives such numbers and they
+/// have not been tried on a worn headset. The builder wrote this body on
+/// the owner's delegation, on 2026-12-17 (design, section 6, "State rule").
 pub fn step_latch(latch: Latch, z: Option<f64>, numbers: &StateNumbers) -> Latch {
-    let Some(z) = z else { return latch };
+    let Some(z) = z else {
+        let quiet_s = latch.quiet_s.saturating_add(1);
+        if quiet_s > numbers.max_gap_s {
+            return Latch::default();
+        }
+        return Latch { quiet_s, ..latch };
+    };
     let crossing = if latch.on {
         z < numbers.leave_sd
     } else {
@@ -100,6 +132,7 @@ pub fn step_latch(latch: Latch, z: Option<f64>, numbers: &StateNumbers) -> Latch
         return Latch {
             on: latch.on,
             run_s: 0,
+            quiet_s: 0,
         };
     }
     let needed = if latch.on {
@@ -111,11 +144,13 @@ pub fn step_latch(latch: Latch, z: Option<f64>, numbers: &StateNumbers) -> Latch
         Latch {
             on: !latch.on,
             run_s: 0,
+            quiet_s: 0,
         }
     } else {
         Latch {
             on: latch.on,
             run_s: latch.run_s + 1,
+            quiet_s: 0,
         }
     }
 }

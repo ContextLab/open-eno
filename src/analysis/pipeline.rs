@@ -14,13 +14,27 @@
 //!   segment in which a raw or filtered sample is not finite (NaN or
 //!   infinite) is not used either; its contact classes say off for that
 //!   sensor.
-//! - A second's band powers and indices are the mean over the usable
-//!   segments among the last 9, when at least 5 of them are usable.
-//! - The first seconds are the baseline. After it, the indices are given as
-//!   distances from the baseline's median and a state label follows from
-//!   the state rule ([`super::state`]).
+//! - A second's band powers are the mean over the usable segments among the
+//!   last 9, when at least 5 of them are usable. Its two indices and its
+//!   muscle level ([`super::index`]) are computed from the mean powers of
+//!   each central channel and then averaged over the two channels.
+//! - The first seconds are the baseline: the median and the standard
+//!   deviation of the two indices over those seconds, taken from the same
+//!   per-second values that are compared with them afterwards. A second
+//!   whose muscle level is above the median level of the collected seconds
+//!   by more than `ln(muscle_factor)` is left out, and the baseline closes
+//!   at the first second, from `baseline_seconds` on, at which
+//!   `min_baseline_values` seconds are left in. Its statistics are in the
+//!   line of that second and in no other.
+//! - After the baseline, each index is given as a distance from the
+//!   baseline's median (a z), and a state label follows from the state rule
+//!   ([`super::state`]). A second whose muscle level is above the
+//!   baseline's median level by more than `ln(muscle_factor)` has its
+//!   indices in the line and no z: for the rule it is a second without a
+//!   reading.
 //! - Every 5 seconds from second 40, the links ([`super::links`]) are
-//!   computed from the usable segments of the last 40 seconds.
+//!   computed from the usable segments of the last 40 seconds. They are in
+//!   the line of that second and in no other.
 //! - From second 10, the app-style values ([`super::appstyle`]) are computed
 //!   from the last 10 seconds of the samples as they came, not filtered.
 //!   They are there whatever the contact classes say, and only when none of
@@ -28,11 +42,15 @@
 //!   of the same 10 seconds were all usable.
 //!
 //! The lines are numbers computed from the four signals. They do not say
-//! what produced the signals.
+//! what produced the signals. The numbers of the state rule, of the muscle
+//! gate and of the baseline ([`StateNumbers`]) are provisional.
 
 use super::appstyle::{AppStyle, AppValues, CALM_LEVEL, FOCUS_LEVEL, WINDOW_SAMPLES};
 use super::filter::{Chain, Mains};
-use super::index::{baseline_stats, central_indices, BaselineStats};
+use super::index::{
+    baseline_stats, central_indices, index_bands, mean_index_bands, BaselineStats, IndexBands,
+    Indices,
+};
 use super::links::{links, Links, SegmentCoefficients, LINK_STEP_S, LINK_WINDOW_S};
 use super::quality::{classify, contact_features, segment_usable, Contact, Thresholds};
 use super::spectrum::{band_power, mean_bands, SegmentFft};
@@ -104,11 +122,15 @@ pub struct BandPower {
     pub central: [Bands; 2],
 }
 
-/// The statistics of the two indices over the baseline.
+/// The statistics of the baseline: of the two indices over the seconds that
+/// were left in, and the muscle level those seconds were chosen by.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Baseline {
     pub focus: BaselineStats,
     pub calm: BaselineStats,
+    /// The median muscle level of every second collected for the baseline,
+    /// those left out included.
+    pub muscle_median: f64,
 }
 
 /// The results for one second.
@@ -122,7 +144,8 @@ pub struct Metrics {
     /// when there is no such segment yet or it holds a lost sample.
     pub contact: Option<[Contact; 4]>,
     /// The mean band powers over the usable segments, or `None` when fewer
-    /// than 5 of the last 9 are usable or the indices have no value.
+    /// than 5 of the last 9 are usable or the indices have no value. Its
+    /// beta is 13 to 30 Hz; the indices use 13 to 20 Hz.
     pub band_power: Option<BandPower>,
     /// The app-style values of the last 10 seconds of samples as they came:
     /// `None` before second 10, when a sample of those 10 seconds was lost,
@@ -141,20 +164,26 @@ pub struct Metrics {
     pub focus: Option<f64>,
     /// The calm index of the central channels, when there is a reading.
     pub calm: Option<f64>,
+    /// The muscle level of the central channels, when there is a reading.
+    pub muscle: Option<f64>,
     /// Whether this second is part of the baseline.
     pub in_baseline: bool,
-    /// The statistics of the baseline, from the second at which it closed.
+    /// The statistics of the baseline, in the line of the second at which
+    /// it closed; `None` in every other line.
     pub baseline: Option<Baseline>,
     /// The focus index as a distance from the baseline's median, in the
-    /// baseline's standard deviations; after the baseline only.
+    /// baseline's standard deviations; after the baseline only, and `None`
+    /// in a second that the muscle gate leaves out.
     pub focus_z: Option<f64>,
     /// The calm index likewise.
     pub calm_z: Option<f64>,
     /// The label the state rule gives this second: `None` during the
-    /// baseline and in a record-only session.
+    /// baseline and in a record-only session, [`State::NoReading`] in a
+    /// second without a z.
     pub state: Option<State>,
-    /// The links computed most recently, or `None` before second 40 and
-    /// when the last computation had too few usable segments.
+    /// The links, in the line of a second at which they were computed
+    /// (every fifth from second 40) and had enough usable segments; `None`
+    /// in every other line. Whoever shows them keeps the last ones.
     pub links: Option<Links>,
 }
 
@@ -201,6 +230,9 @@ fn check_run(lost: u64) -> Result<(), AnalysisError> {
 /// What is kept of a usable segment.
 struct Usable {
     power: BandPower,
+    /// The powers the indices use, of the two central signals: from the
+    /// same transforms as `power.central`.
+    index: [IndexBands; 2],
     /// The transform of each filtered channel as it is, for the links.
     coefficients: SegmentCoefficients,
 }
@@ -237,14 +269,14 @@ pub struct Analyzer {
     app_rows: VecDeque<[f64; 4]>,
     /// The last segments, oldest first.
     segments: VecDeque<Segment>,
-    focus_values: Vec<f64>,
-    calm_values: Vec<f64>,
+    /// The indices and muscle level of each second collected while the
+    /// baseline is open.
+    baseline_values: Vec<Indices>,
     baseline: Option<Baseline>,
     /// Whether the second being made is still part of the baseline.
     baseline_open: bool,
     focus_latch: Latch,
     calm_latch: Latch,
-    links: Option<Links>,
     /// A chunk whose rows wait for the next call (see
     /// [`Analyzer::push_chunk`]). Its first row has index `next`.
     held: Option<Held>,
@@ -290,13 +322,11 @@ impl Analyzer {
             recent: VecDeque::with_capacity(SEGMENT_SAMPLES),
             app_rows: VecDeque::with_capacity(WINDOW_SAMPLES),
             segments: VecDeque::with_capacity(KEPT_SEGMENTS + 1),
-            focus_values: Vec::new(),
-            calm_values: Vec::new(),
+            baseline_values: Vec::new(),
             baseline: None,
             baseline_open: true,
             focus_latch: Latch::default(),
             calm_latch: Latch::default(),
-            links: None,
             held: None,
         }
     }
@@ -585,33 +615,42 @@ impl Analyzer {
         Segment {
             index,
             contact: Some(contact),
-            usable: usable.then(|| Usable {
-                power: BandPower {
-                    average_reference: std::array::from_fn(|d| bands(&reference_signals[d])),
-                    central: std::array::from_fn(|d| bands(&central_signals[d])),
-                },
-                coefficients: std::array::from_fn(|c| self.fft.coefficients(&filtered[c])),
+            usable: usable.then(|| {
+                let central: [Vec<_>; 2] =
+                    std::array::from_fn(|d| self.fft.coefficients(&central_signals[d]));
+                Usable {
+                    power: BandPower {
+                        average_reference: std::array::from_fn(|d| bands(&reference_signals[d])),
+                        central: std::array::from_fn(|d| band_power(&central[d])),
+                    },
+                    index: std::array::from_fn(|d| index_bands(&central[d])),
+                    coefficients: std::array::from_fn(|c| self.fft.coefficients(&filtered[c])),
+                }
             }),
         }
     }
 
     /// The mean band powers of the usable segments from `first` on, with
-    /// the two indices, when there are enough of them and the indices have
-    /// values.
-    fn reading(&self, first: u64) -> (usize, Option<(BandPower, f64, f64)>) {
-        let usable: Vec<&BandPower> = self
+    /// the two indices and the muscle level, when there are enough of them
+    /// and the three have values.
+    fn reading(&self, first: u64) -> (usize, Option<(BandPower, Indices)>) {
+        let usable: Vec<&Usable> = self
             .segments
             .iter()
             .filter(|s| s.index >= first)
-            .filter_map(|s| s.usable.as_ref().map(|u| &u.power))
+            .filter_map(|s| s.usable.as_ref())
             .collect();
         let count = usable.len();
         if count < MIN_USABLE_SEGMENTS {
             return (count, None);
         }
         let mean = |signal: &dyn Fn(&BandPower) -> Bands| -> Option<Bands> {
-            let each: Vec<Bands> = usable.iter().map(|p| signal(p)).collect();
+            let each: Vec<Bands> = usable.iter().map(|u| signal(&u.power)).collect();
             mean_bands(&each)
+        };
+        let index = |d: usize| -> Option<IndexBands> {
+            let each: Vec<IndexBands> = usable.iter().map(|u| u.index[d]).collect();
+            mean_index_bands(&each)
         };
         let reading = (|| {
             let power = BandPower {
@@ -623,10 +662,39 @@ impl Analyzer {
                 ],
                 central: [mean(&|p| p.central[0])?, mean(&|p| p.central[1])?],
             };
-            let (focus, calm) = central_indices(&power.central[0], &power.central[1])?;
-            Some((power, focus, calm))
+            let indices = central_indices(&index(0)?, &index(1)?)?;
+            Some((power, indices))
         })();
         (count, reading)
+    }
+
+    /// The baseline of the seconds collected so far, when enough of them
+    /// pass the muscle gate and both indices have statistics.
+    ///
+    /// The gate is set from the collected seconds themselves: those whose
+    /// muscle level is above the median level of all of them by more than
+    /// `ln(muscle_factor)` are left out. [`baseline_stats`] asks for
+    /// [`super::index::MIN_BASELINE_VALUES`] values whatever
+    /// `min_baseline_values` says.
+    fn close_baseline(&self) -> Option<Baseline> {
+        let levels: Vec<f64> = self.baseline_values.iter().map(|v| v.muscle).collect();
+        let muscle_median = median(&levels)?;
+        let limit = muscle_median + self.config.numbers.muscle_factor.ln();
+        let kept: Vec<&Indices> = self
+            .baseline_values
+            .iter()
+            .filter(|v| v.muscle <= limit)
+            .collect();
+        if kept.len() < self.config.numbers.min_baseline_values {
+            return None;
+        }
+        let focus: Vec<f64> = kept.iter().map(|v| v.focus).collect();
+        let calm: Vec<f64> = kept.iter().map(|v| v.calm).collect();
+        Some(Baseline {
+            focus: baseline_stats(&focus)?,
+            calm: baseline_stats(&calm)?,
+            muscle_median,
+        })
     }
 
     /// The line of the second that ends at the next index.
@@ -641,49 +709,51 @@ impl Analyzer {
         }
         let contact = self.segments.back().and_then(|s| s.contact);
         let (count, reading) = self.reading(n.saturating_sub(WINDOW_SEGMENTS + 1));
-        let (band_power, focus, calm) = match reading {
-            Some((power, focus, calm)) => (Some(power), Some(focus), Some(calm)),
-            None => (None, None, None),
+        let (band_power, indices) = match reading {
+            Some((power, indices)) => (Some(power), Some(indices)),
+            None => (None, None),
         };
 
         let in_baseline = self.baseline_open;
+        // The baseline, in the line of the second at which it closes.
+        let mut closed = None;
         let (mut focus_z, mut calm_z, mut state) = (None, None, None);
         if in_baseline {
-            if let (Some(focus), Some(calm)) = (focus, calm) {
-                self.focus_values.push(focus);
-                self.calm_values.push(calm);
-            }
+            self.baseline_values.extend(indices);
             if n >= u64::from(self.config.baseline_seconds) {
-                let stats =
-                    baseline_stats(&self.focus_values).zip(baseline_stats(&self.calm_values));
-                if let Some((focus, calm)) = stats {
-                    self.baseline = Some(Baseline { focus, calm });
+                closed = self.close_baseline();
+                if closed.is_some() {
+                    self.baseline.clone_from(&closed);
                     self.baseline_open = false;
-                    self.focus_values = Vec::new();
-                    self.calm_values = Vec::new();
+                    self.baseline_values = Vec::new();
                 }
             }
         } else if let Some(baseline) = &self.baseline {
-            focus_z = focus.map(|v| baseline.focus.z(v));
-            calm_z = calm.map(|v| baseline.calm.z(v));
+            // The muscle gate: a second above the limit has no z.
+            let limit = baseline.muscle_median + self.config.numbers.muscle_factor.ln();
+            let tested = indices.filter(|v| v.muscle <= limit);
+            focus_z = tested.map(|v| baseline.focus.z(v.focus));
+            calm_z = tested.map(|v| baseline.calm.z(v.calm));
             self.focus_latch = step_latch(self.focus_latch, focus_z, &self.config.numbers);
             self.calm_latch = step_latch(self.calm_latch, calm_z, &self.config.numbers);
             state = state_for(
                 self.config.kind,
-                focus.is_some(),
+                focus_z.is_some(),
                 self.focus_latch.on,
                 self.calm_latch.on,
             );
         }
 
-        if n >= LINK_WINDOW_S && n.is_multiple_of(LINK_STEP_S) {
+        let links = if n >= LINK_WINDOW_S && n.is_multiple_of(LINK_STEP_S) {
             let coefficients: Vec<SegmentCoefficients> = self
                 .segments
                 .iter()
                 .filter_map(|s| s.usable.as_ref().map(|u| u.coefficients.clone()))
                 .collect();
-            self.links = links(n, &coefficients, self.config.link_seed);
-        }
+            links(n, &coefficients, self.config.link_seed)
+        } else {
+            None
+        };
 
         // The rows kept are consecutive and end at the next index, so a full
         // window of them is the last 10 seconds with nothing lost.
@@ -712,14 +782,31 @@ impl Analyzer {
             app,
             app_clean,
             app_state,
-            focus,
-            calm,
+            focus: indices.map(|v| v.focus),
+            calm: indices.map(|v| v.calm),
+            muscle: indices.map(|v| v.muscle),
             in_baseline,
-            baseline: self.baseline.clone(),
+            baseline: closed,
             focus_z,
             calm_z,
             state,
-            links: self.links.clone(),
+            links,
         }
     }
+}
+
+/// The middle value of `values`, or the mean of the two middle values of an
+/// even count; `None` when there are none.
+fn median(values: &[f64]) -> Option<f64> {
+    let n = values.len();
+    if n == 0 {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    Some(if n.is_multiple_of(2) {
+        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+    } else {
+        sorted[n / 2]
+    })
 }

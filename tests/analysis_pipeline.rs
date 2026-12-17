@@ -65,9 +65,15 @@ fn assert_all_finite(lines: &[Metrics]) {
     for line in lines {
         let n = line.second;
         assert!(line.usable_fraction.is_finite(), "second {n}");
-        for value in [line.focus, line.calm, line.focus_z, line.calm_z]
-            .into_iter()
-            .flatten()
+        for value in [
+            line.focus,
+            line.calm,
+            line.muscle,
+            line.focus_z,
+            line.calm_z,
+        ]
+        .into_iter()
+        .flatten()
         {
             assert!(value.is_finite(), "second {n}: {value}");
         }
@@ -89,6 +95,7 @@ fn assert_all_finite(lines: &[Metrics]) {
             for stats in [baseline.focus, baseline.calm] {
                 assert!(stats.median.is_finite() && stats.sd.is_finite());
             }
+            assert!(baseline.muscle_median.is_finite(), "second {n}");
         }
         let json = serde_json::to_value(line).unwrap();
         assert!(json["usable_fraction"].is_number(), "second {n}");
@@ -129,6 +136,9 @@ fn a_new_config_has_the_documented_values() {
     assert_eq!(json["link_seed"], 0);
 }
 
+// The expected values are given to six places, as the others are; some of
+// them are the logarithm of 2 or of 10.
+#[allow(clippy::approx_constant)]
 #[test]
 fn a_steady_signal_gives_its_known_indices() {
     let lines = run(Config::new(SessionKind::RecordOnly), &steady(40));
@@ -144,8 +154,10 @@ fn a_steady_signal_gives_its_known_indices() {
         // Rule 7 gives the first links at second 40, the last line here.
         assert_eq!(line.links.is_some(), n == 40, "second {n}");
         if n >= 12 {
-            assert_near(line.focus.unwrap(), 1.099453, 1e-4, "focus");
-            assert_near(line.calm.unwrap(), 0.416799, 1e-4, "calm");
+            assert_near(line.focus.unwrap(), -2.250480, 1e-4, "focus");
+            assert_near(line.calm.unwrap(), 0.361337, 1e-4, "calm");
+            // Nothing lies between 30 and 45 Hz: the level is the floor.
+            assert_near(line.muscle.unwrap(), -2.302585, 1e-6, "muscle");
             let power = line.band_power.as_ref().unwrap();
             assert_near(power.central[1].alpha, 199.970, 0.01, "C3 alpha");
             assert_near(power.central[0].beta, 199.811, 0.01, "C4 beta");
@@ -176,6 +188,9 @@ fn states(lines: &[Metrics]) -> Vec<Option<State>> {
     lines.iter().map(|line| line.state).collect()
 }
 
+// The expected values are given to six places, as the others are; some of
+// them are the logarithm of 2 or of 10.
+#[allow(clippy::approx_constant)]
 #[test]
 fn states_follow_the_rule() {
     let x = stepped();
@@ -184,21 +199,23 @@ fn states_follow_the_rule() {
     for line in &lines {
         let n = line.second;
         assert_eq!(line.in_baseline, n <= 60, "second {n}");
-        assert_eq!(line.baseline.is_some(), n >= 60, "second {n}");
+        // The baseline is in the line of the second at which it closed only.
+        assert_eq!(line.baseline.is_some(), n == 60, "second {n}");
         let expected = match n {
             1..=60 => None,
-            61..=64 => Some(State::Neither),
-            65..=113 => Some(State::Focused),
+            61..=69 => Some(State::Neither),
+            70..=113 => Some(State::Focused),
             _ => Some(State::Neither),
         };
         assert_eq!(line.state, expected, "second {n}");
         assert_eq!(line.focus_z.is_some(), n > 60, "second {n}");
         assert_eq!(line.calm_z.is_some(), n > 60, "second {n}");
         if let Some(baseline) = &line.baseline {
-            assert_near(baseline.focus.median, 0.201736, 1e-4, "median");
-            assert_near(baseline.focus.sd, 0.026935, 1e-4, "sd");
-            // The statistics do not change once the baseline has closed.
-            assert_eq!(line.baseline, at(&lines, 60).baseline, "second {n}");
+            assert_near(baseline.focus.median, -3.390600, 1e-4, "focus median");
+            assert_near(baseline.focus.sd, 0.136245, 1e-4, "focus sd");
+            assert_near(baseline.calm.median, 1.231182, 1e-4, "calm median");
+            assert_near(baseline.calm.sd, 0.019278, 1e-4, "calm sd");
+            assert_near(baseline.muscle_median, -2.302585, 1e-4, "muscle median");
         }
     }
     assert_eq!(at(&lines, 60).baseline.as_ref().unwrap().focus.n, 55);
@@ -210,7 +227,7 @@ fn states_follow_the_rule() {
     let record_only = run(Config::new(SessionKind::RecordOnly), &x);
     assert_seconds(&record_only, 160);
     assert!(record_only.iter().all(|line| line.state.is_none()));
-    assert!(at(&record_only, 70).focus_z.unwrap() > 20.0);
+    assert!(at(&record_only, 70).focus_z.unwrap() > 10.0);
     assert_all_finite(&lines);
 }
 
@@ -243,7 +260,7 @@ fn a_short_gap_costs_the_two_segments_it_touches() {
             "second {n}"
         );
     }
-    assert_near(at(&lines, 22).focus.unwrap(), 1.099453, 1e-3, "focus");
+    assert_near(at(&lines, 22).focus.unwrap(), -2.250480, 1e-3, "focus");
 }
 
 #[test]
@@ -285,13 +302,14 @@ fn a_late_start_keeps_the_baseline_open() {
             assert_eq!(line.contact, None, "second {n}");
         }
         assert_eq!(line.focus.is_some(), n >= 61, "second {n}");
-        assert_eq!(line.in_baseline, n <= 80, "second {n}");
-        assert_eq!(line.baseline.is_some(), n >= 80, "second {n}");
-        if n <= 80 {
+        // 45 values are needed, and the first is at second 61.
+        assert_eq!(line.in_baseline, n <= 105, "second {n}");
+        assert_eq!(line.baseline.is_some(), n == 105, "second {n}");
+        if n <= 105 {
             assert_eq!(line.state, None, "second {n}");
         }
     }
-    assert_eq!(at(&lines, 81).state, Some(State::Neither));
+    assert_eq!(at(&lines, 106).state, Some(State::Neither));
 }
 
 #[test]
@@ -353,13 +371,11 @@ fn links_wait_forty_seconds_then_move_every_five() {
     assert_seconds(&lines, 60);
     for line in &lines {
         let n = line.second;
-        match &line.links {
-            None => assert!(n < 40, "second {n}"),
-            Some(links) => {
-                assert!(n >= 40, "second {n}");
-                assert_eq!(links.window_end_s, n - n % 5, "second {n}");
-                assert_eq!(links.segments, 39, "second {n}");
-            }
+        // Only the line of a second at which links were computed has them.
+        assert_eq!(line.links.is_some(), n >= 40 && n % 5 == 0, "second {n}");
+        if let Some(links) = &line.links {
+            assert_eq!(links.window_end_s, n, "second {n}");
+            assert_eq!(links.segments, 39, "second {n}");
         }
     }
     let first = at(&lines, 40).links.as_ref().unwrap();
@@ -379,8 +395,8 @@ fn links_wait_forty_seconds_then_move_every_five() {
             assert_eq!(drawn, LAGGED_PAIRS, "second {n}, {band}: {links:?}");
         }
     }
-    // The held links are the same value until the next computation.
-    assert_eq!(at(&lines, 44).links, at(&lines, 40).links);
+    // A line between two computations does not repeat the links.
+    assert_eq!(at(&lines, 44).links, None);
     assert_ne!(at(&lines, 45).links, at(&lines, 40).links);
     assert_all_finite(&lines);
 }
@@ -411,8 +427,8 @@ fn a_sample_that_is_not_finite_costs_its_segments_and_nothing_after() {
                 assert_eq!(line.contact, Some([Contact::Good; 4]), "{bad}, second {n}");
             }
             if n >= 12 {
-                assert_near(line.focus.unwrap(), 1.099453, 1e-3, "focus");
-                assert_near(line.calm.unwrap(), 0.416799, 1e-3, "calm");
+                assert_near(line.focus.unwrap(), -2.250480, 1e-3, "focus");
+                assert_near(line.calm.unwrap(), 0.361337, 1e-3, "calm");
             }
         }
         // Before the sample nothing differs; once its two segments have left
@@ -766,7 +782,8 @@ fn a_chunk_with_a_loss_inside_it_is_lost_over_its_whole_span() {
 fn a_gap_does_not_turn_an_index_off() {
     // Samples of seconds 81 to 90 are lost while the focus index is on.
     // A second without a reading leaves the latch as it was (the state
-    // rule), so the first second with a reading again is Focused at once.
+    // rule) for up to 30 seconds in a row; here there are 11, so the first
+    // second with a reading again is Focused at once.
     let x = stepped();
     let mut analyzer = Analyzer::new(Config::new(SessionKind::Focus));
     let mut lines = analyzer.push(0, &x[..20000]).unwrap();
@@ -778,9 +795,9 @@ fn a_gap_does_not_turn_an_index_off() {
         // are usable from second 85 to second 95.
         let expected = match n {
             1..=60 => None,
-            61..=64 => Some(State::Neither),
+            61..=69 => Some(State::Neither),
             85..=95 => Some(State::NoReading),
-            65..=113 => Some(State::Focused),
+            70..=113 => Some(State::Focused),
             _ => Some(State::Neither),
         };
         assert_eq!(line.state, expected, "second {n}");

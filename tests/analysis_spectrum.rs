@@ -4,7 +4,8 @@ mod common;
 
 use common::signals::{tone, worn};
 use open_eno::analysis::spectrum::{
-    band_bins, band_power, bin_power, hann, mean_bands, SegmentFft, ALPHA, BETA, THETA,
+    band_bins, band_power, bin_power, hann, mean_bands, power_in, SegmentFft, ALPHA, BETA,
+    BETA_LOW, MUSCLE, THETA,
 };
 use open_eno::analysis::{Bands, C3};
 
@@ -18,6 +19,20 @@ fn bins_are_half_open() {
     assert_eq!(band_bins(THETA), 8..16);
     assert_eq!(band_bins(ALPHA), 16..26);
     assert_eq!(band_bins(BETA), 26..60);
+    assert_eq!(band_bins(BETA_LOW), 26..40);
+    assert_eq!(band_bins(MUSCLE), 60..90);
+}
+
+#[test]
+fn power_in_counts_only_its_band() {
+    let c =
+        SegmentFft::new().coefficients(&tone(&[(16.0, 10.0), (20.0, 20.0), (38.0, 4.0)], 0.0, 500));
+    // 50 from the 16 Hz tone and a sixth of the 20 Hz tone's 200, which sits
+    // on the upper edge.
+    let low = power_in(&c, BETA_LOW);
+    assert!((low - 83.333333).abs() < 1e-6, "{low}");
+    let muscle = power_in(&c, MUSCLE);
+    assert!((muscle - 8.0).abs() < 1e-6, "{muscle}");
 }
 
 #[test]

@@ -3,7 +3,11 @@
 use open_eno::analysis::state::{state_for, step_latch, Latch, SessionKind, State, StateNumbers};
 
 /// A latch that is on, with no seconds counted towards turning off.
-const ON: Latch = Latch { on: true, run_s: 0 };
+const ON: Latch = Latch {
+    on: true,
+    run_s: 0,
+    quiet_s: 0,
+};
 
 /// The latch after `step_latch` has been called once for each of `zs`, in
 /// order, starting from `start`.
@@ -16,75 +20,109 @@ fn the_starting_numbers() {
     assert_eq!(
         StateNumbers::default(),
         StateNumbers {
-            enter_sd: 1.0,
-            enter_hold_s: 5,
-            leave_sd: 0.5,
+            enter_sd: 3.5,
+            enter_hold_s: 10,
+            leave_sd: 2.0,
             leave_hold_s: 5,
+            max_gap_s: 30,
+            muscle_factor: 2.0,
+            min_baseline_values: 45,
         }
     );
     assert_eq!(
         Latch::default(),
         Latch {
             on: false,
-            run_s: 0
+            run_s: 0,
+            quiet_s: 0
         }
     );
 }
 
 #[test]
-fn turns_on_at_the_fifth_second_at_or_above_one_sd() {
+fn turns_on_at_the_tenth_second_at_or_above_3_5_sd() {
     let d = StateNumbers::default();
-    let after_four = run(Latch::default(), &[Some(1.0); 4], &d);
-    assert!(!after_four.on);
-    let after_five = run(after_four, &[Some(1.0)], &d);
-    assert!(after_five.on);
+    let after_nine = run(Latch::default(), &[Some(3.5); 9], &d);
+    assert!(!after_nine.on);
+    let after_ten = run(after_nine, &[Some(3.5)], &d);
+    assert!(after_ten.on);
 }
 
 #[test]
 fn a_dip_restarts_the_count() {
     let d = StateNumbers::default();
-    let mut zs = vec![Some(1.2); 4];
-    zs.push(Some(0.9));
-    zs.extend([Some(1.2); 4]);
+    let mut zs = vec![Some(3.7); 9];
+    zs.push(Some(3.4));
+    zs.extend([Some(3.7); 9]);
     let latch = run(Latch::default(), &zs, &d);
     assert!(!latch.on);
-    let latch = run(latch, &[Some(1.2)], &d);
+    let latch = run(latch, &[Some(3.7)], &d);
     assert!(latch.on);
 }
 
 #[test]
 fn between_the_levels_nothing_changes() {
     let d = StateNumbers::default();
-    assert!(run(ON, &[Some(0.7); 20], &d).on);
-    assert!(!run(Latch::default(), &[Some(0.7); 20], &d).on);
+    assert!(run(ON, &[Some(2.7); 20], &d).on);
+    assert!(!run(Latch::default(), &[Some(2.7); 20], &d).on);
 }
 
 #[test]
-fn turns_off_at_the_fifth_second_below_half_an_sd() {
+fn turns_off_at_the_fifth_second_below_two_sd() {
     let d = StateNumbers::default();
-    let after_four = run(ON, &[Some(0.49); 4], &d);
+    let after_four = run(ON, &[Some(1.99); 4], &d);
     assert!(after_four.on);
-    let after_five = run(after_four, &[Some(0.49)], &d);
+    let after_five = run(after_four, &[Some(1.99)], &d);
     assert!(!after_five.on);
 }
 
 #[test]
-fn exactly_half_an_sd_is_not_below() {
+fn exactly_the_leave_level_is_not_below() {
     let d = StateNumbers::default();
-    assert!(run(ON, &[Some(0.5); 10], &d).on);
+    assert!(run(ON, &[Some(2.0); 10], &d).on);
 }
 
 #[test]
-fn a_second_with_no_reading_changes_nothing() {
+fn a_second_with_no_reading_only_counts_the_quiet() {
     let d = StateNumbers::default();
     let start = Latch {
         on: false,
-        run_s: 3,
+        run_s: 8,
+        quiet_s: 0,
     };
     let latch = step_latch(start, None, &d);
-    assert_eq!(latch, start);
-    let latch = run(latch, &[Some(1.0); 2], &d);
+    assert_eq!(
+        latch,
+        Latch {
+            on: false,
+            run_s: 8,
+            quiet_s: 1
+        }
+    );
+    let latch = run(latch, &[Some(3.5); 2], &d);
     assert!(latch.on);
+    assert_eq!(latch.quiet_s, 0);
+}
+
+#[test]
+fn a_latch_is_dropped_after_more_than_thirty_quiet_seconds() {
+    let d = StateNumbers::default();
+    let latch = run(ON, &[None; 30], &d);
+    assert!(latch.on);
+    assert_eq!(latch.quiet_s, 30);
+    assert_eq!(step_latch(latch, None, &d), Latch::default());
+
+    // A second with a z starts the quiet count again.
+    let mut zs = vec![None; 20];
+    zs.push(Some(3.0));
+    zs.extend([None; 20]);
+    assert!(run(ON, &zs, &d).on);
+
+    let short = StateNumbers {
+        max_gap_s: 2,
+        ..StateNumbers::default()
+    };
+    assert_eq!(run(ON, &[None; 3], &short), Latch::default());
 }
 
 #[test]
@@ -94,6 +132,7 @@ fn the_numbers_come_from_the_argument() {
         enter_hold_s: 2,
         leave_sd: 0.5,
         leave_hold_s: 5,
+        ..StateNumbers::default()
     };
     let latch = run(Latch::default(), &[Some(1.5); 10], &n);
     assert!(!latch.on);

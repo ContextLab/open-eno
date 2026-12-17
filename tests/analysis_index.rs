@@ -1,22 +1,24 @@
 #![cfg(feature = "analysis")]
 
 use open_eno::analysis::index::{
-    baseline_stats, calm_index, central_indices, focus_index, BaselineStats, MIN_BASELINE_VALUES,
+    baseline_stats, calm_index, central_indices, focus_index, mean_index_bands, muscle_level,
+    BaselineStats, IndexBands, MIN_BASELINE_VALUES, MUSCLE_FLOOR_UV2,
 };
-use open_eno::analysis::Bands;
 
 /// Band powers with most of the power in alpha.
-const ALPHA_HEAVY: Bands = Bands {
+const ALPHA_HEAVY: IndexBands = IndexBands {
     theta: 50.0,
     alpha: 200.0,
-    beta: 50.0,
+    beta_low: 50.0,
+    muscle: 1.0,
 };
 
-/// Band powers with most of the power in beta.
-const BETA_HEAVY: Bands = Bands {
+/// Band powers with most of the power in 13 to 20 Hz.
+const BETA_HEAVY: IndexBands = IndexBands {
     theta: 50.0,
     alpha: 50.0,
-    beta: 200.0,
+    beta_low: 200.0,
+    muscle: 1.0,
 };
 
 /// The whole numbers from 1 to `n`.
@@ -24,39 +26,61 @@ fn one_to(n: usize) -> Vec<f64> {
     (1..=n).map(|v| v as f64).collect()
 }
 
+// The expected values are given to six places, as the others are; some of
+// them are the logarithm of 2 or of 10.
+#[allow(clippy::approx_constant)]
 #[test]
 fn indices_of_known_powers() {
     let focus = focus_index(&ALPHA_HEAVY).unwrap();
     let calm = calm_index(&ALPHA_HEAVY).unwrap();
-    assert!((focus - 0.2).abs() < 1e-6, "{focus}");
-    assert!((calm - 0.666667).abs() < 1e-6, "{calm}");
+    assert!((focus + 1.609438).abs() < 1e-6, "{focus}");
+    assert!((calm - 0.693147).abs() < 1e-6, "{calm}");
 
     let focus = focus_index(&BETA_HEAVY).unwrap();
     let calm = calm_index(&BETA_HEAVY).unwrap();
-    assert!((focus - 2.0).abs() < 1e-6, "{focus}");
-    assert!((calm - 0.166667).abs() < 1e-6, "{calm}");
+    assert!((focus - 0.693147).abs() < 1e-6, "{focus}");
+    assert!((calm + 1.609438).abs() < 1e-6, "{calm}");
+
+    assert_eq!(MUSCLE_FLOOR_UV2, 0.1);
+    for b in [ALPHA_HEAVY, BETA_HEAVY] {
+        let level = muscle_level(&b).unwrap();
+        assert!(level.abs() < 1e-6, "{level}");
+    }
+    // A level below the floor counts as the floor.
+    for muscle in [0.01, 0.0] {
+        let level = muscle_level(&IndexBands {
+            muscle,
+            ..ALPHA_HEAVY
+        })
+        .unwrap();
+        assert!((level + 2.302585).abs() < 1e-6, "{muscle}: {level}");
+    }
 }
 
 #[test]
 fn two_channels_are_averaged_after_the_division() {
-    let (focus, calm) = central_indices(&ALPHA_HEAVY, &BETA_HEAVY).unwrap();
-    assert!((focus - 1.1).abs() < 1e-6, "{focus}");
-    assert!((calm - 0.416667).abs() < 1e-6, "{calm}");
-    // 0.714286 is the ratio of the mean powers: 125 / (125 + 50).
-    assert!((focus - 0.714286).abs() > 0.3, "{focus}");
+    let indices = central_indices(&ALPHA_HEAVY, &BETA_HEAVY).unwrap();
+    assert!((indices.focus + 0.458145).abs() < 1e-6, "{indices:?}");
+    assert!((indices.calm + 0.458145).abs() < 1e-6, "{indices:?}");
+    assert!(indices.muscle.abs() < 1e-6, "{indices:?}");
+    // -0.336472 is the logarithm of the ratio of the mean powers:
+    // ln(125 / (125 + 50)).
+    assert!((indices.focus + 0.336472).abs() > 0.1, "{indices:?}");
 }
 
 #[test]
 fn no_power_gives_no_index() {
-    let zero = Bands {
+    let zero = IndexBands {
         theta: 0.0,
         alpha: 0.0,
-        beta: 0.0,
+        beta_low: 0.0,
+        muscle: 0.0,
     };
-    let nan = Bands {
+    let nan = IndexBands {
         theta: f64::NAN,
         alpha: f64::NAN,
-        beta: f64::NAN,
+        beta_low: f64::NAN,
+        muscle: f64::NAN,
     };
     for b in [zero, nan] {
         assert_eq!(focus_index(&b), None, "{b:?}");
@@ -65,6 +89,13 @@ fn no_power_gives_no_index() {
         assert_eq!(central_indices(&ALPHA_HEAVY, &b), None, "{b:?}");
         assert_eq!(central_indices(&b, &ALPHA_HEAVY), None, "{b:?}");
     }
+    // No alpha: the logarithm of zero is not a value.
+    let no_alpha = IndexBands {
+        alpha: 0.0,
+        ..BETA_HEAVY
+    };
+    assert_eq!(calm_index(&no_alpha), None);
+    assert_eq!(mean_index_bands(&[]), None);
 }
 
 #[test]

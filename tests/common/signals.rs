@@ -2,7 +2,8 @@
 //! the headset's 250 Hz sample rate, a sensor pattern carrying such a sum,
 //! seeded noise with a lagged shared source, two four-channel signals for the
 //! per-second analyzer, white noise and a sum of sine waves for the app-style
-//! values, and the worn and desk recordings.
+//! values, white noise with a sine wave or a burst added for the state rule,
+//! and the worn and desk recordings.
 
 use super::fixture;
 use open_eno::packet::{Decoder, Event};
@@ -142,6 +143,32 @@ pub fn white_noise(seed: u64, n: usize) -> Vec<[f64; 4]> {
         .collect()
 }
 
+/// 480 seconds of noise in which a sine wave is added to both central
+/// channels for two minutes: `white_noise(seed, 120000)` with
+/// `amplitude * sin(2π hz i / 250)` added to C4 and to C3 for
+/// `75000 <= i < 105000`, which is seconds 301 to 420.
+#[cfg(feature = "analysis")]
+pub fn planted_sine(seed: u64, hz: f64, amplitude: f64) -> Vec<[f64; 4]> {
+    let mut x = white_noise(seed, 120000);
+    for (i, row) in x.iter_mut().enumerate().take(105000).skip(75000) {
+        let v = amplitude * (TAU * hz * i as f64 / 250.0).sin();
+        row[C4_ROW] += v;
+        row[C3_ROW] += v;
+    }
+    x
+}
+
+/// Adds a 38 Hz sine wave of amplitude 20 to both central channels of the
+/// rows `from <= i < to`: `20.0 * sin(2π 38 i / 250)`, `i` counted from the
+/// first row of `x`.
+pub fn add_burst(x: &mut [[f64; 4]], from: usize, to: usize) {
+    for (i, row) in x.iter_mut().enumerate().take(to).skip(from) {
+        let v = 20.0 * (TAU * 38.0 * i as f64 / 250.0).sin();
+        row[C4_ROW] += v;
+        row[C3_ROW] += v;
+    }
+}
+
 /// `seconds` seconds of sine waves for the app-style values, all at phase 0.
 /// A2 is 2 Hz at amplitude 10. A1 is 2, 6 and 10 Hz at 10, 10 and 20; C4 is
 /// 2, 10 and 20 Hz at 10, 10 and 20; C3 is 2, 6, 20 and 35 Hz at 10 each.
@@ -163,8 +190,8 @@ pub fn app_tones(seconds: usize) -> Vec<[f64; 4]> {
 /// `seconds` seconds of four steady channels. A2 is a 2 Hz sine wave of
 /// amplitude 10 and A1 a 3 Hz one of amplitude 10, both outside the three
 /// bands. C4 is 6, 10 and 20 Hz at amplitudes 10, 10 and 20; C3 is the same
-/// frequencies at 10, 20 and 10. Without filters the focus index of the two
-/// central derivations is 1.1 and the calm index 5/12.
+/// frequencies at 10, 20 and 10. The 20 Hz part sits on the upper edge of
+/// the 13 to 20 Hz band, which counts a sixth of its power.
 pub fn steady(seconds: usize) -> Vec<[f64; 4]> {
     let n = seconds * 250;
     rows(
@@ -207,3 +234,7 @@ pub fn stepped() -> Vec<[f64; 4]> {
 const A2_ROW: usize = 0;
 /// Position of A1 in a row.
 const A1_ROW: usize = 1;
+/// Position of C4 in a row.
+const C4_ROW: usize = 2;
+/// Position of C3 in a row.
+const C3_ROW: usize = 3;
