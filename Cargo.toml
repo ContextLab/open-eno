@@ -5,7 +5,7 @@ edition = "2021"
 description = "Platform independent library for streaming and recording enophone EEG data"
 license = "MIT"
 # The Mac app (app/) is its own crate with its own lock file; it is not part of this package.
-exclude = ["app/", "local/", "notes/"]
+exclude = ["app/", "local/", "notes/", "scripts/"]
 
 [lib]
 name = "open_eno"
@@ -18,11 +18,14 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 numpy = { version = "0.30.0", optional = true }
 pyo3 = { version = "0.30.1", optional = true }
+rustfft = { version = "6.4.1", optional = true }
 serialport = { version = "4.10.1", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 
 [features]
+# Signal analysis: derivations, filters and spectra of the four channels.
+analysis = ["dep:rustfft"]
 # Live connection to the headset over a serial port.
 serial = ["dep:serialport"]
 # Python bindings (the `open_eno._core` extension module, built by maturin).

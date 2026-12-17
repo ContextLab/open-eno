@@ -1,3 +1,5 @@
+#[cfg(feature = "analysis")]
+pub mod analysis;
 pub mod bdf;
 pub mod chunk;
 pub mod error;

@@ -2,6 +2,7 @@
 pub mod bdf;
 #[cfg(unix)]
 pub mod pty_device;
+pub mod signals;
 pub mod temp;
 
 use open_eno::packet::{Decoder, Event};
