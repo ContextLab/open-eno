@@ -10,3 +10,5 @@ notes/
 .pytest_cache/
 .ruff_cache/
 dist/
+app/src-tauri/target/
+app/src-tauri/gen/

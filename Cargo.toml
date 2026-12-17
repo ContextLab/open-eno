@@ -4,6 +4,8 @@ version = "0.0.1"
 edition = "2021"
 description = "Platform independent library for streaming and recording enophone EEG data"
 license = "MIT"
+# The Mac app (app/) is its own crate with its own lock file; it is not part of this package.
+exclude = ["app/", "local/", "notes/"]
 
 [lib]
 name = "open_eno"

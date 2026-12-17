@@ -1,0 +1,10 @@
+Inter and Bricolage Grotesque, variable fonts, latin subset, weight axis, normal style.
+Both are under the SIL Open Font License 1.1 (texts beside this file).
+Copied on 2026-12-17 from the open-cognionics repository (github.com/ContextLab/open-cognionics,
+commit 5f581a7, brain_mapper/src/brain_mapper/web/fonts/); the files there have the same
+SHA-256 values. Which release of each font they come from is not recorded there and is not known.
+
+f052ee44c3728dfd23aba8a4567150bc314d23903026fbb6ad089422c2df56af  inter-latin-wght-normal.woff2
+639cc4132fdda71f490d52c862b3d3ac8ed3da2f89969c96fecd8bb22e99a095  bricolage-grotesque-latin-wght-normal.woff2
+5b9321a4298cfeb6b34354164a1c3afc3db114569984c502b9b35d988fd58c57  OFL-Inter.txt
+4b5a7d8f37f5602621c8a8d7358a6a2e71317e6c231c661e15aef0275d3e07ba  OFL-Bricolage.txt

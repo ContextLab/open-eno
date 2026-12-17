@@ -1,0 +1,30 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--navy);
+  color: var(--text-2);
+  font: 17px/1.5 var(--font-body);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+main {
+  text-align: center;
+  padding: 24px;
+}
+
+h1 {
+  margin: 0 0 8px;
+  color: var(--text);
+  font: 600 44px/1.1 var(--font-display);
+}
+
+p {
+  margin: 0;
+  color: var(--text-3);
+}
