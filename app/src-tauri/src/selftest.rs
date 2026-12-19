@@ -19,10 +19,11 @@ pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_NO_REPORT: i32 = 2;
 
 /// Pages a self-test run may load.
-const PAGES: [&str; 3] = [
+const PAGES: [&str; 4] = [
     "selftest.html",
     "selftest-silent.html",
     "selftest-sound.html",
+    "selftest-listen.html",
 ];
 const DEFAULT_TIMEOUT_S: u64 = 60;
 const PNG_PREFIX: &str = "data:image/png;base64,";
@@ -166,11 +167,7 @@ pub fn selftest_save_png(
     name: String,
     data_url: String,
 ) -> Result<u64, String> {
-    let name_ok = (1..=40).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if !name_ok {
+    if !plain_name(&name) {
         return Err(format!(
             "{name:?} is not a name a picture can be saved under"
         ));
@@ -185,6 +182,35 @@ pub fn selftest_save_png(
         return Err("the data is not a PNG".into());
     }
     std::fs::write(out.0.join(format!("{name}.png")), &bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.len() as u64)
+}
+
+/// Whether `name` is a plain word a file of the run may be saved under.
+fn plain_name(name: &str) -> bool {
+    (1..=40).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Save sound the page rendered as `<name>.wav`; returns the number of bytes written.
+/// `data` is the whole WAV file in base64.
+#[tauri::command]
+pub fn selftest_save_wav(
+    out: State<'_, OutDir>,
+    name: String,
+    data: String,
+) -> Result<u64, String> {
+    if !plain_name(&name) {
+        return Err(format!("{name:?} is not a name a sound can be saved under"));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("the data is not a WAV file".into());
+    }
+    std::fs::write(out.0.join(format!("{name}.wav")), &bytes).map_err(|e| e.to_string())?;
     Ok(bytes.len() as u64)
 }
 

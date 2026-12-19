@@ -1,0 +1,121 @@
+/* The sound panel (js/sound/panel.js). Colours and fonts come from tokens.css. */
+
+.sound-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+  max-width: 1080px;
+  margin: 0 auto;
+  text-align: left;
+  color: var(--text-2);
+  font: 15px/1.45 var(--font-body);
+}
+
+.sound-panel h2 {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text);
+  font: 600 24px/1.2 var(--font-display);
+}
+
+.sound-group {
+  margin: 0;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--navy-3);
+  border-radius: 10px;
+  background: var(--navy-2);
+}
+
+.sound-group legend,
+.sound-targets legend {
+  padding: 0 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sound-targets {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--navy-3);
+  border-radius: 8px;
+}
+
+.sound-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 2fr) 3fr minmax(48px, auto);
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.sound-row output {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sound-row input[type="checkbox"] {
+  justify-self: start;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--cobalt-light);
+}
+
+.sound-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--cobalt-light);
+}
+
+.sound-row select,
+.sound-row input[type="text"] {
+  padding: 5px 8px;
+  border: 1px solid var(--navy-3);
+  border-radius: 6px;
+  background: var(--navy);
+  color: var(--text);
+  font: inherit;
+}
+
+.sound-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sound-buttons button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--cobalt);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sound-buttons button:disabled {
+  background: var(--navy-3);
+  color: var(--text-3);
+  cursor: default;
+}
+
+.sound-panel :focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.sound-note,
+.sound-status {
+  margin: 8px 0 0;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.sound-status:empty {
+  display: none;
+}
+
+/* The self-test page shows the panel under its heading. */
+.selftest-panel {
+  margin-top: 24px;
+}

@@ -355,3 +355,72 @@ fn nothing_in_the_sound_code_waits_for_an_animation_frame() {
     }
     assert!(files >= 12);
 }
+
+#[test]
+fn the_panel_and_presets_work_by_keyboard_and_survive_bad_files() {
+    let p = &front().result("sound_panel")["info"];
+    assert_eq!(p["controls_without_a_label"], 0);
+    assert_eq!(p["controls_not_reachable_by_tab"], 0);
+    assert_eq!(
+        p["choices_of_design_section_7_missing"],
+        serde_json::json!([])
+    );
+    assert_eq!(p["arrow_key_on_tone_changed_engine_bright"], true);
+    assert_eq!(p["choosing_glass_study_set_palette"], "glass");
+    assert_eq!(p["preset_did_not_change_volume"], true);
+    assert_eq!(p["saved_then_parsed_equals_saved"], true);
+    assert_eq!(p["shipped_name_refused"], true);
+    assert_eq!(p["empty_name_refused"], true);
+    assert_eq!(p["parse_of_garbage"], serde_json::json!([]));
+    assert_eq!(p["parse_of_damaged_preset_is_playable"], true);
+    assert_eq!(p["words_all_from_wording_file"], true);
+    // Added to the plan's list: the layout as the page reports it, and the kind and mute controls.
+    assert_eq!(p["controls_with_no_size"], 0);
+    assert_eq!(p["controls_outside_the_panel"], 0);
+    assert_eq!(p["controls_overlapping"], 0);
+    assert_eq!(p["kind_after_changing_it"], "meditation");
+    assert_eq!(p["mute_box_reported"], true);
+}
+
+/// The page for a person to listen with: half a minute of each shipped preset at the default
+/// volume, written as WAV files next to the results.
+#[test]
+fn the_listening_page_writes_a_wav_of_each_shipped_preset() {
+    let page = ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-listen.html");
+    let run = run_app_in(fresh_target_dir("sound-listen"), &[page, LIMIT]);
+    run.assert_passed(&["listen_renders"]);
+    run.assert_quiet_console();
+    let info = &run.result("listen_renders")["info"];
+    let names = [
+        "deep_work",
+        "glass_study",
+        "light_pulse",
+        "organ_morning",
+        "singing_bowls",
+        "night_rain",
+    ];
+    assert_eq!(info["files"].as_array().unwrap().len(), names.len());
+    for name in names {
+        let bytes = std::fs::read(run.dir.join(format!("{name}.wav"))).unwrap();
+        // 30 s, two channels of 16 bits at 48 kHz, after a 44-byte header.
+        assert_eq!(bytes.len(), 44 + 30 * 48_000 * 4, "{name}");
+        assert_eq!(&bytes[0..4], b"RIFF", "{name}");
+        assert_eq!(&bytes[8..12], b"WAVE", "{name}");
+        let most = bytes[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair).unsigned_abs())
+            .max()
+            .unwrap();
+        // Not silent, and under the ceiling times the default volume's gain (0.4^1.5 x 0.7079).
+        assert!(most > 300, "{name}: largest sample {most}");
+        assert!(
+            f64::from(most) / 32767.0 <= 0.1791,
+            "{name}: largest sample {most}"
+        );
+    }
+    // A name that is not a plain word is refused, as for pictures.
+    assert_eq!(info["bad_name_refused"], true);
+    assert_eq!(info["not_a_wav_refused"], true);
+}

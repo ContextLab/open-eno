@@ -12,13 +12,13 @@ page from `app/ui/`. It does not connect to a headset yet.
 
 Needs Rust and, once, the Tauri command-line tool:
 
-```sh
+```bash
 cargo install tauri-cli --version 2.13.1 --locked
 ```
 
 Then, from `app/src-tauri/`:
 
-```sh
+```bash
 cargo test -- --test-threads=1   # includes the self-test, which opens the app's window
 cargo tauri build --debug   # makes target/debug/bundle/macos/open-eno.app
 ```
@@ -28,3 +28,13 @@ The app is not signed. A copy built on one Mac may be refused by macOS on anothe
 ## Self-test
 
 `cargo test --test webview -- --test-threads=1` starts the app (its debug build) with `OPEN_ENO_APP_SELFTEST` set to a folder. The app loads `ui/selftest.html`, which checks commands and events, the no-network policy, generated audio and 3D drawing inside the system web view, and writes `results.json` there. What it found is in `docs/app/webview-proof.md`.
+
+## Sound
+
+`ui/js/sound/` is the sound engine: an AudioWorklet that makes a pad, a pedal tone with an optional beat, a melody, a pulse and a background from sine waves and seeded noise, followed by a limiter that lets no sample pass 0.7079 of full scale. Nothing is recorded or loaded. `createSound()` (`sound.js`) plays it, `createSoundPanel()` (`panel.js`) is the panel of controls, and `presets.js` holds the six shipped presets and the functions for the user's own. What was measured, and where the build differs from its plan, is in `docs/app/sound.md`.
+
+```bash
+cargo test --test sound -- --test-threads=1   # about four minutes; opens the window three times
+```
+
+The same tests write 30 s of each shipped preset as WAV files to `target/tmp/sound-listen/`, for listening.

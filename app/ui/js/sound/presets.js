@@ -1,7 +1,7 @@
 // Presets: named sets of every sound choice. A preset carries the session kind it is for and
 // never the volume, so loading one cannot make the sound louder.
 import { WORDS } from "../wording.js";
-import { defaultsFor, normalise } from "./settings.js";
+import { KINDS, defaultsFor, normalise } from "./settings.js";
 
 const shipped = (id, kind, changes) => ({
   id,
@@ -71,3 +71,61 @@ export const SHIPPED = [
     follow: 0.4,
   }),
 ];
+
+// The user's own presets. `saved` is the array the settings file holds under `sound_presets`:
+// `[{ id, name, kind, settings }]`. These functions never touch a file and never change the
+// array they are given.
+
+const NAME_MOST = 40;
+const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const isShippedName = (name) => SHIPPED.some((preset) => sameName(preset.name, name));
+const userId = (name) => `user:${name}`;
+const validName = (name) => typeof name === "string" && name.trim().length >= 1 && name.trim().length <= NAME_MOST;
+
+/** The presets offered for a session kind: the shipped ones, then the user's. */
+export function listPresets(saved, kind) {
+  const own = Array.isArray(saved) ? saved : [];
+  return [...SHIPPED, ...own].filter((preset) => preset.kind === kind);
+}
+
+/**
+ * `saved` with `settings` kept under `name` (a new array). A name the user has used is
+ * replaced; a shipped preset's name is refused; a name is 1 to 40 characters after trimming.
+ */
+export function savePreset(saved, name, settings) {
+  if (!validName(name)) throw new Error(WORDS.sound.name_length);
+  const trimmed = name.trim();
+  if (isShippedName(trimmed)) throw new Error(WORDS.sound.shipped_name_taken);
+  const kept = normalise(settings);
+  const preset = { id: userId(trimmed), name: trimmed, kind: kept.kind, settings: kept };
+  const own = Array.isArray(saved) ? saved : [];
+  return [...own.filter((p) => !sameName(p.name, trimmed)), preset];
+}
+
+/** `saved` without the user's preset `id` (a new array). Shipped presets are not in `saved`. */
+export function deletePreset(saved, id) {
+  return (Array.isArray(saved) ? saved : []).filter((preset) => preset.id !== id);
+}
+
+/**
+ * The user's presets from the text of a settings file. Anything unreadable gives `[]`; an entry
+ * without a usable name is dropped; every preset's settings are repaired, so whatever comes
+ * back can be played.
+ */
+export function parseSaved(json_text) {
+  let list;
+  try {
+    list = JSON.parse(json_text);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  let saved = [];
+  for (const entry of list) {
+    if (entry === null || typeof entry !== "object" || !validName(entry.name)) continue;
+    if (isShippedName(entry.name)) continue;
+    const kind = KINDS.includes(entry.kind) ? entry.kind : undefined;
+    saved = savePreset(saved, entry.name, normalise(entry.settings, kind));
+  }
+  return saved;
+}
