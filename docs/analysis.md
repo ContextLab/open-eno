@@ -422,7 +422,7 @@ The numbers below are **counts from a simulation in the head model, not from a h
 |a source under sensor C3, 20 runs|`left_upper` in 20|
 |a source under sensor C4, 20 runs|`right_upper` in 20|
 
-- The prototype this model was developed in also moved every sensor 15 mm in a random direction and then counted 39 % correct (contrast, eLORETA). The build script does not repeat that run, and the prototype is not in this repository. The app's design document quotes 45 % and 42 %; those are for a different inverse, a beamformer, which the shipped weights do not use.
+- The prototype this model was developed in also moved every sensor 15 mm in a random direction and then counted 39 % correct (contrast, eLORETA). The build script does not repeat that run, and the prototype is not in this repository. The app's design document also gives 45 % and 42 %, in parentheses and marked as a beamformer's; that is a different inverse, which the shipped weights do not use.
 - `middle` reads best as "not clearly one of the other four": about three quarters of the simulated runs answered `middle` had their source elsewhere.
 - No link between areas is computed. The [sensor links](#sensor-links) are between sensors.
 - "Left" and "right" in the names assume that C3 and A1 are on the left and C4 and A2 on the right. Which channel is which side has not been confirmed on a headset (see [Device](device.md)).

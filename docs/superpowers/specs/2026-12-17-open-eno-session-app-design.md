@@ -109,7 +109,9 @@ sound. They talk through the app framework's commands (page to backend) and even
 page):
 
 - commands: `find_headsets`, `connect`, `start_session`, `switch_task`, `add_marker`,
-  `end_session`, `list_sessions`, `read_session`, `export_csv`, `save_settings`, `open_replay`;
+  `end_session`, `list_sessions`, `read_session`, `export_csv`, `save_settings`, `open_replay`
+  (and, added by the session-engine plan, `load_settings` and `reveal`; that plan defines every
+  command's arguments and results);
 - events: `link` (state and, on failure, the reason in plain words), `contact` (four values, a
   few times a second), `trace` (down-sampled signals for the small traces), `metrics` (once a
   second: band powers, indices, state, area activity, sensor links, how much of the last window
@@ -203,6 +205,19 @@ above, this holds. The details and the evidence are in the stage 2 plan, Tasks 9
 - **Saved lines.** The baseline is written once, in the line of the second it closes, and the
   sensor links in the lines of the seconds they are computed, not repeated in every line.
 
+**Amended 2026-12-19 (owner's decisions of that day).**
+
+- The default scores are the app-style ones. On the Summary a score reads "Calm score 73" (and
+  likewise "Focus score"), with its explanation behind a small "what is this?" link. During a
+  session the state is shown as its label alone, "Focused" or "Calm".
+- The sentence "These are numbers computed from four sensors. They are not a measurement of how
+  calm or focused you were." appears in the documentation and the README only, not on screens.
+- The baseline-relative measure is computed and saved alongside and can be switched to in the
+  app's settings.
+- The fsaverage brain model is accepted. The separate head scan ("Infinite, 3D Head Scan" by Lee
+  Perry-Smith, CC BY 3.0) carries its attribution line in the app's About and credits and in the
+  documentation.
+
 ## 7. Sound
 
 The sound engine is generated, not played from files: a pad or drone, an optional melody, an
@@ -244,14 +259,16 @@ kept between the sensors.**
 
 - **Areas.** Five nodes inside the brain in the glass head, sized and coloured by the chosen
   band's inferred power, with soft shading of each area's cortex. Each area has its own weights,
-  computed from the forward model for the merged region. Measured for the five areas, with a
-  noisy source at 40 random places per area (chance is 20 %): the correct area is named 45 % of
-  the time with the beamformer and 43 % with eLORETA, and 42 % with the sensors moved 15 mm. By
-  area (beamformer): left upper 48 %, right upper 45 %, left lower 30 %, right lower 40 %, middle
-  60 %. Sources directly under C3 or C4 were named correctly 20 times of 20.
-- **Middle.** It is kept, and marked in the view as the least reliable: only 30 % of the times
-  the model answers "middle" is the source there, and sources at the back of the head are often
-  named middle. **(builder's call)**
+  computed from the forward model for the merged region. Measured for the five areas with the
+  shipped weights (eLORETA), with a noisy source at 40 random places per area (chance is 20 %):
+  the correct area is named 43 % of the time (85 of 200; by area left upper 20, right upper 19,
+  left lower 13, right lower 16, middle 17 of 40), and 39 % with the sensors moved 15 mm (in the
+  prototype; the build script does not repeat that run). Sources directly under C3 or C4 were
+  named correctly 20 times of 20. (Amended 2026-12-19: this list first quoted the beamformer's
+  45 % and 42 %, an inverse the shipped weights do not use; `docs/analysis.md`, "Area values".)
+- **Middle.** It is kept, and marked in the view as the least reliable: with the shipped weights
+  only 26 % of the times the model answers "middle" is the source there (31 % by share), and
+  sources elsewhere are often named middle. **(builder's call)**
 - **Sides.** The library's documentation records that the left and right channel labels have not
   been confirmed on a headset. The view shows sides only once that check has been done (section
   13).
@@ -341,14 +358,18 @@ folder in the user's Documents). **(builder's call)**
 
 - the library's recording, unchanged in format, with markers for session start and end, baseline
   end, each task switch and each marker the user added. Computed states are not markers; they
-  are in `metrics.jsonl`. If the link was lost and came back, each stretch is its own recording
-  in a numbered subfolder (`part-01`, `part-02`, ...), each readable on its own by the Python
-  package, and `session.json` lists the parts with the wall-clock time each began;
-  **(builder's call)**
+  are in `metrics.jsonl`. The recording is always in numbered subfolders, from `part-01`; if the
+  link was lost and came back, each stretch is its own recording in the next one (`part-02`,
+  ...), each readable on its own by the Python package, and `session.json` lists the parts with
+  the wall-clock time each began (amended 2026-12-19, the owner's ruling: numbered parts from the
+  start, so that no file is moved when the link comes back); **(builder's call)**
 - `session.json`: kind, planned and actual length, sound settings, app and model versions, the
-  state rule's numbers, the list of tasks with their start and end sample indices;
-- `metrics.jsonl`: one line a second with the values the session showed: band powers, indices,
-  state, usable fraction, area activity and sensor links.
+  state rule's numbers, the measure shown first, both measures' seconds in each state and the
+  app-style scores, the list of tasks with their start and end sample indices;
+- `metrics.jsonl`: one line a second with the values the session showed: both measures (the
+  app-style values with their flag, and the baseline-relative indices, z values and state),
+  band powers, usable fraction, area activity, and the baseline and the sensor links in the line
+  of the second they were computed.
 
 With saving switched off nothing is written and the session does not appear in the Log.
 **(builder's call)** A recording opened for replay (a menu item, "Open a recording") is shown as
@@ -363,7 +384,17 @@ session from the Log. CSV export writes one row per task stretch.
   shown as a sentence that says what to do. No retry loop that hides the reason.
 - **Link lost during a session.** The session pauses, the music fades, the recording is closed
   properly, and the app tries to reconnect. On return a new recording part starts in the same
-  session folder and the gap is recorded as "no reading".
+  session folder and the gap is recorded as "no reading". (Amended 2026-12-19.) When the gap is
+  known and at most 65 535 samples (262.14 s, the most the headset's 16-bit packet counter can
+  express), the analysis goes on across it: the baseline is kept, and the state rule's own limit
+  (a state does not outlive more than 30 s without a reading) applies. A longer gap, or one of
+  unknown length, starts the new part with a new baseline, and its seconds have no line. A gap
+  inside one link that the host clock shows to be longer than the counter can express is treated
+  the same way and not shortened. **(builder's call)**
+- **A baseline that does not close.** With a sensor off for a long time the baseline may close
+  late or not at all. The session says so, with how many seconds with a reading it has of those
+  it needs, and no text says "first minute": the screens say when the baseline closed. App-style
+  values from a window in which a contact was off are saved and shown marked as not usable.
 - **Poor signal.** The session continues, the state shows "no reading", and the fit can be
   checked without ending the session.
 - **App quit or crash during a session.** What was recorded up to that point stays readable (the
