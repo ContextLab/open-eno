@@ -4,84 +4,13 @@
 //! opens a window, so these tests need a desktop session; run them one at a time
 //! (`--test-threads=1`). A run's folder is removed when its test passes and kept when it fails.
 
-use std::{path::PathBuf, process::Command};
+mod common;
+
+use std::process::Command;
 
 use serde_json::Value;
 
-/// One finished run of the app in self-test mode.
-struct Run {
-    code: i32,
-    /// `results.json`; `Null` when the page never reported.
-    all: Value,
-    /// `progress.json`: what the page had got to, for a run that never reported.
-    progress: Value,
-    dir: PathBuf,
-}
-
-fn fresh_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("open-eno-selftest-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-fn read_json(path: PathBuf) -> Value {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null)
-}
-
-fn run_app(tag: &str, env: &[(&str, &str)]) -> Run {
-    let dir = fresh_dir(tag);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_open-eno-app"));
-    command.env("OPEN_ENO_APP_SELFTEST", &dir);
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let status = command.status().unwrap();
-    Run {
-        code: status.code().unwrap_or(-1),
-        all: read_json(dir.join("results.json")),
-        progress: read_json(dir.join("progress.json")),
-        dir,
-    }
-}
-
-impl Run {
-    /// The result of one check; panics with everything the page reported when it is missing.
-    fn result(&self, name: &str) -> &Value {
-        let found = self.all["results"]
-            .as_array()
-            .and_then(|list| list.iter().find(|r| r["name"] == name));
-        found.unwrap_or_else(|| {
-            panic!(
-                "no result named {name} (exit code {}).\nresults: {:#}\nprogress: {:#}",
-                self.code, self.all, self.progress
-            )
-        })
-    }
-
-    fn assert_passed(&self, names: &[&str]) {
-        for name in names {
-            let r = self.result(name);
-            assert_eq!(r["pass"], true, "{name}: {r:#}");
-        }
-    }
-
-    fn assert_quiet_console(&self) {
-        assert_eq!(
-            self.all["console"].as_array().map(Vec::len),
-            Some(0),
-            "{}",
-            self.all["console"]
-        );
-    }
-
-    /// The test passed: its folder is no longer needed.
-    fn done(self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
+use common::{run_app, Run};
 
 fn assert_audio(run: &Run) {
     run.assert_passed(&["worklet_offline_render", "worklet_from_blob"]);
@@ -137,6 +66,47 @@ fn core_checks_pass_in_the_system_web_view() {
         assert_eq!(run.code, 1);
     } else {
         assert_eq!(run.code, 0);
+    }
+    run.done();
+}
+
+/// Every file under `ui/` is held whole in the program: none missing, none damaged, and each
+/// file that is not a page has the length it has on disk. (A page is given its
+/// Content-Security-Policy additions when it is embedded, so its length differs.)
+#[test]
+fn the_program_holds_every_ui_file_whole() {
+    let run = run_app("ui-files", &[]);
+    let held = &run.result("ui_files_whole")["info"];
+    assert_eq!(held["damaged"], serde_json::json!([]), "{held:#}");
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
+    let mut on_disk = Vec::new();
+    let mut folders = vec![ui.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path
+                    .strip_prefix(&ui)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                on_disk.push((name, std::fs::metadata(&path).unwrap().len()));
+            }
+        }
+    }
+    on_disk.sort();
+    let files = held["files"].as_array().unwrap();
+    let names: Vec<&str> = files.iter().map(|f| f[0].as_str().unwrap()).collect();
+    let wanted: Vec<&str> = on_disk.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, wanted);
+    assert!(on_disk.len() > 40);
+    for (file, (name, length)) in files.iter().zip(&on_disk) {
+        if !name.ends_with(".html") {
+            assert_eq!(file[1].as_u64().unwrap(), *length, "{name}");
+        }
     }
     run.done();
 }
@@ -238,6 +208,13 @@ fn three_renders_a_lit_scene() {
     let png = std::fs::read(run.dir.join("scene.png")).unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     assert!(png.len() > 10_000);
+    // The web view's own picture of the page includes what WebGL drew: the canvas's place in
+    // it holds hundreds of colours (a canvas left out would be one colour, the page's ground).
+    let shot = &i["snapshot"];
+    assert!(shot.is_object(), "{}", i["snapshot_error"]);
+    assert!(shot["region_colours"].as_u64().unwrap() > 200, "{shot}");
+    let snapshot = std::fs::read(run.dir.join("scene_snapshot.png")).unwrap();
+    assert_eq!(&snapshot[..8], b"\x89PNG\r\n\x1a\n");
     run.done();
 }
 

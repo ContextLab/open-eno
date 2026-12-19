@@ -9,12 +9,23 @@ publish = false
 [[bin]]
 name = "open-eno-app"
 path = "src/main.rs"
+# No unit-test build of the program. `cargo test` would compile main.rs twice at the same time,
+# and each compile writes the compressed UI files into the same folder, skipping any file that
+# is already there: one compile then embeds a file the other has only half written, and the
+# program answers a request for it with the start page. See docs/app/webview-proof.md.
+test = false
 
 [dependencies]
 tauri = { version = "2.13.1", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
+
+# Only for the self-test's real key presses and pictures of the web view. Both crates are
+# already part of Tauri's own dependencies on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }

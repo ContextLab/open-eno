@@ -102,6 +102,24 @@ register("three_renders", async () => {
     distinct_colours: colours.size,
   };
   info.png_bytes = await invoke("selftest_save_png", { name: "scene", dataUrl: canvas.toDataURL("image/png") });
+  // Does a picture the web view takes of itself include what WebGL drew? Counted, not assumed:
+  // the distinct colours inside the canvas's place in the picture.
+  const box = canvas.getBoundingClientRect();
+  info.canvas_box = [box.left, box.top, box.width, box.height].map(Math.round);
+  info.window = [window.innerWidth, window.innerHeight, window.devicePixelRatio];
+  try {
+    info.snapshot = await invoke("selftest_snapshot", {
+      name: "scene_snapshot",
+      region: [
+        box.left / window.innerWidth,
+        box.top / window.innerHeight,
+        box.width / window.innerWidth,
+        box.height / window.innerHeight,
+      ],
+    });
+  } catch (error) {
+    info.snapshot_error = String(error?.message ?? error);
+  }
   renderer.dispose();
   canvas.remove();
   expect(info.lit_fraction > 0.05 && info.distinct_colours > 200, "the scene is blank or flat", info);

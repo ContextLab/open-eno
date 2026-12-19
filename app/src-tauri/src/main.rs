@@ -27,6 +27,11 @@ fn main() {
             selftest::selftest_report,
             selftest::selftest_progress,
             selftest::selftest_save_png,
+            selftest::selftest_save_wav,
+            selftest::selftest_key,
+            selftest::selftest_snapshot,
+            selftest::selftest_resize,
+            selftest::selftest_assets,
             selftest::selftest_burst
         ]))
     } else {

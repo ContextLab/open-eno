@@ -94,9 +94,49 @@ are virtual machines.
 
 The app was also built for Intel (`cargo test --target x86_64-apple-darwin -- --test-threads=1`)
 and run on the Apple silicon Mac through Rosetta. All eight tests passed, with a real 3D picture
-required. This shows the Intel build of the app works. It does not show an Intel Mac's graphics
+required. On 2026-12-19, from an empty build folder and with the fix described below, it was run
+again with the sound tests: 2, 25 and 9 tests passed (build, sound, web view), the real key
+presses, the web view's pictures and the 3D picture among them. This shows the Intel build of the app works. It does not show an Intel Mac's graphics
 or web view: the drawing is still done by this Mac's GPU, and whether the web view's own
 processes ran as Intel code was not checked.
+
+## A file embedded half-written
+
+On 2026-12-19 an Intel build failed three of the web-view tests: the 3D check's module did not
+load (`Unexpected token '<'`), every time, in that build only. The cause was in how the build
+was made, not in the Intel code.
+
+- Tauri's `generate_context!` compresses each file under `ui/` into the build's output folder
+  and embeds it. It skips a file whose compressed copy is already there.
+- `cargo test` compiled `src/main.rs` twice at the same time: once as the program and once as
+  its (empty) unit-test build. Both ran `generate_context!` into the same folder. One created
+  the compressed copy of `vendor/three/build/three.module.js` (1.1 MB, the slowest to compress)
+  and was still writing it when the other saw that it existed, skipped it, and embedded what
+  was there.
+- At run time the program cannot decompress the cut-off copy, treats the file as missing, and
+  answers with the start page. The web view asked for a script and was given HTML.
+
+It was reproduced in Intel builds of two commits, the one the sound work started from
+(`ce09ac6`) and a later one: with the compressed copy removed and `main.rs` touched, every
+rebuild (six of six, and eight of eight) gave a program holding 106 496 or 126 976 of the
+module's 248 040 compressed bytes, and such a program failed the 3D check in the same way. Which compile loses depends on timing, so a build from nothing can pass (two did) and the
+next one fail. Any large file can be the one.
+
+The fix is in `Cargo.toml`: the program has no unit-test build (`test = false`), so `main.rs` is
+compiled once in a `cargo test` and nothing reads a file while another compile writes it. With
+it, six forced rebuilds of six held the whole module. A test now guards it
+(`the_program_holds_every_ui_file_whole`): the backend reads every embedded file back the way
+the web view is given it, and the test requires none damaged, the same names as on disk, and
+for every file that is not a page the same length as on disk. On a program with the cut-off
+module that test fails and names the file.
+
+A change to a file under `ui/` does make Cargo rebuild the program (seen on both targets), so a
+stale copy was not the cause.
+
+An earlier failure on GitHub's Intel runner, where the page sent no report and no progress and
+which went away when the checks were loaded one by one, fits this fault: with the 3D library
+imported by the page's first script, a cut-off copy of it stops every script of the page. That
+run's program was not kept, so this is a fit and not a finding.
 
 ## What this does not show
 
