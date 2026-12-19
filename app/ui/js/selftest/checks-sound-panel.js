@@ -217,6 +217,13 @@ async function everyControl(info) {
   info.controls_overlapping = boxes.filter((a, i) =>
     boxes.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1),
   ).length;
+  // A picture of the page as the web view drew it, with the panel on it.
+  info.window = [window.innerWidth, window.innerHeight, window.devicePixelRatio];
+  try {
+    info.snapshot = await invoke("selftest_snapshot", { name: "sound_panel" });
+  } catch (error) {
+    info.snapshot_error = String(error?.message ?? error);
+  }
   info.controls_with_their_own_tab_order = controls.filter((c) => c.hasAttribute("tabindex")).length;
 
   // Every visible word is the wording file's, a number with one of its units, or the name the

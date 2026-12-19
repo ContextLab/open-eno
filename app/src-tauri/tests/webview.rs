@@ -167,6 +167,13 @@ fn three_renders_a_lit_scene() {
     let png = std::fs::read(run.dir.join("scene.png")).unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     assert!(png.len() > 10_000);
+    // The web view's own picture of the page includes what WebGL drew: the canvas's place in
+    // it holds hundreds of colours (a canvas left out would be one colour, the page's ground).
+    let shot = &i["snapshot"];
+    assert!(shot.is_object(), "{}", i["snapshot_error"]);
+    assert!(shot["region_colours"].as_u64().unwrap() > 200, "{shot}");
+    let snapshot = std::fs::read(run.dir.join("scene_snapshot.png")).unwrap();
+    assert_eq!(&snapshot[..8], b"\x89PNG\r\n\x1a\n");
     run.done();
 }
 

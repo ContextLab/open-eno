@@ -325,6 +325,187 @@ pub fn selftest_key(window: tauri::WebviewWindow, key: String, count: u32) -> Re
     }
 }
 
+/// A picture of the web view, asked of the web view itself (WKWebView's `takeSnapshot`), so
+/// that it shows what the page drew and nothing else on the screen.
+#[cfg(target_os = "macos")]
+mod picture {
+    use block2::RcBlock;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::sync::mpsc::Sender;
+
+    /// A PNG and what was counted in its pixels.
+    pub struct Picture {
+        pub png: Vec<u8>,
+        pub width: usize,
+        pub height: usize,
+        /// Distinct colours among the pixels looked at (every third in each direction).
+        pub colours: usize,
+        /// The same count inside the region asked about, if one was.
+        pub region_colours: Option<usize>,
+    }
+
+    /// Ask `view` (a WKWebView) for a picture; the answer is sent on `done` from the main thread.
+    /// `region` is a part of the picture as fractions of its size: left, top, width, height.
+    ///
+    /// # Safety
+    /// On the main thread, with `view` a WKWebView.
+    pub unsafe fn take(
+        view: *mut c_void,
+        region: Option<[f64; 4]>,
+        done: Sender<Result<Picture, String>>,
+    ) {
+        let view = view.cast::<AnyObject>();
+        let handler = RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+            let result = if image.is_null() {
+                Err("the web view gave no picture".to_string())
+            } else {
+                // SAFETY: `image` is the NSImage the web view made.
+                unsafe { read(image, region) }
+            };
+            let _ = done.send(result);
+        });
+        let _: () = msg_send![
+            view,
+            takeSnapshotWithConfiguration: std::ptr::null_mut::<AnyObject>(),
+            completionHandler: &*handler,
+        ];
+    }
+
+    unsafe fn read(image: *mut AnyObject, region: Option<[f64; 4]>) -> Result<Picture, String> {
+        let tiff: *mut AnyObject = msg_send![image, TIFFRepresentation];
+        if tiff.is_null() {
+            return Err("the picture has no pixels".into());
+        }
+        let bitmap: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff];
+        if bitmap.is_null() {
+            return Err("the picture could not be read".into());
+        }
+        let width: isize = msg_send![bitmap, pixelsWide];
+        let height: isize = msg_send![bitmap, pixelsHigh];
+        let row: isize = msg_send![bitmap, bytesPerRow];
+        let bits: isize = msg_send![bitmap, bitsPerPixel];
+        let data: *mut u8 = msg_send![bitmap, bitmapData];
+        let (width, height, row, step) = (
+            width as usize,
+            height as usize,
+            row as usize,
+            (bits / 8) as usize,
+        );
+        if data.is_null() || step < 3 || width == 0 || height == 0 {
+            return Err(format!(
+                "unexpected picture: {width} x {height}, {bits} bits a pixel"
+            ));
+        }
+        let pixels = std::slice::from_raw_parts(data, row * height);
+        let count = |x0: usize, y0: usize, x1: usize, y1: usize| {
+            let mut seen = HashSet::new();
+            for y in (y0..y1.min(height)).step_by(3) {
+                for x in (x0..x1.min(width)).step_by(3) {
+                    let at = y * row + x * step;
+                    seen.insert([pixels[at], pixels[at + 1], pixels[at + 2]]);
+                }
+            }
+            seen.len()
+        };
+        let colours = count(0, 0, width, height);
+        let region_colours = region.map(|[left, top, w, h]| {
+            let hold = |v: f64, most: usize| (v.clamp(0.0, 1.0) * most as f64) as usize;
+            count(
+                hold(left, width),
+                hold(top, height),
+                hold(left + w, width),
+                hold(top + h, height),
+            )
+        });
+        let properties: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+        const PNG: usize = 4;
+        let png: *mut AnyObject =
+            msg_send![bitmap, representationUsingType: PNG, properties: properties];
+        if png.is_null() {
+            return Err("the picture could not be written as PNG".into());
+        }
+        let length: usize = msg_send![png, length];
+        let bytes: *const c_void = msg_send![png, bytes];
+        let png = std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec();
+        Ok(Picture {
+            png,
+            width,
+            height,
+            colours,
+            region_colours,
+        })
+    }
+}
+
+/// Save a picture of the web view as `<name>.png` and say what is in it: its size in pixels,
+/// how many distinct colours it has, and how many inside `region` (left, top, width, height
+/// as fractions of the picture) when one is given.
+#[tauri::command(async)]
+pub fn selftest_snapshot(
+    window: tauri::WebviewWindow,
+    out: State<'_, OutDir>,
+    name: String,
+    region: Option<[f64; 4]>,
+) -> Result<serde_json::Value, String> {
+    if !plain_name(&name) {
+        return Err(format!(
+            "{name:?} is not a name a picture can be saved under"
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (done, answer) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |webview| {
+                // SAFETY: Tauri runs this on the main thread and hands over its own web view.
+                unsafe { picture::take(webview.inner(), region, done) };
+            })
+            .map_err(|e| e.to_string())?;
+        let picture = answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "the web view gave no picture in 10 s".to_string())??;
+        if !picture.png.starts_with(PNG_SIGNATURE) {
+            return Err("the picture is not a PNG".into());
+        }
+        std::fs::write(out.0.join(format!("{name}.png")), &picture.png)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "bytes": picture.png.len(),
+            "width": picture.width,
+            "height": picture.height,
+            "colours": picture.colours,
+            "region_colours": picture.region_colours,
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, out, region);
+        Err("pictures of the web view are taken on macOS only".into())
+    }
+}
+
+/// Give the window an inner size in points, for pictures at more than one size. The smallest
+/// size the app normally allows is lifted for the run.
+#[tauri::command]
+pub fn selftest_resize(
+    window: tauri::WebviewWindow,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if !(400.0..=3000.0).contains(&width) || !(300.0..=2000.0).contains(&height) {
+        return Err("size out of range".into());
+    }
+    window
+        .set_min_size(None::<tauri::LogicalSize<f64>>)
+        .map_err(|e| e.to_string())?;
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(|e| e.to_string())
+}
+
 /// Send `count` `selftest-tick` events from a thread of the backend, `per_second` a second.
 #[tauri::command]
 pub fn selftest_burst(app: AppHandle, count: u32, per_second: u32) -> Result<(), String> {

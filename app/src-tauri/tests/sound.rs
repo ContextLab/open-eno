@@ -540,3 +540,32 @@ fn a_failed_start_leaves_no_context_and_a_stop_after_a_pause_ends_in_silence() {
     assert_eq!(g["status_after_stop"], "off");
     assert_eq!(g["context_state_after_stop"], "closed");
 }
+
+/// The web view's own picture of the page with the sound panel: the right size, and not blank.
+#[test]
+fn the_picture_of_the_sound_panel_is_not_blank() {
+    let p = &front().result("sound_panel")["info"];
+    let shot = &p["snapshot"];
+    assert!(shot.is_object(), "{}", p["snapshot_error"]);
+    let scale = p["window"][2].as_f64().unwrap();
+    // The picture is the whole web view: as wide as the page, and as high as the page plus
+    // the strip under the window's title bar (32 points on the Mac this was written on).
+    let width = shot["width"].as_f64().unwrap();
+    let height = shot["height"].as_f64().unwrap();
+    let page = |index: usize| p["window"][index].as_f64().unwrap() * scale;
+    assert!(
+        (width - page(0)).abs() <= 2.0,
+        "width {width} against {}",
+        page(0)
+    );
+    assert!(
+        height >= page(1) - 2.0 && height <= page(1) + 60.0 * scale,
+        "height {height} against {}",
+        page(1)
+    );
+    // A blank picture has one colour; the page has its ground, text, edges and controls.
+    assert!(shot["colours"].as_u64().unwrap() > 50, "{shot}");
+    let png = std::fs::read(front().dir.join("sound_panel.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(png.len() as u64, shot["bytes"].as_u64().unwrap());
+}
