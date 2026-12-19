@@ -636,6 +636,24 @@ impl RecordingHandle {
         self.finish()
     }
 
+    /// Leave the recording as it is, without closing it: nothing more is written
+    /// to its folder, not the metadata of a closed recording and not the BDF+
+    /// file. The folder then holds what a recording holds that was never closed
+    /// (`finished` false in `meta.json`), which still reads. For a caller that
+    /// has found the folder is no longer the one the recording was begun in.
+    pub fn abandon(self) {
+        lock(&self.shared.recorders)
+            .slots
+            .retain(|s| !Arc::ptr_eq(s, &self.slot));
+        let abandoned = Slot::Closed {
+            result: Some(Err(io::Error::other("the recording was abandoned"))),
+            link_failure: None,
+        };
+        // The writer is dropped, not closed. (Dropping the handle after this
+        // finds the recording closed and does nothing.)
+        drop(mem::replace(&mut *lock(&self.slot), abandoned));
+    }
+
     fn finish(&self) -> io::Result<Meta> {
         lock(&self.shared.recorders)
             .slots

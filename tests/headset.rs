@@ -404,3 +404,26 @@ fn a_marker_at_the_start_goes_through_the_handle() {
         Err(Error::Closed(_))
     ));
 }
+
+#[test]
+fn an_abandoned_recording_gets_no_closing_files() {
+    let device = PtyDevice::playing(fixture(FIXTURE));
+    let headset = start(&device).unwrap();
+    let tmp = TempDir::new("handle-abandon");
+    let dir = tmp.join("session");
+    let recording = headset.record(&dir, None).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    // The folder is moved away and another takes its name: what is written by the
+    // folder's path from now on would land in the other one.
+    let away = tmp.join("away");
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    recording.abandon();
+    headset.close().unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // What was begun is a recording that was never closed, and reads as one.
+    let back = read_recording(&away).unwrap();
+    assert!(!back.meta.finished);
+    assert!(!back.data.is_empty());
+    assert!(!away.join("recording.bdf").exists());
+}

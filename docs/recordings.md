@@ -12,7 +12,7 @@
 
 `raw.bin` with `meta.json` is the source of truth; the other files are derived. A recording with no samples has no `recording.bdf`. `record` refuses a folder that already holds any of the five files.
 
-`raw.bin`, `markers.jsonl` and `clock.jsonl` are written as bytes arrive. `meta.json` says `"finished": false` from the start and is rewritten when the recording is closed.
+`raw.bin`, `markers.jsonl` and `clock.jsonl` are written as bytes arrive. `meta.json` says `"finished": false` from the start and is rewritten when the recording is closed. The Rust library can also leave a recording without closing it (`RecordingHandle::abandon`): nothing more is written to the folder, which then holds a recording that was never closed.
 
 ## Where a recording starts
 

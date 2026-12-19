@@ -177,6 +177,12 @@ The first thing that goes wrong while saving is said in the `session` event at o
 - A line that cannot be written whole (a full disk) is taken off the file again, and no more lines are written: `metrics.jsonl` ends with its last whole line.
 - If the session folder is removed, moved away or replaced by another folder during the session, this is said once it was found so before two lines one after the other (within about two seconds). A folder that cannot be looked at for a while (a drive that answers with an error) is not taken for gone: saving goes on and nothing is said. A folder that is back under another identity, as after a drive was mounted again, is the session's own if its `session.json` holds the session's id: the lines then go on at the end of the `metrics.jsonl` that is there. The recording of the part that was open cannot be carried over like this, and that is said when the part closes.
 
+### What the checks assume
+
+The app notes which folder it made for a session (the folder's device and file numbers) and looks at it again right before each thing it writes into it: `session.json`, a new part, a marker, and the files a recording gets when it is closed. A new part's folder is made by the app itself and must not exist before; a recording is closed only into the folder it was begun in, and is otherwise left unclosed (`"finished": false` in its `meta.json`). If the folder under the session's path is no longer that folder, and does not hold this session's `session.json` either (as a drive that was taken out and put back does), the app writes nothing more under that path and says so.
+
+These checks protect against a session folder or a recording that was prepared by someone else, and against a folder that changes or disappears during a session. They do not protect against another program running as the same user that races the app between a check and a write, which the operating system does not let an app rule out.
+
 ## The Log and the CSV
 
 The Log is built from the session folders each time. There is no database.

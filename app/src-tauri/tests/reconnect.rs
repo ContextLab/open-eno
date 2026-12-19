@@ -741,3 +741,123 @@ fn a_part_is_not_recorded_into_a_link() {
     assert!(!s.session_file().parts[1].recorded);
     assert_eq!(s.lines().len(), 330);
 }
+
+/// Every file under `dir` with its bytes, and every folder, by path.
+fn contents(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(folder) = todo.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.push((path.clone(), None));
+                todo.push(path);
+            } else {
+                found.push((path.clone(), Some(std::fs::read(&path).unwrap())));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// While the link is away (no line is written then), the session's folder is moved away
+/// and another session's folder takes its name. Returns the running session and what the
+/// other folder held.
+#[allow(clippy::type_complexity)]
+fn swapped_while_waiting(
+    tag: &str,
+    gap_s: f64,
+) -> (
+    support::session::Session,
+    TempDir,
+    Vec<(PathBuf, Option<Vec<u8>>)>,
+) {
+    let dir = TempDir::new(tag);
+    let mut s = run(
+        two_parts(&dir, gap_s),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for(
+        "lost link",
+        |e| matches!(e, Event::Link(l) if l.state == LinkState::Lost),
+    );
+    // The session file is rewritten when the link is lost, just after that is said: the
+    // swap is made once that write is over, so that it falls between two rewrites.
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let other = dir.join("other");
+    std::fs::create_dir_all(other.join("part-01")).unwrap();
+    std::fs::write(other.join("metrics.jsonl"), "theirs\n").unwrap();
+    std::fs::write(
+        other.join("session.json"),
+        "{\"format\":\"open-eno-session\",\"id\":\"theirs\"}",
+    )
+    .unwrap();
+    std::fs::write(other.join("part-01/raw.bin"), "theirs").unwrap();
+    std::fs::rename(s.folder(), dir.join("moved-away")).unwrap();
+    std::fs::rename(&other, s.folder()).unwrap();
+    let before = contents(&s.folder());
+    (s, dir, before)
+}
+
+#[test]
+fn a_folder_swapped_while_no_line_is_written_gets_no_session_file() {
+    // The session is ended by hand while it waits: between the swap and the end no line
+    // is written, so only the look before the session file's own write can notice.
+    let (mut s, _dir, before) = swapped_while_waiting("reconnect-swap-end", 600.0);
+    let summary = s.engine.end().unwrap();
+    s.events.rest();
+    let why = summary.save_error.expect("a save error");
+    assert!(why.contains("no longer where it was made"), "{why}");
+    assert_eq!(contents(&s.folder()), before);
+}
+
+#[test]
+fn a_folder_swapped_before_a_reconnect_gets_no_part() {
+    let (mut s, dir, before) = swapped_while_waiting("reconnect-swap-link", 200.0);
+    let summary = s.engine.wait();
+    s.events.rest();
+    let why = summary.save_error.expect("a save error");
+    assert!(why.contains("no longer where it was made"), "{why}");
+    assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    // No part-02, no session file, no line: the other folder is as it was.
+    assert_eq!(contents(&s.folder()), before);
+    assert_eq!(summary.parts, 2);
+    assert_eq!(s.events.count("metrics"), 330);
+    // The session's own folder holds what was saved until then, and nothing later.
+    let old = dir.join("moved-away");
+    assert!(!old.join("part-02").exists());
+    assert_eq!(
+        read_recording(&old.join("part-01")).unwrap().data.len(),
+        30000
+    );
+}
+
+#[test]
+fn a_part_whose_folder_was_swapped_is_not_closed_into() {
+    let dir = TempDir::new("reconnect-swap-part");
+    let mut s = run(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for_second(30);
+    // The open part's folder is moved away and an empty folder takes its name.
+    let part = s.folder().join("part-01");
+    std::fs::rename(&part, dir.join("part-away")).unwrap();
+    std::fs::create_dir(&part).unwrap();
+    let summary = s.engine.end().unwrap();
+    s.events.rest();
+    // Nothing was written into what took the part's name, and that is said.
+    assert_eq!(std::fs::read_dir(&part).unwrap().count(), 0);
+    let why = summary.save_error.expect("a save error");
+    assert!(why.contains("part-01") && why.ends_with('.'), "{why}");
+    assert!(s.session_file().finished);
+    assert!(
+        !read_recording(&dir.join("part-away"))
+            .unwrap()
+            .meta
+            .finished
+    );
+}

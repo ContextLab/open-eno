@@ -419,8 +419,40 @@ impl Trace {
     }
 }
 
+/// Which folder a path names: its device and file numbers, when it is a folder itself.
+type Identity = (u64, u64);
+
+/// What a path that should be one of the session's folders is found to be.
+enum Seen {
+    /// A folder itself (not a link to one), with its identity.
+    Folder(Identity),
+    /// Nothing, or something that is not a folder itself.
+    Other,
+    /// It could not be looked at.
+    Unknown,
+}
+
+fn seen(path: &Path) -> Seen {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => Seen::Folder((meta.dev(), meta.ino())),
+        Ok(_) => Seen::Other,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Seen::Other,
+        Err(_) => Seen::Unknown,
+    }
+}
+
+fn identity(path: &Path) -> Option<Identity> {
+    match seen(path) {
+        Seen::Folder(identity) => Some(identity),
+        _ => None,
+    }
+}
+
 /// The link the session is on.
 struct Live {
+    /// The identity of the part's folder when its recording began.
+    part_id: Option<Identity>,
     /// `None` once the engine has closed it.
     headset: Option<Headset>,
     stream: Stream,
@@ -487,6 +519,9 @@ struct Worker {
     gone_checks: u8,
     /// The folder was found gone for good: nothing more is written under its name.
     folder_gone: bool,
+    /// The identity of the session folder when it was made (or taken back, see
+    /// [`Worker::folder_is_ours`]).
+    folder_id: Option<Identity>,
     /// Task switches asked for a session second that has not come yet.
     switches: Vec<(u64, Option<String>)>,
     /// Lines given so far.
@@ -659,6 +694,10 @@ impl Engine {
             session.tasks = vec![first_stretch(task.clone())];
         }
 
+        let folder_id = folder.as_deref().and_then(identity);
+        let part_id = folder
+            .as_deref()
+            .and_then(|folder| identity(&folder.join(part_dir(1))));
         let stream = link.headset.stream(STREAM_CHUNKS);
         let started = SessionStarted {
             id: session.id.clone(),
@@ -690,6 +729,7 @@ impl Engine {
             metrics,
             save_error: None,
             live: Some(Live {
+                part_id,
                 headset: Some(link.headset),
                 stream,
                 recording,
@@ -719,6 +759,7 @@ impl Engine {
             limits,
             gone_checks: 0,
             folder_gone: false,
+            folder_id,
             switches: Vec::new(),
             line_count: 0,
             // `session start` and the first task's marker.
@@ -940,10 +981,68 @@ impl Worker {
         no_link_sentence(&self.session.source).to_string()
     }
 
-    /// Rewrite `session.json`, when the session is saved and its folder has not been found
-    /// gone: nothing is written into what took the folder's name.
-    fn write_session(&mut self) {
+    /// Whether the session folder is still the folder the session was made in. This is
+    /// asked right before everything that is written into the session folder by its path.
+    ///
+    /// It is, when the path is a folder itself (not a link) with the identity the folder had
+    /// when it was made. A folder of another identity is taken for the session's own only
+    /// if its `session.json`, read by the Log's limits, holds this session's id (a drive
+    /// that was mounted again); its identity is then the one looked for. Anything else,
+    /// found twice a moment apart, is the end of saving: it is said, and from then on
+    /// nothing is written under the folder's name. A folder that cannot be looked at just
+    /// now is not written into this time, and nothing is concluded.
+    fn folder_is_ours(&mut self) -> bool {
         if self.folder_gone {
+            return false;
+        }
+        let Some(folder) = self.folder.clone() else {
+            return false;
+        };
+        for attempt in 0..2 {
+            match seen(&folder) {
+                Seen::Folder(id) if Some(id) == self.folder_id => return true,
+                Seen::Unknown => return false,
+                found => {
+                    let own =
+                        crate::log::session_id_at(&folder).is_some_and(|id| id == self.session.id);
+                    if let (Seen::Folder(id), true) = (found, own) {
+                        self.folder_id = Some(id);
+                        return true;
+                    }
+                    if attempt == 0 {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        self.folder_gone = true;
+        self.metrics = None;
+        self.note_not_saved(
+            "The session's folder is no longer where it was made. The session is no longer \
+             being saved whole."
+                .to_string(),
+        );
+        false
+    }
+
+    /// Whether the open part's folder is still the folder its recording was begun in, in a
+    /// session folder that [`Worker::folder_is_ours`].
+    fn part_is_ours(&mut self) -> bool {
+        if !self.folder_is_ours() {
+            return false;
+        }
+        let part = self.part();
+        let began = self.live.as_ref().and_then(|live| live.part_id);
+        match (&self.folder, began) {
+            (Some(folder), Some(began)) => identity(&folder.join(part_dir(part))) == Some(began),
+            _ => false,
+        }
+    }
+
+    /// Rewrite `session.json`, when the session is saved and its folder is still its own:
+    /// nothing is written into what took the folder's name.
+    fn write_session(&mut self) {
+        if self.folder.is_some() && !self.folder_is_ours() {
             return;
         }
         if let Some(folder) = &self.folder {
@@ -972,7 +1071,14 @@ impl Worker {
                 self.limits.markers
             ));
         }
+        // A marker is written into the part's folder: only while that is the part's own.
+        let recorded = live.recording.is_some();
+        let write = recorded && self.part_is_ours();
+        let Some(live) = self.live.as_ref() else {
+            return Err(no_link);
+        };
         let sample = match (&live.recording, &live.headset) {
+            (Some(_), Some(headset)) if !write => headset.sample_index(),
             // The recording closes when the link drops: the marker has no sample to sit on.
             (Some(recording), _) => recording.mark(label).map_err(|_| no_link)?,
             (None, Some(headset)) => headset.sample_index(),
@@ -1224,6 +1330,9 @@ impl Worker {
     /// mounted again, is the session's own if its `session.json` holds this session's id:
     /// the lines then go on after the last byte of the file that is there.
     fn look_for_the_folder(&mut self) {
+        if self.metrics.is_none() || !self.folder_is_ours() {
+            return;
+        }
         let (Some(log), Some(folder)) = (self.metrics.as_mut(), self.folder.as_ref()) else {
             return;
         };
@@ -1347,6 +1456,21 @@ impl Worker {
         if mark_end {
             let _ = self.mark(SESSION_END);
         }
+        // Closing a recording writes its last files by the path of the part's folder: only
+        // into the folder the recording was begun in. Otherwise it is left unclosed.
+        let recording = self.live.as_ref().is_some_and(|l| l.recording.is_some());
+        let part_ours = recording && self.part_is_ours();
+        if recording && !part_ours {
+            if let Some(handle) = self.live.as_mut().and_then(|l| l.recording.take()) {
+                // Nothing if the link's end has closed it already.
+                handle.abandon();
+            }
+            let dir = part_dir(self.part());
+            self.note_not_saved(format!(
+                "The recording in {dir} was left unclosed: its folder is not the one it was \
+                 begun in. The session is no longer being saved whole."
+            ));
+        }
         if let Some(headset) = self.live.as_mut().and_then(|live| live.headset.take()) {
             // Stops the reader: the rows not yet cut come as a last chunk, the recording
             // is closed, then the stream ends.
@@ -1366,7 +1490,7 @@ impl Worker {
             let closed = recording.close();
             // The library writes the recording's files without asking for them to be put
             // on the disk: asked here, once the part is closed.
-            if let Some(folder) = &self.folder {
+            if let (Some(folder), true) = (&self.folder, part_ours) {
                 let _ = sync_files(&folder.join(part_dir(self.part())));
             }
             match closed {
@@ -1496,33 +1620,37 @@ impl Worker {
         let dir = part_dir(self.part() + 1);
         let mut recording = None;
         let mut recorded = true;
+        let mut part_id = None;
         if let Some(folder) = self.folder.clone() {
-            // The library makes the part's folder and files by this path: it is given only
-            // a name that nothing has yet, in a session folder that is a folder itself, so
-            // no link is recorded into.
-            let free = !self.folder_gone
-                && crate::session_files::is_real_dir(&folder)
-                && matches!(
-                    std::fs::symlink_metadata(folder.join(&dir)),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
-                );
-            let started = if free {
-                link.headset.record(&folder.join(&dir), None)
+            // The part's folder is made here, new (anything that has the name, a link
+            // included, makes this fail), in a session folder that is still the session's
+            // own; the library then records into that folder.
+            let made = if self.folder_is_ours() {
+                std::fs::create_dir(folder.join(&dir))
+                    .map_err(|e| Error::OpenError(e.to_string()))
+                    .and_then(|()| {
+                        identity(&folder.join(&dir))
+                            .ok_or_else(|| Error::OpenError(format!("{dir} is not a folder")))
+                    })
             } else {
-                Err(Error::OpenError(format!(
-                    "the name {dir} is taken or the session's folder is not where it was"
-                )))
-            }
-            .and_then(|handle| {
-                // Counted like every marker; left out when only the place of
-                // `session end` is left.
-                if self.markers + 1 < self.limits.markers {
-                    let label = task_marker(self.current_task().and_then(|t| t.label.as_deref()));
-                    handle.mark_at_start(&label)?;
-                    self.markers += 1;
-                }
-                Ok(handle)
-            });
+                Err(Error::OpenError(
+                    "the session's folder is not where it was made".to_string(),
+                ))
+            };
+            part_id = made.as_ref().ok().copied();
+            let started = made
+                .and_then(|_| link.headset.record(&folder.join(&dir), None))
+                .and_then(|handle| {
+                    // Counted like every marker; left out when only the place of
+                    // `session end` is left.
+                    if self.markers + 1 < self.limits.markers {
+                        let label =
+                            task_marker(self.current_task().and_then(|t| t.label.as_deref()));
+                        handle.mark_at_start(&label)?;
+                        self.markers += 1;
+                    }
+                    Ok(handle)
+                });
             match started {
                 Ok(handle) => recording = Some(handle),
                 Err(e) => {
@@ -1557,6 +1685,7 @@ impl Worker {
         self.trace.restart(first);
         let stream = link.headset.stream(STREAM_CHUNKS);
         self.live = Some(Live {
+            part_id,
             headset: Some(link.headset),
             stream,
             recording,
