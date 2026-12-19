@@ -448,6 +448,24 @@ fn part_counts(
     Ok(Some((meta.samples, meta.lost)))
 }
 
+/// The id in the session file of `folder`, read as the Log reads one: the folder must be a
+/// folder itself, the file one plain file within the size the Log reads, no link followed.
+/// `None` when any of that does not hold.
+pub(crate) fn session_id_at(folder: &Path) -> Option<String> {
+    if !crate::session_files::is_real_dir(folder) {
+        return None;
+    }
+    let name = folder_name(folder);
+    let text = plain_file(
+        &folder.join(SESSION_FILE),
+        "The session file",
+        &name,
+        MAX_SMALL_FILE,
+    )
+    .ok()??;
+    parse_session(&name, &text).ok().map(|session| session.id)
+}
+
 /// Read the session in `folder`, checking everything it says before using it. The error is
 /// a sentence that names no path.
 fn load(folder: &Path) -> Result<Loaded, String> {
@@ -828,7 +846,7 @@ pub fn export_csv(sessions_dir: &Path, out: Option<&Path>) -> Result<CsvWritten,
             ));
         }
     }
-    fs::write(&path, text)
+    crate::session_files::replace_file(&path, text.as_bytes())
         .map_err(|e| format!("The file {file_name} could not be written: {e}."))?;
     Ok(CsvWritten {
         path: path.display().to_string(),

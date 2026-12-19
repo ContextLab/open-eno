@@ -336,3 +336,65 @@ fn settings_are_checked_and_kept() {
     std::fs::write(&places.settings_file, "not json").unwrap();
     assert_eq!(settings::load(&places), Settings::default());
 }
+
+#[test]
+fn nothing_is_written_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("no-write-through-links");
+    let outside = dir.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let theirs = outside.join("theirs");
+    std::fs::write(&theirs, "untouched").unwrap();
+    let untouched = || assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "untouched");
+
+    // session.json: a link under the name of the file it is first written as.
+    let folder = dir.join("session");
+    std::fs::create_dir(&folder).unwrap();
+    symlink(&theirs, folder.join("session.json.tmp")).unwrap();
+    write_session(&folder, &example()).unwrap();
+    untouched();
+    assert_eq!(read_session_file(&folder).unwrap(), example());
+    // A link under the name session.json itself is replaced, not written through.
+    std::fs::remove_file(folder.join("session.json")).unwrap();
+    symlink(&theirs, folder.join("session.json")).unwrap();
+    write_session(&folder, &example()).unwrap();
+    untouched();
+    assert!(std::fs::symlink_metadata(folder.join("session.json"))
+        .unwrap()
+        .is_file());
+    // A session folder that is a link to a folder: nothing is written.
+    let linked = dir.join("linked");
+    symlink(&outside, &linked).unwrap();
+    assert!(write_session(&linked, &example()).is_err());
+    assert!(MetricsLog::create(&linked).is_err());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+
+    // metrics.jsonl: made new, never opened if something has the name.
+    let folder = dir.join("lines");
+    std::fs::create_dir(&folder).unwrap();
+    symlink(&theirs, folder.join("metrics.jsonl")).unwrap();
+    assert!(MetricsLog::create(&folder).is_err());
+    untouched();
+    std::fs::remove_file(folder.join("metrics.jsonl")).unwrap();
+    std::fs::write(folder.join("metrics.jsonl"), "already here").unwrap();
+    assert!(MetricsLog::create(&folder).is_err());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("metrics.jsonl")).unwrap(),
+        "already here"
+    );
+
+    // The settings file: the same, for the name it is first written as and for its own.
+    let places = Places {
+        settings_file: dir.join("config/settings.json"),
+        default_sessions_dir: dir.join("sessions"),
+    };
+    std::fs::create_dir(dir.join("config")).unwrap();
+    symlink(&theirs, dir.join("config/settings.json.tmp")).unwrap();
+    symlink(&theirs, &places.settings_file).unwrap();
+    settings::save(&places, &Settings::default()).unwrap();
+    untouched();
+    assert!(std::fs::symlink_metadata(&places.settings_file)
+        .unwrap()
+        .is_file());
+    assert_eq!(settings::load(&places), Settings::default());
+}

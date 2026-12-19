@@ -96,12 +96,8 @@ pub fn save(places: &Places, settings: &Settings) -> Result<Settings, String> {
     if let Some(parent) = places.settings_file.parent() {
         fs::create_dir_all(parent).map_err(failed)?;
     }
-    let tmp = places.settings_file.with_extension("json.tmp");
-    let written = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, &places.settings_file));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written.map_err(failed)?;
+    // Never through a link: see `write_replacing`.
+    crate::session_files::write_replacing(&places.settings_file, &text).map_err(failed)?;
     Ok(settings.clone())
 }
 

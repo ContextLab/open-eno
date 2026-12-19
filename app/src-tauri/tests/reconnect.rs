@@ -714,3 +714,30 @@ fn a_silence_inside_a_link_that_passes_the_longest_timeline_ends_the_session() {
     let found = scan(&dir.join("sessions")).unwrap();
     assert!(found.skipped.is_empty(), "{:?}", found.skipped);
 }
+
+#[test]
+fn a_part_is_not_recorded_into_a_link() {
+    let dir = TempDir::new("reconnect-part-link");
+    let mut s = run(
+        two_parts(&dir, 200.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for(
+        "lost link",
+        |e| matches!(e, Event::Link(l) if l.state == LinkState::Lost),
+    );
+    // The next part's name becomes a link to an empty folder outside the session.
+    let outside = dir.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, s.folder().join("part-02")).unwrap();
+    let summary = s.engine.wait();
+    s.events.rest();
+    let why = summary.save_error.expect("a save error");
+    assert!(why.contains("part-02"), "{why}");
+    assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    // Nothing was recorded through the link, and the part is said to have no recording.
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    assert!(!s.session_file().parts[1].recorded);
+    assert_eq!(s.lines().len(), 330);
+}

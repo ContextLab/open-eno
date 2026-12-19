@@ -324,6 +324,81 @@ pub fn new_folder(sessions_dir: &Path, id: &str) -> io::Result<(String, PathBuf)
     }
 }
 
+/// `open(2)` flag: fail if the last part of the path is a link.
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(not(target_os = "macos"))]
+const O_NOFOLLOW: i32 = 0o400000;
+/// `open(2)` flag: do not wait on what is opened (a pipe someone put under the name).
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x0004;
+#[cfg(not(target_os = "macos"))]
+const O_NONBLOCK: i32 = 0o4000;
+
+/// Whether `path` is a folder itself, not a link to one.
+pub fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+fn not_a_real_folder(dir: &Path) -> io::Error {
+    io::Error::other(format!(
+        "{} is not a folder (it may be a link to another place)",
+        folder_name(dir)
+    ))
+}
+
+/// Make the file `path` for writing. It must not be there yet, under any form: nothing that
+/// has the name, a link included, is opened or written through.
+pub fn create_new_file(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)
+}
+
+/// Put `bytes` in the file `path`, in place of what has that name: written to a new file
+/// beside it (`<name>.tmp`, made new, so never through a link), put on the disk, and
+/// renamed over the name, which replaces a link of that name and does not follow it. The
+/// folder the file is in must be a folder itself, not a link.
+pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
+    if !is_real_dir(dir) {
+        return Err(not_a_real_folder(dir));
+    }
+    replace_file(path, bytes)
+}
+
+/// As [`write_replacing`] without the look at the folder: for a place a person chose with
+/// the system's panel, which may lie in a folder they reach through a link.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("no file name"))?
+        .to_os_string();
+    name.push(".tmp");
+    let tmp = dir.join(name);
+    // What is left under the temporary name (by a crash, or put there) is taken away, not
+    // opened: removing a link removes the link.
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let written = (|| {
+        let mut file = create_new_file(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        sync_dir(dir)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// Ask the system to put what was written to the folder `dir` itself (a new name, a
 /// rename) on the disk.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -346,18 +421,7 @@ pub fn sync_files(dir: &Path) -> io::Result<()> {
 /// old one or the new one, never a part of either.
 pub fn write_session(folder: &Path, session: &SessionFile) -> io::Result<()> {
     let text = serde_json::to_vec_pretty(session).map_err(io::Error::other)?;
-    let tmp = folder.join("session.json.tmp");
-    let written = (|| {
-        let mut file = File::create(&tmp)?;
-        file.write_all(&text)?;
-        file.sync_all()?;
-        fs::rename(&tmp, folder.join(SESSION_FILE))?;
-        sync_dir(folder)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    write_replacing(&folder.join(SESSION_FILE), &text)
 }
 
 /// The name of a folder, for sentences: never its whole path.
@@ -403,9 +467,13 @@ pub struct MetricsLog {
 }
 
 impl MetricsLog {
-    /// Create the file in `folder`, empty.
+    /// Create the file in `folder`, empty. The folder must be a folder itself, and nothing
+    /// may have the file's name yet.
     pub fn create(folder: &Path) -> io::Result<MetricsLog> {
-        let file = File::create(folder.join(METRICS_FILE))?;
+        if !is_real_dir(folder) {
+            return Err(not_a_real_folder(folder));
+        }
+        let file = create_new_file(&folder.join(METRICS_FILE))?;
         sync_dir(folder)?;
         Ok(MetricsLog {
             file,
@@ -447,14 +515,23 @@ impl MetricsLog {
         self.file.sync_all()
     }
 
-    /// Where the file the lines go to is, seen from `folder`.
+    /// Where the file the lines go to is, seen from `folder`. Links are not followed: a
+    /// folder or a file that is a link is not the session's.
     pub fn place(&self, folder: &Path) -> Place {
         use std::os::unix::fs::MetadataExt;
-        match (
-            self.file.metadata(),
-            fs::metadata(folder.join(METRICS_FILE)),
-        ) {
-            (Ok(open), Ok(named)) if open.dev() == named.dev() && open.ino() == named.ino() => {
+        match fs::symlink_metadata(folder) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => return Place::Gone,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Place::Gone,
+            Err(_) => return Place::Unknown,
+        }
+        let named = fs::symlink_metadata(folder.join(METRICS_FILE));
+        match (self.file.metadata(), named) {
+            (Ok(open), Ok(named))
+                if named.file_type().is_file()
+                    && open.dev() == named.dev()
+                    && open.ino() == named.ino() =>
+            {
                 Place::Here
             }
             (Ok(_), Ok(_)) => Place::Gone,
@@ -465,10 +542,26 @@ impl MetricsLog {
 
     /// Carry on in the file named `metrics.jsonl` in `folder` as it is now, after its last
     /// byte: for a folder that came back under another identity (a disk mounted again).
+    ///
+    /// Refused unless the folder is a folder itself and the name is one plain file with no
+    /// other name: a link is not followed (the open fails on one), and what was opened is
+    /// looked at itself, so nothing can be put under the name between the look and the
+    /// open.
     pub fn reopen(&mut self, folder: &Path) -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        if !is_real_dir(folder) {
+            return Err(not_a_real_folder(folder));
+        }
         let mut file = fs::OpenOptions::new()
             .append(true)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK)
             .open(folder.join(METRICS_FILE))?;
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() || meta.nlink() != 1 {
+            return Err(io::Error::other(
+                "metrics.jsonl is not one plain file of its own",
+            ));
+        }
         self.good = file.seek(io::SeekFrom::End(0))?;
         self.file = file;
         self.unsynced = 0;

@@ -485,6 +485,8 @@ struct Worker {
     limits: Limits,
     /// Lines in a row before which the session's folder was found gone.
     gone_checks: u8,
+    /// The folder was found gone for good: nothing more is written under its name.
+    folder_gone: bool,
     /// Task switches asked for a session second that has not come yet.
     switches: Vec<(u64, Option<String>)>,
     /// Lines given so far.
@@ -716,6 +718,7 @@ impl Engine {
             lost_at_s: None,
             limits,
             gone_checks: 0,
+            folder_gone: false,
             switches: Vec::new(),
             line_count: 0,
             // `session start` and the first task's marker.
@@ -937,8 +940,12 @@ impl Worker {
         no_link_sentence(&self.session.source).to_string()
     }
 
-    /// Rewrite `session.json`, when the session is saved.
+    /// Rewrite `session.json`, when the session is saved and its folder has not been found
+    /// gone: nothing is written into what took the folder's name.
     fn write_session(&mut self) {
+        if self.folder_gone {
+            return;
+        }
         if let Some(folder) = &self.folder {
             if let Err(e) = write_session(folder, &self.session) {
                 self.note_save_error(&format!("{SESSION_FILE} could not be written"), &e);
@@ -1224,8 +1231,8 @@ impl Worker {
             Place::Here => self.gone_checks = 0,
             Place::Unknown => {}
             Place::Gone => {
-                let own = crate::session_files::read_session_file(folder)
-                    .is_ok_and(|file| file.id == self.session.id);
+                // Read as untrusted input: what has the folder's name now may be anything.
+                let own = crate::log::session_id_at(folder).is_some_and(|id| id == self.session.id);
                 if own && log.reopen(folder).is_ok() {
                     self.gone_checks = 0;
                     return;
@@ -1233,6 +1240,7 @@ impl Worker {
                 self.gone_checks += 1;
                 if self.gone_checks >= 2 {
                     self.metrics = None;
+                    self.folder_gone = true;
                     self.note_not_saved(
                         "The session's folder is no longer where it was made. The session \
                          is no longer being saved whole."
@@ -1489,20 +1497,32 @@ impl Worker {
         let mut recording = None;
         let mut recorded = true;
         if let Some(folder) = self.folder.clone() {
-            let started = link
-                .headset
-                .record(&folder.join(&dir), None)
-                .and_then(|handle| {
-                    // Counted like every marker; left out when only the place of
-                    // `session end` is left.
-                    if self.markers + 1 < self.limits.markers {
-                        let label =
-                            task_marker(self.current_task().and_then(|t| t.label.as_deref()));
-                        handle.mark_at_start(&label)?;
-                        self.markers += 1;
-                    }
-                    Ok(handle)
-                });
+            // The library makes the part's folder and files by this path: it is given only
+            // a name that nothing has yet, in a session folder that is a folder itself, so
+            // no link is recorded into.
+            let free = !self.folder_gone
+                && crate::session_files::is_real_dir(&folder)
+                && matches!(
+                    std::fs::symlink_metadata(folder.join(&dir)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                );
+            let started = if free {
+                link.headset.record(&folder.join(&dir), None)
+            } else {
+                Err(Error::OpenError(format!(
+                    "the name {dir} is taken or the session's folder is not where it was"
+                )))
+            }
+            .and_then(|handle| {
+                // Counted like every marker; left out when only the place of
+                // `session end` is left.
+                if self.markers + 1 < self.limits.markers {
+                    let label = task_marker(self.current_task().and_then(|t| t.label.as_deref()));
+                    handle.mark_at_start(&label)?;
+                    self.markers += 1;
+                }
+                Ok(handle)
+            });
             match started {
                 Ok(handle) => recording = Some(handle),
                 Err(e) => {

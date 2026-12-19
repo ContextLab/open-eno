@@ -260,6 +260,17 @@ The app's window is a web page that asks the Rust side for things by command. Th
 |`export_csv`|nothing|the file's place comes from the system's save panel|
 |`reveal`|an id, or nothing for the sessions folder|as `read_session`'s id; only a real folder inside the sessions folder is shown in the Finder|
 
+What the Rust side writes, and how each write is kept from going through a link to another place:
+
+|Written|Confined by|
+|-|-|
+|the session folder|made new in the sessions folder; a name that exists, a link included, is not used (`-2`, `-3`, ... is tried)|
+|`metrics.jsonl`|made new in a session folder that is a folder itself; never opened if anything has the name. After the folder was away and is back, it is opened again only without following a link, and only if it is one plain file with no second name, in a folder that is a folder itself whose `session.json` (read by the Log's limits) holds the session's id; otherwise the folder counts as gone|
+|`session.json`|written to a new file `session.json.tmp` (what has that name is removed first, not opened) and renamed over `session.json`, which replaces a link and does not follow it; the session folder must be a folder itself; nothing is written once the folder was found gone|
+|a part's folder and recording files|the library makes them by the path the app gives: the app gives only a name that nothing has yet, in a session folder that is a folder itself. The library writes the closing files (`meta.json`, the BDF file) by that same path when the part closes; the app does not look again then|
+|the settings file|as `session.json`, in the app's own settings folder|
+|the CSV|as `session.json` beside the place the save panel gave; a place that is a link or a folder is refused. In a self-test run: a plain `.csv` name inside the run's folder|
+
 The commands as the page calls them, with their arguments:
 
 ```text

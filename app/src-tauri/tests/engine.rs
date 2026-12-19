@@ -1138,3 +1138,95 @@ fn the_sentence_without_a_link_follows_the_source() {
     );
     assert_eq!(no_link_sentence("replay"), NOT_PLAYING);
 }
+
+/// While a running session's folder is away, another folder takes its name: a copy of the
+/// session (so it holds the session's id) changed by `change`, which gets the folder and a
+/// file outside it holding `OUTSIDE`. Returns the save error and the folder outside.
+const OUTSIDE: &str = "someone else's file\n";
+
+fn swapped_in(tag: &str, change: impl FnOnce(&Path, &Path)) -> (String, TempDir) {
+    let dir = TempDir::new(tag);
+    let mut s = run(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for_second(20);
+    let outside = dir.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("file"), OUTSIDE).unwrap();
+    let copy = dir.join("copy");
+    copy_tree(&s.folder(), &copy);
+    change(&copy, &outside);
+    std::fs::rename(s.folder(), dir.join("old")).unwrap();
+    std::fs::rename(&copy, s.folder()).unwrap();
+    let summary = s.engine.wait();
+    s.events.rest();
+    let why = summary.save_error.clone().expect("a save error");
+    let first_said = s
+        .events
+        .sessions()
+        .iter()
+        .find(|e| e.save_error.is_some())
+        .map(|e| e.second)
+        .unwrap();
+    assert!((20..=30).contains(&first_said), "{first_said}");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("file")).unwrap(),
+        OUTSIDE
+    );
+    (why, dir)
+}
+
+#[test]
+fn a_lines_file_that_is_a_link_is_not_carried_on_in() {
+    let (why, _dir) = swapped_in("engine-lines-link", |copy, outside| {
+        std::fs::remove_file(copy.join("metrics.jsonl")).unwrap();
+        std::os::unix::fs::symlink(outside.join("file"), copy.join("metrics.jsonl")).unwrap();
+    });
+    assert!(why.contains("no longer where it was made"), "{why}");
+}
+
+#[test]
+fn a_lines_file_with_a_second_name_is_not_carried_on_in() {
+    let (why, dir) = swapped_in("engine-lines-hard-link", |copy, outside| {
+        std::fs::hard_link(copy.join("metrics.jsonl"), outside.join("second-name")).unwrap();
+    });
+    assert!(why.contains("no longer where it was made"), "{why}");
+    // Nothing was added through the other name: it holds the 20 or so lines of the copy.
+    let lines = std::fs::read_to_string(dir.join("outside/second-name")).unwrap();
+    assert!(lines.lines().count() <= 30, "{}", lines.lines().count());
+}
+
+#[test]
+fn a_session_folder_that_is_a_link_is_not_carried_on_in() {
+    let dir = TempDir::new("engine-folder-link");
+    let mut s = run(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for_second(20);
+    // The session's name becomes a link to a folder elsewhere that holds a copy of the
+    // session, its id included.
+    let elsewhere = dir.join("elsewhere");
+    copy_tree(&s.folder(), &elsewhere);
+    let before = std::fs::read(elsewhere.join("metrics.jsonl")).unwrap();
+    let session_before = std::fs::read(elsewhere.join("session.json")).unwrap();
+    std::fs::rename(s.folder(), dir.join("old")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, s.folder()).unwrap();
+    let summary = s.engine.wait();
+    s.events.rest();
+    let why = summary.save_error.expect("a save error");
+    assert!(why.contains("no longer where it was made"), "{why}");
+    // Nothing was written through the link: no line, no session file, no new file.
+    assert_eq!(
+        std::fs::read(elsewhere.join("metrics.jsonl")).unwrap(),
+        before
+    );
+    assert_eq!(
+        std::fs::read(elsewhere.join("session.json")).unwrap(),
+        session_before
+    );
+    assert!(!elsewhere.join("session.json.tmp").exists());
+}

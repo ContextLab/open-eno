@@ -1224,6 +1224,14 @@ fn the_csv_is_not_written_through_a_link() {
     std::fs::create_dir(&folder).unwrap();
     assert!(export_csv(&sessions, Some(&folder)).is_err());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    // A link under the name the file is first written as, beside a plain place.
+    let beside = dir.join("beside.csv");
+    std::os::unix::fs::symlink(&target, dir.join("beside.csv.tmp")).unwrap();
+    assert_eq!(export_csv(&sessions, Some(&beside)).unwrap().rows, 4);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    assert!(std::fs::read_to_string(&beside)
+        .unwrap()
+        .starts_with(CSV_HEADER));
     // A plain file that is already there is replaced.
     let plain = dir.join("plain.csv");
     std::fs::write(&plain, "old").unwrap();
