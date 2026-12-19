@@ -505,3 +505,50 @@ fn three_parts() {
         ])
     );
 }
+
+#[test]
+fn a_part_whose_recording_cannot_start_is_said_and_the_session_goes_on() {
+    let dir = TempDir::new("reconnect-unrecorded");
+    let mut s = run(
+        two_parts(&dir, 200.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for(
+        "lost link",
+        |e| matches!(e, Event::Link(l) if l.state == LinkState::Lost),
+    );
+    // Something else takes the next part's name while the link is away.
+    let taken = s.folder().join("part-02");
+    std::fs::write(&taken, "not a folder").unwrap();
+    let summary = s.engine.wait();
+    s.events.rest();
+    let why = summary.save_error.clone().expect("a save error");
+    assert!(why.contains("part-02") && why.ends_with('.'), "{why}");
+    assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    assert!(summary.saved);
+    assert_eq!(summary.parts, 2);
+    assert_eq!(summary.ended_by, EndedBy::SourceEnded);
+    // The analysis went on: every second of both links and of the gap has its line.
+    let lines = s.lines();
+    assert_eq!(lines.len(), 330);
+    assert_eq!(s.events.count("metrics"), 330);
+    assert_eq!(summary.actual_s, 330.0);
+    let file = s.session_file();
+    assert!(file.finished);
+    assert_eq!(
+        (file.parts[1].samples, file.parts[1].lost),
+        (Some(2500), Some(0))
+    );
+    // The first part's recording is whole; nothing was written over what took the name.
+    assert_eq!(
+        read_recording(&s.folder().join("part-01"))
+            .unwrap()
+            .data
+            .len(),
+        30000
+    );
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "not a folder");
+    let last = s.events.sessions().last().unwrap().save_error.clone();
+    assert_eq!(last.as_deref(), Some(why.as_str()));
+}

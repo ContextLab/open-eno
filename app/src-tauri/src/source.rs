@@ -53,6 +53,8 @@ pub struct ReplayTransport {
     /// When the first read was made.
     began: Option<Instant>,
     start_byte_asked: bool,
+    /// Whether a read has waited at the end of the recording.
+    end_waited: bool,
 }
 
 impl ReplayTransport {
@@ -75,6 +77,7 @@ impl ReplayTransport {
             given: 0,
             began: None,
             start_byte_asked: false,
+            end_waited: false,
         })
     }
 
@@ -101,6 +104,14 @@ impl Transport for ReplayTransport {
         let began = *self.began.get_or_insert(asked);
         loop {
             if self.given >= self.len {
+                // The end is noticed as the loss of a link is: first by a read that waits
+                // its time out and gets nothing, then as the link's end. A link, however
+                // short, so outlives its last byte by one read.
+                if !self.end_waited {
+                    self.end_waited = true;
+                    std::thread::sleep((asked + timeout).saturating_duration_since(Instant::now()));
+                    return Ok(0);
+                }
                 return Err(Error::Disconnected(RECORDING_ENDED.to_string()));
             }
             let now = Instant::now();
