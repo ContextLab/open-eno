@@ -376,3 +376,31 @@ fn only_the_first_stream_gets_the_chunks_made_before_it() {
     headset.close().unwrap();
     device.check();
 }
+
+#[test]
+fn a_marker_at_the_start_goes_through_the_handle() {
+    let device = PtyDevice::playing(fixture(FIXTURE));
+    let headset = start(&device).unwrap();
+    let tmp = TempDir::new("handle-mark-at-start");
+    let dir = tmp.join("session");
+    let recording = headset.record(&dir, None).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    let later = recording.mark("later").unwrap();
+    assert!(later > 0);
+    recording.mark_at_start("from the start").unwrap();
+    recording.close().unwrap();
+    let markers = read_recording(&dir).unwrap().markers;
+    let placed: Vec<(&str, u64)> = markers
+        .iter()
+        .map(|m| (m.label.as_str(), m.sample))
+        .collect();
+    assert_eq!(placed, [("later", later), ("from the start", 0)]);
+
+    // Once the headset has closed the recording, the marker is refused.
+    let other = headset.record(&tmp.join("other"), None).unwrap();
+    headset.close().unwrap();
+    assert!(matches!(
+        other.mark_at_start("too late"),
+        Err(Error::Closed(_))
+    ));
+}

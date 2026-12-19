@@ -217,6 +217,10 @@ fn a_focus_session_gives_the_known_states_and_the_folder_of_the_design() {
         .unwrap();
     assert_eq!(task.start.sample, marker.sample);
     assert_eq!(task.start.part, 1);
+    // The session and its first task begin with the link's first sample.
+    assert_eq!((task.start.sample, task.start_s), (0, 0.0));
+    assert_eq!(s.markers(1)[0].label, "session start");
+    assert_eq!(s.markers(1)[0].sample, 0);
     assert_eq!(task.end_s, Some(160.0));
     assert_eq!(file.seconds, Some(summary.seconds));
     assert_eq!(file.scores, Some(summary.scores));

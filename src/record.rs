@@ -89,7 +89,8 @@ impl Meta {
 pub struct Marker {
     pub label: String,
     /// Index the next sample had when the marker was placed (0 is the first
-    /// sample of the recording; lost samples count).
+    /// sample of the recording; lost samples count). A marker placed with
+    /// [`RecordingWriter::mark_at_start`] has 0 whenever it was placed.
     pub sample: u64,
     /// Host time (seconds since the Unix epoch) when it was placed.
     pub unix_time: f64,
@@ -261,6 +262,25 @@ impl RecordingWriter {
             self.keep(r);
         }
         sample
+    }
+
+    /// Place a marker at sample 0, seen at host time `unix_time`: for
+    /// something that held from the recording's first sample and is written
+    /// down later (for example the task that was already running when a
+    /// recording began). The line is added to `markers.jsonl` after the
+    /// markers placed before it, so the file is then not in order of sample.
+    pub fn mark_at_start(&mut self, label: &str, unix_time: f64) {
+        if self.error.is_none() {
+            let marker = Marker {
+                label: label.to_string(),
+                sample: 0,
+                unix_time,
+            };
+            let r = serde_json::to_string(&marker)
+                .map_err(io::Error::other)
+                .and_then(|text| writeln!(self.markers, "{text}"));
+            self.keep(r);
+        }
     }
 
     /// Write the last clock line, rewrite `meta.json` with `finished: true`,

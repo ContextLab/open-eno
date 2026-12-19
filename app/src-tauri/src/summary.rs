@@ -105,25 +105,31 @@ fn second_of(line: &Value) -> u64 {
     line["second"].as_u64().unwrap_or(0)
 }
 
-/// The seconds from 1 to the last line's that have no line, each as the second's number:
-/// the seconds of long gaps.
-fn missing_seconds(lines: &[Value]) -> Vec<u64> {
+/// The whole seconds of a session `total_s` long that have no line, each as the second's
+/// number: every second from 1 to the last whole one that no line carries. These are the
+/// seconds of long gaps, and those of rows the analysis did not use.
+fn missing_seconds(lines: &[Value], total_s: f64) -> Vec<u64> {
+    let whole = if total_s.is_finite() && total_s > 0.0 {
+        total_s.floor() as u64
+    } else {
+        0
+    };
     let mut missing = Vec::new();
     let mut expected = 1;
     for line in lines {
         let second = second_of(line);
-        missing.extend(expected..second);
+        missing.extend(expected..second.min(whole + 1));
         expected = expected.max(second + 1);
     }
+    missing.extend(expected..=whole);
     missing
 }
 
-/// As [`count`], with the seconds that have no line (those of long gaps: every second from
-/// 1 to the last line's that no line carries) counted as no reading in both measures and in
-/// `gap_without_lines`.
-pub fn count_with_gaps(lines: &[Value]) -> Seconds {
+/// As [`count`] for a session `total_s` long, with its whole seconds that have no line
+/// counted as no reading in both measures and in `gap_without_lines`.
+pub fn count_with_gaps(lines: &[Value], total_s: f64) -> Seconds {
     let mut seconds = count(lines);
-    add_gap(&mut seconds, missing_seconds(lines).len() as u64);
+    add_gap(&mut seconds, missing_seconds(lines, total_s).len() as u64);
     seconds
 }
 
@@ -219,7 +225,11 @@ fn stretch_at(tasks: &[TaskStretch], t: f64) -> usize {
 
 /// For each stretch, the lines that belong to it and the seconds without a line that do.
 /// The line of second `n` belongs to the stretch that holds session time `n − 1`.
-fn split<'a>(tasks: &[TaskStretch], lines: &'a [Value]) -> Vec<(Vec<&'a Value>, u64)> {
+fn split<'a>(
+    tasks: &[TaskStretch],
+    lines: &'a [Value],
+    total_s: f64,
+) -> Vec<(Vec<&'a Value>, u64)> {
     let mut parts: Vec<(Vec<&Value>, u64)> = vec![(Vec::new(), 0); tasks.len()];
     if tasks.is_empty() {
         return parts;
@@ -228,7 +238,7 @@ fn split<'a>(tasks: &[TaskStretch], lines: &'a [Value]) -> Vec<(Vec<&'a Value>, 
         let t = second_of(line).saturating_sub(1) as f64;
         parts[stretch_at(tasks, t)].0.push(line);
     }
-    for second in missing_seconds(lines) {
+    for second in missing_seconds(lines, total_s) {
         parts[stretch_at(tasks, (second - 1) as f64)].1 += 1;
     }
     parts
@@ -250,7 +260,7 @@ fn count_refs(lines: &[&Value], gap: u64) -> Seconds {
 pub fn by_stretch(tasks: &[TaskStretch], lines: &[Value], total_s: f64) -> Vec<StretchCount> {
     tasks
         .iter()
-        .zip(split(tasks, lines))
+        .zip(split(tasks, lines, total_s))
         .map(|(task, (own_lines, gap))| StretchCount {
             label: task.label.clone(),
             start_s: task.start_s,
@@ -264,7 +274,7 @@ pub fn by_stretch(tasks: &[TaskStretch], lines: &[Value], total_s: f64) -> Vec<S
 /// label added up.
 pub fn by_task(tasks: &[TaskStretch], lines: &[Value], total_s: f64) -> Vec<TaskTotals> {
     let mut totals: Vec<(TaskTotals, Vec<Value>)> = Vec::new();
-    for (task, (own_lines, gap)) in tasks.iter().zip(split(tasks, lines)) {
+    for (task, (own_lines, gap)) in tasks.iter().zip(split(tasks, lines, total_s)) {
         let at = match totals.iter().position(|(t, _)| t.label == task.label) {
             Some(at) => at,
             None => {

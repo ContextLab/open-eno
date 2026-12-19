@@ -256,3 +256,37 @@ fn marks_in_the_first_second_of_a_joined_recording_get_their_sample() {
         assert_eq!(rec.data[sample as usize], reference[3001 + sample as usize]);
     }
 }
+
+#[test]
+fn a_marker_at_the_start_is_at_sample_zero_whenever_it_is_placed() {
+    // Something that held from the recording's first sample, written down
+    // later: after 1000 bytes have been taken, the marker is still at 0.
+    let bytes = fixture("worn_cues_40s.bin");
+    let dir = TempDir::new("record-mark-at-start");
+    let mut writer = RecordingWriter::create(&dir, None, STARTED).unwrap();
+    writer.write(&bytes[..20_000], STARTED + 0.5);
+    let reached = writer.mark("later", STARTED + 0.6);
+    assert!(reached > 0);
+    writer.mark_at_start("from the start", STARTED + 0.7);
+    writer.write(&bytes[20_000..40_000], STARTED + 1.0);
+    writer.close().unwrap();
+
+    let rec = open_eno::replay::read_recording(&dir).unwrap();
+    assert_eq!(
+        rec.markers,
+        vec![
+            Marker {
+                label: "later".into(),
+                sample: reached,
+                unix_time: STARTED + 0.6
+            },
+            Marker {
+                label: "from the start".into(),
+                sample: 0,
+                unix_time: STARTED + 0.7
+            },
+        ]
+    );
+    // The export takes markers in any order.
+    assert!(dir.join("recording.bdf").exists());
+}

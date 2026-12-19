@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use open_eno::analysis::areas::MODEL;
 use open_eno::analysis::filter::{Chain, Mains};
@@ -25,13 +25,15 @@ use open_eno::headset::{Headset, RecordingHandle, Stream, Wait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::gaps::{align_up, between_links, inside_link, GapKind};
+use crate::say::say;
 use crate::session_files::{
     folder_name, new_folder, part_dir, session_id, write_session, EndedBy, Measure, MetricsLog,
     Part, SampleRef, Scores, Seconds, SessionFile, TaskStretch, FORMAT, METRICS_FILE, SESSION_FILE,
     VERSION,
 };
 use crate::settings::Settings;
-use crate::source::{Next, Source};
+use crate::source::{Link, Next, Source, RECORDING_ENDED};
 use crate::summary::{self, LongestBoth, TaskTotals};
 
 /// Samples a second.
@@ -40,6 +42,12 @@ const RATE: f64 = 250.0;
 const STREAM_CHUNKS: usize = 6000;
 /// How long the thread waits for a chunk before it looks for commands again.
 const CHUNK_WAIT: Duration = Duration::from_millis(100);
+/// How long the thread waits between asking the source for the next link.
+const LINK_WAIT: Duration = Duration::from_millis(250);
+/// The least time between two `link` events that say the session is waiting.
+const SAY_WAIT: Duration = Duration::from_secs(1);
+/// What a lost link of a replay source is called.
+const REPLAY_ENDED: &str = "The recording ended.";
 /// Samples in one `trace` event, and in one of its points.
 const TRACE_SAMPLES: usize = 125;
 const TRACE_SAMPLES_PER_POINT: u32 = 5;
@@ -394,6 +402,14 @@ struct Live {
     read_end: u64,
     /// Samples the chunks read so far said were lost.
     lost: u64,
+    /// The part follows a kept gap whose positions the analyzer has not been given yet.
+    advance_pending: bool,
+    /// The source's clock when the last chunk was taken.
+    last_arrival_s: Option<f64>,
+    /// Whether the stream was found empty since the last chunk was taken. Only then does
+    /// the time between two chunks say how far apart they arrived: chunks that waited in
+    /// the queue while the engine was busy come out at once.
+    idle_seen: bool,
 }
 
 /// The state of the engine's thread.
@@ -402,6 +418,7 @@ struct Worker {
     sink: Sink,
     commands: Receiver<Command>,
     shared: Arc<Shared>,
+    config: Config,
     baseline_s: u32,
     planned_s: Option<u32>,
     measure: Measure,
@@ -429,6 +446,17 @@ struct Worker {
     second: u64,
     /// Set when the session is to end.
     ending: Option<EndedBy>,
+    /// The phase the session was in when the link was lost.
+    phase_before: Phase,
+    /// While the link is lost: whether the source has said to wait, and when that was last
+    /// passed on.
+    waiting: bool,
+    said_at: Option<Instant>,
+    /// The analyzer refused a stretch of the signal: the reason, until the part is ended
+    /// for it.
+    refused: Option<String>,
+    /// The analyzer in use takes no more of this part; the next part starts a new one.
+    analysis_stopped: bool,
 }
 
 impl Engine {
@@ -524,17 +552,19 @@ impl Engine {
                     .headset
                     .record(&path.join(part_dir(1)), None)
                     .map_err(|e| cannot("the recording could not be started", e.to_string()))?;
+                // The session begins with the link's first sample, and so does its first
+                // task: both markers lie at sample 0, however far the stream has got.
                 let mark = |label: &str| {
                     handle
-                        .mark(label)
+                        .mark_at_start(label)
                         .map_err(|e| cannot("a marker could not be placed", e.to_string()))
                 };
                 mark("session start")?;
-                let at = mark(&task_marker(task.as_deref()))?;
+                mark(&task_marker(task.as_deref()))?;
                 session.library_version = open_eno::replay::read_recording(&path.join(part_dir(1)))
                     .map(|r| r.meta.library_version)
                     .unwrap_or_default();
-                session.tasks = vec![first_stretch(task.clone(), at)];
+                session.tasks = vec![first_stretch(task.clone())];
                 write_session(&path, &session).map_err(|e| {
                     cannot(
                         &format!("{SESSION_FILE} could not be written"),
@@ -559,8 +589,7 @@ impl Engine {
                 }
             }
         } else {
-            let at = link.headset.sample_index();
-            session.tasks = vec![first_stretch(task.clone(), at)];
+            session.tasks = vec![first_stretch(task.clone())];
         }
 
         let stream = link.headset.stream(STREAM_CHUNKS);
@@ -585,6 +614,7 @@ impl Engine {
             shared: Arc::clone(&shared),
             analyzer: Analyzer::new(config.clone()),
             trace: Trace::new(config.mains, 0),
+            config,
             baseline_s: settings.baseline_s,
             planned_s: args.planned_s,
             measure: settings.measure,
@@ -598,6 +628,9 @@ impl Engine {
                 recording,
                 read_end: 0,
                 lost: 0,
+                advance_pending: false,
+                last_arrival_s: None,
+                idle_seen: false,
             }),
             shift: 0,
             offset_s: 0,
@@ -612,6 +645,11 @@ impl Engine {
             phase: Phase::Baseline,
             second: 0,
             ending: None,
+            phase_before: Phase::Baseline,
+            waiting: false,
+            said_at: None,
+            refused: None,
+            analysis_stopped: false,
         };
         let fallback = Fallback {
             shared: Arc::clone(&shared),
@@ -687,12 +725,11 @@ impl Engine {
     }
 }
 
-/// The first stretch of a session: it counts from the session's first sample, and its
-/// `start` is where its marker lies in the recording.
-fn first_stretch(label: Option<String>, sample: u64) -> TaskStretch {
+/// The first stretch of a session: from the session's first sample.
+fn first_stretch(label: Option<String>) -> TaskStretch {
     TaskStretch {
         label,
-        start: SampleRef { part: 1, sample },
+        start: SampleRef { part: 1, sample: 0 },
         start_s: 0.0,
         end: None,
         end_s: None,
@@ -846,21 +883,64 @@ impl Worker {
         })
     }
 
-    /// Answer the commands that are waiting. Returns the reply channel of an `End`, which
-    /// is answered once the session has ended.
+    /// Answer one command. Returns the reply channel of an `End`, which is answered once
+    /// the session has ended.
+    fn answer(&mut self, command: Command) -> Option<Sender<SessionSummary>> {
+        match command {
+            Command::SwitchTask(label, reply) => {
+                let _ = reply.send(self.switch_task(label));
+            }
+            Command::AddMarker(text, reply) => {
+                let _ = reply.send(self.add_marker(&text));
+            }
+            Command::End(reply) => return Some(reply),
+        }
+        None
+    }
+
+    /// Answer the commands that are waiting; as [`Worker::answer`] for an `End`.
     fn answer_commands(&mut self) -> Option<Sender<SessionSummary>> {
         while let Ok(command) = self.commands.try_recv() {
-            match command {
-                Command::SwitchTask(label, reply) => {
-                    let _ = reply.send(self.switch_task(label));
-                }
-                Command::AddMarker(text, reply) => {
-                    let _ = reply.send(self.add_marker(&text));
-                }
-                Command::End(reply) => return Some(reply),
+            if let Some(reply) = self.answer(command) {
+                return Some(reply);
             }
         }
         None
+    }
+
+    /// Start the analysis again at session position `first`, a whole second: a new
+    /// analyzer, so a new baseline, new latches and a new app-style window. The seconds
+    /// between the newest line and `first` have no line and are counted as no reading.
+    fn new_analysis(&mut self, first: u64) {
+        self.analyzer = Analyzer::starting_at(self.config.clone(), first);
+        self.offset_s = first / RATE as u64;
+        summary::add_gap(&mut self.seconds, self.offset_s.saturating_sub(self.second));
+        self.progress.readings_s = 0;
+        self.progress.closed_at_s = None;
+        self.phase = Phase::Baseline;
+        self.analysis_stopped = false;
+    }
+
+    /// The lines of one call of the analyzer, or its refusal: kept as the reason for which
+    /// the part is ended, and the analyzer takes no more of the part.
+    fn take_lines(
+        &mut self,
+        result: Result<Vec<Metrics>, open_eno::analysis::pipeline::AnalysisError>,
+    ) {
+        match result {
+            Ok(lines) => {
+                for line in lines {
+                    self.on_line(line);
+                }
+            }
+            Err(e) => {
+                self.note_save_error("The analysis refused a stretch of the signal", &e);
+                self.analysis_stopped = true;
+                self.refused = Some(format!(
+                    "The analysis could not go on with this stretch of the signal: {e}."
+                ));
+            }
+        }
     }
 
     /// One line of the analyzer: placed on the session timeline, saved, counted and sent.
@@ -918,12 +998,47 @@ impl Worker {
     }
 
     /// One chunk of the stream: to the analyzer on the session timeline, and to the traces.
-    fn on_chunk(&mut self, chunk: Chunk) {
+    /// `arrival_s` is the source's clock when the chunk was taken from the stream, when it
+    /// was taken as it came.
+    fn on_chunk(&mut self, chunk: Chunk, arrival_s: Option<f64>) {
+        let mut restart_at = None;
+        let mut advance = false;
         if let Some(live) = self.live.as_mut() {
+            // A gap the counter cannot express shows only on the clock.
+            if let Some(now) = arrival_s {
+                let measured = match (live.idle_seen, live.last_arrival_s) {
+                    (true, Some(last)) => Some(now - last),
+                    _ => None,
+                };
+                live.last_arrival_s = Some(now);
+                live.idle_seen = false;
+                if let Some(clock_gap_s) = measured {
+                    let rows = chunk.data.len() as u64;
+                    if let GapKind::Long { samples } = inside_link(chunk.lost, clock_gap_s, rows) {
+                        let first = align_up(self.shift + live.read_end + samples);
+                        if first >= chunk.first_sample {
+                            restart_at = Some(first);
+                        }
+                    }
+                }
+            }
             let before = chunk.first_sample.saturating_sub(live.read_end);
             let inside = chunk.lost.saturating_sub(before);
             live.read_end = chunk.first_sample + chunk.data.len() as u64 + inside;
             live.lost += chunk.lost;
+            advance = std::mem::take(&mut live.advance_pending);
+        }
+        if let Some(first) = restart_at {
+            // The recording carries on with its own sample numbers; the session timeline
+            // moves on by what the clock measured.
+            self.shift = first - chunk.first_sample;
+            self.new_analysis(first);
+            self.trace.restart(first);
+        } else if advance && !self.analysis_stopped {
+            // The positions between the parts were never given: they are lost to the
+            // analyzer, and their seconds come out as lines without a reading.
+            let skipped = self.analyzer.push(self.shift, &[]);
+            self.take_lines(skipped);
         }
         let placed = Chunk {
             first_sample: self.shift + chunk.first_sample,
@@ -935,13 +1050,9 @@ impl Worker {
         {
             self.send(Event::Trace(event));
         }
-        match self.analyzer.push_chunk(&placed) {
-            Ok(lines) => {
-                for line in lines {
-                    self.on_line(line);
-                }
-            }
-            Err(e) => self.note_save_error("The analysis refused a stretch of the signal", &e),
+        if !self.analysis_stopped {
+            let lines = self.analyzer.push_chunk(&placed);
+            self.take_lines(lines);
         }
     }
 
@@ -963,7 +1074,7 @@ impl Worker {
         // Every complete recorded second gets its line.
         while let Some(item) = self.live.as_mut().and_then(|live| live.stream.next()) {
             if let Ok(chunk) = item {
-                self.on_chunk(chunk);
+                self.on_chunk(chunk, None);
             }
         }
         let Some(live) = self.live.take() else {
@@ -1031,6 +1142,9 @@ impl Worker {
             task.end = last;
             task.end_s = Some(actual_s);
         }
+        // Whole seconds at the end that got no line (rows the analysis did not use) are
+        // counted with the seconds of long gaps.
+        self.seconds = summary::count_with_gaps(&self.lines, actual_s);
         self.session.finished = true;
         self.session.ended_by = Some(ended_by);
         self.session.actual_s = Some(actual_s);
@@ -1047,10 +1161,127 @@ impl Worker {
         summary
     }
 
-    /// The link was lost.
-    fn on_lost(&mut self, _error: Error) {
+    /// The link was lost: the part is closed and the session waits for the source's next
+    /// link.
+    fn on_lost(&mut self, error: &Error) {
+        let reason = match error {
+            Error::Disconnected(why)
+                if why == RECORDING_ENDED && self.session.source == "replay" =>
+            {
+                REPLAY_ENDED.to_string()
+            }
+            other => say(other),
+        };
+        self.lose_link(reason);
+    }
+
+    fn lose_link(&mut self, reason: String) {
+        self.phase_before = self.phase;
         self.close_part(false);
-        self.ending = Some(EndedBy::SourceEnded);
+        self.refused = None;
+        self.send_link(LinkState::Lost, Some(reason));
+        self.write_session();
+        self.waiting = false;
+        self.said_at = None;
+    }
+
+    /// A new link: a new part. After a kept gap the same analyzer goes on; after a long
+    /// one, or one of unknown length, a new analyzer starts at the next whole second.
+    fn on_link(&mut self, link: Link) {
+        let previous_end = self.end_position();
+        let mut kind = between_links(link.gap_s);
+        if self.analysis_stopped {
+            if let GapKind::Kept { lost } = kind {
+                kind = GapKind::Long { samples: lost };
+            }
+        }
+        let (first, new_baseline) = match kind {
+            GapKind::Kept { lost } => (previous_end + lost, false),
+            GapKind::Long { samples } => (align_up(previous_end + samples), true),
+        };
+        let dir = part_dir(self.part() + 1);
+        let mut recording = None;
+        if let Some(folder) = self.folder.clone() {
+            let started = link
+                .headset
+                .record(&folder.join(&dir), None)
+                .and_then(|handle| {
+                    let label = task_marker(self.current_task().and_then(|t| t.label.as_deref()));
+                    handle.mark_at_start(&label).map(|()| handle)
+                });
+            match started {
+                Ok(handle) => recording = Some(handle),
+                Err(e) => self
+                    .note_save_error(&format!("The recording in {dir} could not be started"), &e),
+            }
+        }
+        self.session.parts.push(Part {
+            dir,
+            began_unix: link.began_unix,
+            first_session_sample: first,
+            gap_before_s: link.gap_s.unwrap_or(0.0),
+            new_baseline,
+            baseline_end_s: None,
+            samples: None,
+            lost: None,
+            unused_rows_at_end: 0,
+        });
+        self.shift = first;
+        if new_baseline {
+            self.new_analysis(first);
+        } else {
+            self.phase = self.phase_before;
+        }
+        self.trace.restart(first);
+        let stream = link.headset.stream(STREAM_CHUNKS);
+        self.live = Some(Live {
+            headset: Some(link.headset),
+            stream,
+            recording,
+            read_end: 0,
+            lost: 0,
+            advance_pending: !new_baseline,
+            last_arrival_s: None,
+            idle_seen: false,
+        });
+        self.write_session();
+        self.send_link(LinkState::Connected, None);
+        self.send_session();
+    }
+
+    /// One step of waiting for the link: ask the source, and listen for commands for a
+    /// quarter of a second. Returns the reply channel of an `End`.
+    fn reconnect(&mut self) -> Option<Sender<SessionSummary>> {
+        match self.source.next() {
+            Next::Finished => {
+                self.ending = Some(EndedBy::SourceEnded);
+                None
+            }
+            Next::Link(link) => {
+                self.on_link(link);
+                None
+            }
+            Next::Wait(reason) => {
+                if !self.waiting {
+                    self.waiting = true;
+                    self.phase = Phase::Reconnecting;
+                    self.send_session();
+                }
+                if self.said_at.is_none_or(|at| at.elapsed() >= SAY_WAIT) {
+                    self.said_at = Some(Instant::now());
+                    self.send_link(LinkState::Reconnecting, Some(reason));
+                }
+                match self.commands.recv_timeout(LINK_WAIT) {
+                    Ok(command) => self.answer(command),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                    // No one can send a command any more: only wait.
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        std::thread::sleep(LINK_WAIT);
+                        None
+                    }
+                }
+            }
+        }
     }
 
     fn run(mut self) {
@@ -1064,14 +1295,24 @@ impl Worker {
                 break;
             }
             let Some(live) = self.live.as_mut() else {
-                self.ending = Some(EndedBy::SourceEnded);
-                break;
+                if let Some(reply) = self.reconnect() {
+                    asked_to_end = Some(reply);
+                    self.ending = Some(EndedBy::User);
+                }
+                continue;
             };
             match live.stream.next_timeout(CHUNK_WAIT) {
-                Wait::Item(Ok(chunk)) => self.on_chunk(chunk),
-                Wait::Item(Err(e)) => self.on_lost(e),
-                Wait::End => self.on_lost(Error::Disconnected("the stream ended".to_string())),
-                Wait::TimedOut => {}
+                Wait::Item(Ok(chunk)) => {
+                    let now = self.source.now_s();
+                    self.on_chunk(chunk, Some(now));
+                }
+                Wait::Item(Err(e)) => self.on_lost(&e),
+                Wait::End => self.on_lost(&Error::Disconnected("the stream ended".to_string())),
+                Wait::TimedOut => live.idle_seen = true,
+            }
+            // The analyzer refused the signal: the part ends as when the link is lost.
+            if let Some(reason) = self.refused.take() {
+                self.lose_link(reason);
             }
         }
         let summary = self.finish(self.ending.unwrap_or(EndedBy::SourceEnded));
@@ -1092,7 +1333,5 @@ impl Worker {
                 }
             }
         }
-        // The source is kept until here so that its clock outlives the session.
-        let _ = &self.source;
     }
 }

@@ -43,7 +43,7 @@ A recording that starts in the middle of the stream has no start-up packets. The
 
 ## markers.jsonl
 
-Each line is `{"label", "sample", "unix_time"}`: the text, the sample number, and the host time in seconds since the Unix epoch when the marker was placed.
+Each line is `{"label", "sample", "unix_time"}`: the text, the sample number, and the host time in seconds since the Unix epoch when the marker was placed. The Rust library can also place a marker at sample 0 after the recording has begun (`mark_at_start`), for something that held from the first sample on; such a line comes after the markers placed before it, so the file is not always in order of sample.
 
 ## recording.bdf
 

@@ -600,6 +600,21 @@ impl RecordingHandle {
         }
     }
 
+    /// Place a marker at sample 0 of the recording, whenever this is called
+    /// (see [`RecordingWriter::mark_at_start`]). Fails as
+    /// [`RecordingHandle::mark`] does once the recording has been closed.
+    pub fn mark_at_start(&self, label: &str) -> Result<(), Error> {
+        match &mut *lock(&self.slot) {
+            Slot::Open(writer) => {
+                writer.mark_at_start(label, now_unix());
+                Ok(())
+            }
+            Slot::Closed { link_failure, .. } => Err(link_failure
+                .clone()
+                .unwrap_or_else(|| Error::Closed(CLOSED_WITH_HEADSET.to_string()))),
+        }
+    }
+
     /// True once the recording takes no more bytes: the headset closed it,
     /// or the link dropped. Its files are complete and closed.
     pub fn is_closed(&self) -> bool {

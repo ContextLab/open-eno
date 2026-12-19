@@ -259,3 +259,34 @@ pub fn assert_own_state(lines: &[Value], from: u64, to: u64, state: &str) {
         }
     }
 }
+
+/// `stepped()` cut in two recordings inside `dir`: samples 0 to 29999, and samples 37500 to
+/// 39999 (its counter starting at 4000).
+pub fn two_part_dirs(dir: &Path) -> Vec<PathBuf> {
+    let rows = signals::stepped();
+    let first = dir.join("first");
+    let second = dir.join("second");
+    recording(&first, &packets(&rows[..30000], 0));
+    recording(&second, &packets(&rows[37500..], 4000));
+    vec![first, second]
+}
+
+/// The two recordings of `two_part_dirs` as a link at speed 50 with `gap_s` between them.
+pub fn two_parts(dir: &Path, gap_s: f64) -> Source {
+    link(two_part_dirs(dir), gap_s)
+}
+
+/// The lines the library's analyzer gives for the rows of `two_part_dirs` with the 7500
+/// positions between them lost: the independent path for a kept gap of 30 s.
+pub fn two_part_direct(dir: &Path, kind: SessionKind) -> Vec<Value> {
+    use open_eno::analysis::pipeline::{Analyzer, Config};
+    let dirs = two_part_dirs(&dir.join("direct"));
+    let rows = |d: &PathBuf| open_eno::replay::read_recording(d).unwrap().data;
+    let mut analyzer = Analyzer::new(Config::new(kind));
+    let mut lines = analyzer.push(0, &rows(&dirs[0])).unwrap();
+    lines.extend(analyzer.push(37500, &rows(&dirs[1])).unwrap());
+    lines
+        .iter()
+        .map(|line| serde_json::to_value(line).unwrap())
+        .collect()
+}

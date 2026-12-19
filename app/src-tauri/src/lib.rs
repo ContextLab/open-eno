@@ -4,6 +4,7 @@
 //! reads saved sessions back, so that tests and examples can use it without a window.
 
 pub mod engine;
+pub mod gaps;
 pub mod say;
 pub mod session_files;
 pub mod settings;
