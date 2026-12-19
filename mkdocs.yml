@@ -13,6 +13,7 @@ nav:
   - Troubleshooting: troubleshooting.md
   - macOS connection: macos-connection.md
   - "App: web-view proof": app/webview-proof.md
+  - "App: sessions": app/sessions.md
 theme:
   name: material
 plugins:

@@ -13,7 +13,7 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 
 ## The Mac app
 
-`app/` holds the start of a Mac app for sessions with the headset. At this stage it opens a window and runs a self-test of the system web view ([results](docs/app/webview-proof.md)); it does not connect to a headset. See [app/README.md](app/README.md).
+`app/` holds the start of a Mac app for sessions with the headset. At this stage it opens a window and runs a self-test of the system web view ([results](docs/app/webview-proof.md)); it does not connect to a headset. Its Rust side can run a session on a replayed recording and save it as a folder ([saved sessions](docs/app/sessions.md)); no screen offers this yet, and no session has been run with a headset. See [app/README.md](app/README.md).
 
 ## Install
 

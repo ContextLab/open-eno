@@ -86,3 +86,11 @@ jobs:
           # The Intel runner gives the web view no WebGL context (seen 2026-12-17); the 3D tests
           # there require the self-test to report exactly that.
           OPEN_ENO_TEST_EXPECT_NO_WEBGL: ${{ matrix.os == 'macos-15-intel' && '1' || '' }}
+      # Session folders the app's engine saves, read back with the Python package.
+      - uses: astral-sh/setup-uv@v6
+      - name: uv sync
+        run: uv sync --all-groups
+        working-directory: ${{ github.workspace }}
+      - name: pytest -m app
+        run: uv run pytest -m app
+        working-directory: ${{ github.workspace }}

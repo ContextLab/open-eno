@@ -39,10 +39,11 @@ cache-keys = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
-addopts = "-m 'not hardware and not model'"
+addopts = "-m 'not hardware and not model and not app'"
 markers = [
     "hardware: needs a headset (run with -m hardware)",
     "model: rebuilds the head model; needs MNE and the fsaverage files (run with -m model)",
+    "app: builds the Mac app crate (run with -m app on macOS)",
 ]
 # Remove each test's tmp_path after the run, also for failed tests.
 tmp_path_retention_policy = "none"

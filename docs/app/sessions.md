@@ -1,0 +1,253 @@
+# App: saved sessions
+
+This page is for someone who wants to read the sessions the Mac app saves from their own code. It describes the files as the app writes them.
+
+This stage of the app was tested on replayed recordings only. No session has been run with a headset.
+
+## Where sessions are saved
+
+Each session is one folder inside the sessions folder. The sessions folder is `open-eno` in Documents unless the settings name another folder.
+
+Nothing is saved when a session is started with saving off, or when it runs on a recording that was opened for viewing.
+
+## The session folder
+
+A session folder is named after the session's start time in UTC and its kind, for example `2026-12-17T19-02-21Z-focus`.
+
+|File|Contents|
+|-|-|
+|`session.json`|what the session was: kind, times, tasks, parts, counts|
+|`metrics.jsonl`|one line of JSON for each second of analysis|
+|`part-01`, `part-02`, ...|one recording folder for each link, as described in [Recordings](../recordings.md)|
+
+There is always a `part-01`. A session whose link was never lost has only that part. Each part is a whole recording by itself and can be read alone.
+
+## `session.json`
+
+|Field|Contents|
+|-|-|
+|`format`|`open-eno-session`|
+|`version`|1|
+|`id`|the session's id; the folder is named after it|
+|`kind`|`focus`, `meditation` or `record_only`|
+|`started_unix`|host time of the start, in seconds since 1970|
+|`planned_s`|the planned length in seconds, if one was set|
+|`actual_s`|the length in seconds on the session timeline, gaps included; `null` until the session has ended|
+|`finished`|`true` once the session has ended and its files are closed|
+|`ended_by`|`user`, `planned_length` or `source_ended`; `null` until the session has ended|
+|`app_version`, `library_version`|the versions that wrote the session|
+|`model`|the name of the head model of the area values|
+|`measure`|which measure the screens showed first: `app` or `own`|
+|`analysis`|the configuration of the analysis, with the numbers of the state rule|
+|`sound`|the sound settings in use, as the page gave them|
+|`source`|`replay` or `headset`|
+|`baseline_end_s`|the session second at which the first baseline closed, if it did|
+|`seconds`|seconds under each label, for both measures (below); `null` until the session has ended|
+|`scores`|the app-style scores (below); `null` until the session has ended|
+|`parts`|one entry for each part (below)|
+|`tasks`|one entry for each task stretch (below)|
+
+No path appears in `session.json`: parts are named by their folder inside the session folder.
+
+### Parts
+
+|Field|Contents|
+|-|-|
+|`dir`|the part's folder: `part-01`, `part-02`, ...|
+|`began_unix`|host time at which the part's link began|
+|`first_session_sample`|the position on the session timeline of the part's sample 0|
+|`gap_before_s`|seconds between the end of the part before and the start of this one; 0 for the first part|
+|`new_baseline`|whether a new baseline began with this part|
+|`baseline_end_s`|the session second at which the baseline begun in this part closed, if it did|
+|`samples`|sample positions in the part, lost ones counted; `null` while the part is open|
+|`lost`|samples lost in the part; `null` while the part is open|
+|`unused_rows_at_end`|rows at the end of the part that the analysis held back and did not use|
+
+### Tasks
+
+A task stretch is a stretch of the session with one label. A session always has at least one stretch; its label is `null` when no task was named.
+
+|Field|Contents|
+|-|-|
+|`label`|the task's label, or `null`|
+|`start`|where the stretch begins: `part` (from 1) and `sample` (in that part's own recording)|
+|`start_s`|the same place in seconds on the session timeline|
+|`end`, `end_s`|where the stretch ends; `null` while it is open|
+
+### Positions
+
+The session timeline counts sample positions from the session's first sample, at 250 a second. Position `p` lies in the last part whose `first_session_sample` is at most `p`, at sample `p − first_session_sample` of that part's recording. A position between two parts lies in a gap and has no sample.
+
+Line `n` of the analysis covers the positions `(n − 1) × 250` to `n × 250 − 1`.
+
+## `metrics.jsonl`
+
+Each line is the line the analysis makes for one second. How each field is computed is in [Analysis](../analysis.md#the-line-of-each-second). The fields are `second`, `usable_fraction`, `contact`, `band_power`, `areas`, `app`, `app_clean`, `app_state`, `focus`, `calm`, `muscle`, `in_baseline`, `baseline`, `focus_z`, `calm_z`, `state` and `links`.
+
+- `baseline` and `links` are in the line that produced them and in no other. A reader keeps the last one seen.
+- `areas` is five bare rows `[theta, alpha, beta, total]` in the order of the weights file, rounded to 4 significant figures.
+- The thresholds of the state rule are provisional.
+- A line without an index is a second with no reading. It is never filled in.
+- An app-style value with `app_clean` false came from a window in which a contact was off or samples were unusable.
+- The states say what the rule computed. They are not a measurement of a mental state.
+
+These are numbers computed from four sensors. They are not a measurement of how calm or focused you were.
+
+The file grows by about 1.2 kB a second. A session of 160 seconds measured 193,452 bytes, which is about 4.4 MB an hour.
+
+## The two measures
+
+Every line carries both measures.
+
+- The app-style measure (`app`, `app_clean`, `app_state`) compares two ratios against fixed levels. It needs no baseline.
+- The baseline-relative measure (`focus`, `calm`, `focus_z`, `calm_z`, `state`) compares two indices against the session's own baseline.
+
+The `measure` setting chooses which one the screens show first. Both are always saved.
+
+## Seconds and scores
+
+`seconds` holds, for each measure (`app` and `own`), the number of seconds under each label: `baseline`, `focused`, `calm`, `neither`, `no_reading`, `unassigned`. `no_index` counts the seconds without a value of the measure, whatever label they carry. `gap_without_lines` counts the whole seconds that have no line; they are counted as `no_reading` in both measures.
+
+`scores` holds the app-style scores: of the seconds with a ratio, the percentage at or above its level (calm 1.3, focus 0.4), rounded to a whole number. `counted_s` is the number of lines with app-style values and `not_clean_s` the number of those whose `app_clean` is false.
+
+## Markers
+
+The app places these markers in a part's `markers.jsonl`:
+
+|Marker|When|
+|-|-|
+|`session start`|at sample 0 of `part-01`|
+|`task: <label>`|at the start of each task stretch, and at sample 0 of each later part for the task then running; `task: (none)` when there is no label|
+|`baseline end`|when the app learnt that the baseline had closed|
+|`marker: <text>`|when a marker was added by hand|
+|`session end`|at the end, if the link was still up|
+
+`baseline end` is placed when the app learnt of it, which is a little after the second itself. The exact second is the part's `baseline_end_s`.
+
+## The baseline
+
+From the second the settings give (60 by default) the baseline is tried at each second, and it closes when it has enough usable values: at least 45 kept seconds, as [Analysis](../analysis.md#baseline) describes. Until then it stays open, so it may close later than its setting. In a session with too little usable signal it never closes: `baseline_end_s` stays `null`, every line has `in_baseline` true, and no line has a z value.
+
+## A lost link
+
+When the link is lost the session waits. When the link comes back a new part begins.
+
+- A gap of at most 65,535 samples (262.14 seconds) keeps the baseline. The seconds of the gap have lines without a reading.
+- A longer gap, or one of unknown length, starts a new part with a new baseline (`new_baseline` true). The part begins at the next whole second of the timeline. The seconds of the gap have no lines and are counted in `gap_without_lines`.
+- The headset numbers its packets with a counter that repeats after 65,536 samples. A gap inside one link that is longer than the counter can express is caught by the clock: when the clock says at least 131.072 seconds more than the counter accounts for, the gap is treated as a long gap. No new part begins, since the link was not lost.
+
+The analysis works on whole seconds and holds back rows until it has a whole chunk in place. Rows it still held when a part ended are not used; their number is `unused_rows_at_end`.
+
+If a part's recording cannot be started or closed, the session goes on and says so; the session is then not saved whole.
+
+## An unfinished session
+
+If the app quits or crashes during a session, the folder stays as it was at that moment:
+
+- `session.json` has `finished` false, and `actual_s`, `ended_by`, `seconds` and `scores` are `null`. The last task stretch has no `end`.
+- `metrics.jsonl` holds the lines written so far. Its last line may be cut short.
+- The open part is a recording that was not closed. It still reads, with `finished` false in its `meta.json`.
+
+The Log lists such a session as unfinished, with its length and counts taken from the lines that are there.
+
+## The Log and the CSV
+
+The Log is built from the session folders each time. There is no database.
+
+The CSV has one row for each task stretch of every session, oldest session first. Lines end with CR LF. The app asks where to save it with the system's save panel and offers the name `open-eno-work-log.csv`.
+
+|Column|Contents|
+|-|-|
+|`session_id`|the session folder's name|
+|`kind`|`focus`, `meditation` or `record_only`|
+|`finished`|`true` or `false`|
+|`session_start_utc`|for example `2026-12-17T19:02:21Z`|
+|`task`|the stretch's label; empty when there is none|
+|`stretch_start_utc`|when the stretch began|
+|`start_s`, `end_s`, `duration_s`|seconds on the session timeline, with at most 3 decimals|
+|`focused_s`, `calm_s`, `neither_s`, `no_reading_s`, `unassigned_s`|seconds under each label of the app-style measure|
+|`own_baseline_s`, `own_focused_s`, `own_calm_s`, `own_neither_s`, `own_no_reading_s`, `own_unassigned_s`, `own_no_index_s`|the same for the baseline-relative measure|
+|`start_part`, `start_sample`, `end_part`, `end_sample`|where the stretch begins and ends in the recording; the end is empty for an open stretch|
+
+### Text in the CSV
+
+A spreadsheet may run a cell that looks like a formula. The two text columns, `session_id` and `task`, are therefore written by one rule:
+
+Every control character (tab, carriage return and line feed among them) becomes a space; then a single quote is put before any of `=`, `+`, `-`, `@` and their full-width forms that is the first character of the field or of a piece after a comma or a semicolon, not counting white space and double quotes in front of it; then the field is put in quotes with the quotes inside it doubled.
+
+A spreadsheet shows a cell that begins with a single quote as text.
+
+|Label|Written as|
+|-|-|
+|`deep-work`|`deep-work` (unchanged: the hyphen is inside a word)|
+|`-x`|`'-x`|
+|`a, -b`|`a, '-b` (the piece after the comma gets the quote)|
+|`x;=1+1`|`x;'=1+1`|
+
+The number columns are numbers the app formats itself and are written plain, so a negative number stays a number.
+
+### What the Log reads
+
+Session folders are passed from person to person, so the Log treats a session folder as input it cannot trust. A folder that breaks one of these limits is left out of the Log and named with the reason:
+
+- a session is at most 7 days long on its timeline, gaps included, and every time and sample count in its files must fit in that;
+- `metrics.jsonl` is read one line at a time. A line is at most 8 kB (the longest line the app wrote in its tests is 1860 bytes), there are at most 86,400 lines (the seconds of 24 hours of signal), and the file is at most 256 MB;
+- each line must be exactly a line of the analysis: a line with a key the analysis does not write, at any depth, is refused. Only a last line that was cut short is forgiven;
+- the seconds of the lines must rise from line to line;
+- `session.json`, a part's `meta.json` and its `markers.jsonl` are at most 4 MB each;
+- at most 1000 tasks and 1000 parts;
+- a part's folder must be named as the app names it (`part-01` for the first, and so on);
+- the session folder, its part folders and the files read in them must be real folders and files, not links.
+
+The CSV is never written through a link: if something that is not a plain file has the name chosen for it, nothing is written.
+
+## Opening a recording to view
+
+A recording folder, or a session folder (its `part-01` is played), can be opened for viewing. The folder is chosen with the system's folder chooser and is checked before anything in it is played:
+
+- it must be a real folder, and `raw.bin`, `meta.json`, `markers.jsonl` and `clock.jsonl` in it must be plain files, not links;
+- a recording that is played is at most 24 hours long: `raw.bin` at most 432 MB and at most 21,600,000 sample positions, lost samples counted. The positions are counted from the bytes of `raw.bin` themselves, not taken from `meta.json`, and the count is held while playing too. The reader holds a whole recording in memory;
+- the counts in the `meta.json` of a closed recording must be exactly those its `raw.bin` decodes to. A recording that was never closed has no counts in its `meta.json`, and the decoded ones are used;
+- `meta.json` and `markers.jsonl` are at most 4 MB each, `clock.jsonl` at most 16 MB.
+
+A session that runs on a recording opened for viewing saves nothing.
+
+## What the page can ask for
+
+The app's window is a web page that asks the Rust side for things by command. The page never names a place on the disk.
+
+|Command|Takes from the page|Confined by|
+|-|-|-|
+|`load_settings`|nothing|reads the app's own settings file|
+|`save_settings`|the settings|the sessions folder in them must be the stored one; the numbers are checked|
+|`choose_sessions_folder`|nothing|the folder comes from the system's folder chooser|
+|`use_default_sessions_folder`|nothing|sets the folder back to the default|
+|`open_replay`|a speed|the folder comes from the folder chooser and is checked as above|
+|`start_session`|kind, planned length, task label, whether to save, sound settings|a label is at most 60 characters with no control characters; the sound settings are stored as data|
+|`switch_task`|a label|as the task label|
+|`add_marker`|a text|as the task label|
+|`end_session`|nothing||
+|`list_sessions`|nothing|reads the sessions folder by the limits above|
+|`read_session`|an id|the id must be the plain name of one folder in the sessions folder; that folder is read by the limits above|
+|`export_csv`|nothing|the file's place comes from the system's save panel|
+|`reveal`|an id, or nothing for the sessions folder|as `read_session`'s id; only a real folder inside the sessions folder is shown in the Finder|
+
+The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`.
+
+## Reading a session folder
+
+Each part reads with the Python package, and the other two files are JSON:
+
+```text
+import json
+from pathlib import Path
+
+import open_eno
+
+folder = Path("2026-12-17T19-02-21Z-focus")
+session = json.loads((folder / "session.json").read_text())
+lines = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
+for part in session["parts"]:
+    recording = open_eno.read_recording(folder / part["dir"])
+    print(part["dir"], recording.data.shape, part["first_session_sample"])
+```
