@@ -5,7 +5,7 @@
 //! [`export_csv`] writes one row for each task stretch of every session.
 
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use open_eno::analysis::state::SessionKind;
@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::session_files::{
-    folder_name, parse_metrics, parse_session, part_dir, utc, EndedBy, Measure, Scores, Seconds,
-    SessionFile, StateSeconds, TaskStretch, METRICS_FILE, SESSION_FILE,
+    folder_name, parse_session, part_dir, utc, EndedBy, Measure, Scores, Seconds, SessionFile,
+    StateSeconds, TaskStretch, METRICS_FILE, SESSION_FILE,
 };
 use crate::summary::{self, LongestBoth, StretchCount, TaskTotals};
 
@@ -50,6 +50,11 @@ pub const MAX_MARKERS: usize = 100_000;
 const MAX_SMALL_FILE: u64 = 4 * 1024 * 1024;
 /// The largest `metrics.jsonl` the Log reads: 256 MiB. The app writes about 4.4 MB an hour.
 const MAX_METRICS_FILE: u64 = 256 * 1024 * 1024;
+/// The longest line of `metrics.jsonl` the Log reads: 64 KiB. The app's lines are about
+/// 1.2 kB.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+/// The most lines of `metrics.jsonl` the Log reads: one for each second of [`MAX_SESSION_S`].
+const MAX_LINES: usize = 7 * 86_400;
 /// The latest start the Log reads: the year 3000, in seconds since 1970.
 const MAX_STARTED_UNIX: f64 = 32_503_680_000.0;
 
@@ -130,10 +135,10 @@ struct Loaded {
     lines: Vec<Value>,
 }
 
-/// The text of the file `file` inside a session folder, read only when it is a plain file
-/// (not a link, which could lead outside the folder) of at most `limit` bytes. `Ok(None)`
-/// when there is no such file. `what` and `name` are for the sentence.
-fn plain_file(path: &Path, what: &str, name: &str, limit: u64) -> Result<Option<String>, String> {
+/// Open `path` inside a session folder for reading, only when it is a plain file (not a
+/// link, which could lead outside the folder) of at most `limit` bytes. `Ok(None)` when
+/// there is no such file. `what` and `name` are for the sentence.
+fn open_plain(path: &Path, what: &str, name: &str, limit: u64) -> Result<Option<fs::File>, String> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -155,10 +160,20 @@ fn plain_file(path: &Path, what: &str, name: &str, limit: u64) -> Result<Option<
             limit / (1024 * 1024)
         ));
     }
-    let mut text = String::new();
-    // The limit holds even if the file grows between the two calls.
     fs::File::open(path)
-        .and_then(|file| file.take(limit).read_to_string(&mut text))
+        .map(Some)
+        .map_err(|e| format!("{what} of the session {name} could not be read: {e}."))
+}
+
+/// The text of a small file inside a session folder, as [`open_plain`] opens it.
+fn plain_file(path: &Path, what: &str, name: &str, limit: u64) -> Result<Option<String>, String> {
+    let Some(file) = open_plain(path, what, name, limit)? else {
+        return Ok(None);
+    };
+    let mut text = String::new();
+    // The limit holds even if the file grows after it was measured.
+    file.take(limit)
+        .read_to_string(&mut text)
         .map_err(|e| format!("{what} of the session {name} could not be read: {e}."))?;
     Ok(Some(text))
 }
@@ -244,14 +259,60 @@ fn check_session(folder: &Path, name: &str, session: &SessionFile) -> Result<(),
 
 /// The lines of the session's `metrics.jsonl`, each an object whose `second` is later than
 /// the line's before and within [`MAX_SESSION_S`].
+///
+/// The file is read one line at a time and each line is checked as it is read, so what is
+/// held at once is one line of text (at most [`MAX_LINE_BYTES`]) and the lines accepted so
+/// far (at most [`MAX_LINES`]); reading stops at the first line that cannot be used. A last
+/// line that is not JSON (cut short by a crash) is left out; any other is refused.
 fn checked_lines(folder: &Path, name: &str) -> Result<Vec<Value>, String> {
     let what = format!("The file {METRICS_FILE}");
-    let text = plain_file(&folder.join(METRICS_FILE), &what, name, MAX_METRICS_FILE)?
+    let file = open_plain(&folder.join(METRICS_FILE), &what, name, MAX_METRICS_FILE)?
         .ok_or_else(|| format!("The session {name} has no file {METRICS_FILE}."))?;
-    let lines = parse_metrics(&text)
-        .map_err(|e| format!("{what} of the session {name} could not be read: {e}."))?;
+    let refused = |why: String| format!("{what} of the session {name} cannot be used: {why}.");
+    let mut reader = BufReader::new(file);
+    let mut lines = Vec::new();
+    let mut row = Vec::new();
+    let mut number = 0usize;
     let mut last = 0u64;
-    for line in &lines {
+    // A line that was not JSON: refused once a further line shows it was not the last.
+    let mut broken: Option<usize> = None;
+    loop {
+        row.clear();
+        // One byte more than a line may have, so that a longer one is seen without being
+        // read to its end.
+        let read = (&mut reader)
+            .take(MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut row)
+            .map_err(|e| format!("{what} of the session {name} could not be read: {e}."))?;
+        if read == 0 {
+            break;
+        }
+        number += 1;
+        if row.last() == Some(&b'\n') {
+            row.pop();
+        } else if row.len() > MAX_LINE_BYTES {
+            return Err(refused(format!(
+                "line {number} is a line longer than the Log reads ({} kB)",
+                MAX_LINE_BYTES / 1024
+            )));
+        }
+        if row.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        if let Some(broken) = broken {
+            return Err(refused(format!(
+                "line {broken} is not a line of the analysis"
+            )));
+        }
+        let Ok(line) = serde_json::from_slice::<Value>(&row) else {
+            broken = Some(number);
+            continue;
+        };
+        if lines.len() == MAX_LINES {
+            return Err(refused(
+                "it has more lines than a session of 7 days has seconds".to_string(),
+            ));
+        }
         let second = line
             .as_object()
             .and_then(|object| object.get("second"))
@@ -259,12 +320,12 @@ fn checked_lines(folder: &Path, name: &str) -> Result<Vec<Value>, String> {
         match second {
             Some(second) if second > last && second as f64 <= MAX_SESSION_S => last = second,
             _ => {
-                return Err(format!(
-                    "{what} of the session {name} cannot be used: the seconds of its lines are \
-                     not in order or are out of range."
-                ))
+                return Err(refused(format!(
+                    "the second of line {number} is not in order or is out of range"
+                )))
             }
         }
+        lines.push(line);
     }
     Ok(lines)
 }
@@ -408,10 +469,11 @@ fn subfolders(sessions_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(folders)
 }
 
-/// Every session of `sessions_dir` with what it needs for a detail, oldest first, and what
-/// was skipped.
-fn load_all(sessions_dir: &Path) -> Result<(Vec<Loaded>, Vec<Skipped>), String> {
-    let mut loaded = Vec::new();
+/// The entry of every session of `sessions_dir`, oldest first, and what was skipped. Each
+/// session's lines are let go once its entry is made: one session's lines are held at a
+/// time, never those of the whole Log.
+fn load_all(sessions_dir: &Path) -> Result<(Vec<SessionEntry>, Vec<Skipped>), String> {
+    let mut entries = Vec::new();
     let mut skipped = Vec::new();
     for folder in subfolders(sessions_dir)? {
         // A folder without a session file is not a session.
@@ -419,32 +481,29 @@ fn load_all(sessions_dir: &Path) -> Result<(Vec<Loaded>, Vec<Skipped>), String> 
             continue;
         }
         match load(&folder) {
-            Ok(session) => loaded.push(session),
+            Ok(loaded) => entries.push(loaded.entry),
             Err(reason) => skipped.push(Skipped {
                 folder: folder_name(&folder),
                 reason,
             }),
         }
     }
-    loaded.sort_by(|a, b| {
-        a.entry
-            .started_unix
-            .total_cmp(&b.entry.started_unix)
-            .then_with(|| a.entry.id.cmp(&b.entry.id))
+    entries.sort_by(|a, b| {
+        a.started_unix
+            .total_cmp(&b.started_unix)
+            .then_with(|| a.id.cmp(&b.id))
     });
-    Ok((loaded, skipped))
+    Ok((entries, skipped))
 }
 
 /// The Log of `sessions_dir`: every session folder in it, newest first. A missing sessions
 /// folder is an empty Log. A folder with no `session.json` is not a session and is passed
-/// over; one whose session file cannot be used, or that lacks a part its file lists, or
-/// whose lines cannot be read, is in `skipped` with a sentence.
+/// over; one whose files cannot be used (see the limits at the top of this file) is in
+/// `skipped` with a sentence.
 pub fn scan(sessions_dir: &Path) -> Result<SessionList, String> {
-    let (loaded, skipped) = load_all(sessions_dir)?;
-    Ok(SessionList {
-        sessions: loaded.into_iter().rev().map(|l| l.entry).collect(),
-        skipped,
-    })
+    let (mut sessions, skipped) = load_all(sessions_dir)?;
+    sessions.reverse();
+    Ok(SessionList { sessions, skipped })
 }
 
 /// Whether `id` can be the name of a session folder: one plain name, with nothing that
@@ -515,24 +574,48 @@ pub fn read(sessions_dir: &Path, id: &str) -> Result<SessionDetail, String> {
     })
 }
 
+/// The characters a spreadsheet takes as the start of a formula, with their full-width
+/// forms.
+const FORMULA_STARTS: [char; 8] = [
+    '=', '+', '-', '@', '\u{FF1D}', '\u{FF0B}', '\u{FF0D}', '\u{FF20}',
+];
+
 /// A CSV field of text a person typed or a file supplied (a task label, a session's name).
 ///
-/// A spreadsheet takes a cell that begins with `=`, `+`, `-`, `@`, a tab or a carriage
-/// return as a formula to run. Such text gets a single quote in front, which a spreadsheet
-/// shows as text. Then the field is put in quotes, with quotes doubled, when it holds a
-/// comma, a quote, a carriage return or a line feed. Numbers the app formats itself are not
-/// text and do not pass through here: a negative number stays a number.
+/// A spreadsheet may take a cell that begins with `=`, `+`, `-` or `@` as a formula to run,
+/// and some split a field again at commas, semicolons or tabs. So:
+///
+/// 1. Tabs, carriage returns and line feeds become single spaces.
+/// 2. A single quote, which a spreadsheet shows as text, is put in front of `=`, `+`, `-`,
+///    `@` or a full-width form of one, wherever it is the first character that is not a
+///    space of the text, or of a piece of the text after a comma or a semicolon. A hyphen
+///    inside a word (`deep-work`) is none of these and stays as typed.
+/// 3. The field is always put in quotes, with quotes inside it doubled.
+///
+/// Numbers the app formats itself are not text and do not pass through here: a negative
+/// number stays a number.
 pub fn csv_text(text: &str) -> String {
-    let safe = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
-    } else {
-        text.to_string()
-    };
-    if safe.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", safe.replace('"', "\"\""))
-    } else {
-        safe
+    let mut field = String::with_capacity(text.len() + 2);
+    field.push('"');
+    // Whether nothing but spaces has come since the start or the last comma or semicolon.
+    let mut at_start = true;
+    for c in text.chars() {
+        let c = if matches!(c, '\t' | '\r' | '\n') {
+            ' '
+        } else {
+            c
+        };
+        if at_start && FORMULA_STARTS.contains(&c) {
+            field.push('\'');
+        }
+        at_start = matches!(c, ',' | ';') || (at_start && c == ' ');
+        if c == '"' {
+            field.push('"');
+        }
+        field.push(c);
     }
+    field.push('"');
+    field
 }
 
 /// A CSV field of seconds: a number with at most 3 decimals.
@@ -588,12 +671,12 @@ fn csv_rows(entry: &SessionEntry) -> Vec<String> {
 /// first, to `out`, or to `open-eno-work-log.csv` in the sessions folder (replaced when it
 /// is there). Lines end with CR LF.
 pub fn export_csv(sessions_dir: &Path, out: Option<&Path>) -> Result<CsvWritten, String> {
-    let (loaded, _) = load_all(sessions_dir)?;
+    let (entries, _) = load_all(sessions_dir)?;
     let mut text = String::from(CSV_HEADER);
     text.push_str("\r\n");
     let mut rows = 0;
-    for session in &loaded {
-        for row in csv_rows(&session.entry) {
+    for entry in &entries {
+        for row in csv_rows(entry) {
             text.push_str(&row);
             text.push_str("\r\n");
             rows += 1;

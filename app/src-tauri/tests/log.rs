@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 use open_eno::analysis::state::SessionKind;
 use open_eno_app::engine::SessionSummary;
 use open_eno_app::log::{
-    check_id, csv_seconds, csv_text, export_csv, read, scan, CSV_HEADER, MAX_SESSION_S, MAX_TASKS,
+    check_id, csv_seconds, csv_text, export_csv, read, scan, CSV_HEADER, MAX_LINE_BYTES,
+    MAX_SESSION_S, MAX_TASKS,
 };
 use open_eno_app::session_files::StateSeconds;
 use serde_json::Value;
@@ -574,19 +575,42 @@ fn copy_of_c(sessions: &Path, name: &str, change: impl FnOnce(&mut Value)) -> Pa
 
 #[test]
 fn text_a_spreadsheet_would_run_is_neutralised_in_the_csv() {
-    // The rule itself: text that begins with =, +, -, @, a tab or a carriage return gets a
-    // single quote in front; numbers the app formats stay numbers.
-    assert_eq!(csv_text("=1+1"), "'=1+1");
-    assert_eq!(csv_text("+1"), "'+1");
-    assert_eq!(csv_text("-x"), "'-x");
-    assert_eq!(csv_text("-3.2"), "'-3.2");
-    assert_eq!(csv_text("@a"), "'@a");
-    assert_eq!(csv_text("\tq"), "'\tq");
-    assert_eq!(csv_text("\rq"), "\"'\rq\"");
-    assert_eq!(csv_text("write"), "write");
-    assert_eq!(csv_text("a=b"), "a=b");
-    assert_eq!(csv_text(""), "");
-    assert_eq!(csv_text("=a,\"b\""), "\"'=a,\"\"b\"\"\"");
+    // The rule itself. A text field is always in quotes. Tabs, carriage returns and line
+    // feeds in it become spaces. Then a single quote goes in front of =, +, -, @ (and their
+    // full-width forms) where one is the first character that is not a space of the text,
+    // or of a piece of it after a comma or a semicolon. Numbers the app formats are not
+    // text and stay numbers.
+    let q = |inside: &str| format!("\"{inside}\"");
+    assert_eq!(csv_text("=1+1"), q("'=1+1"));
+    assert_eq!(csv_text("+1"), q("'+1"));
+    assert_eq!(csv_text("-x"), q("'-x"));
+    assert_eq!(csv_text("-3.2"), q("'-3.2"));
+    assert_eq!(csv_text("@a"), q("'@a"));
+    assert_eq!(csv_text("\tq"), q(" q"));
+    assert_eq!(csv_text("\rq"), q(" q"));
+    assert_eq!(csv_text("\t=q"), q(" '=q"));
+    assert_eq!(csv_text("write"), q("write"));
+    assert_eq!(csv_text("a=b"), q("a=b"));
+    assert_eq!(csv_text(""), q(""));
+    assert_eq!(csv_text("=a,\"b\""), q("'=a,\"\"b\"\""));
+    assert_eq!(csv_text("x;=1+1"), q("x;'=1+1"));
+    assert_eq!(csv_text("x; =1+1"), q("x; '=1+1"));
+    assert_eq!(csv_text("x,+1"), q("x,'+1"));
+    assert_eq!(csv_text("a, -b;@c"), q("a, '-b;'@c"));
+    // The tab is gone, so nothing can split the text there: the = is inside a word run.
+    assert_eq!(csv_text("x\t=1+1"), q("x =1+1"));
+    assert_eq!(csv_text("\n=1+1"), q(" '=1+1"));
+    assert_eq!(csv_text("a\r\n=1+1"), q("a  =1+1"));
+    assert_eq!(csv_text("\u{FF1D}1+1"), q("'\u{FF1D}1+1"));
+    assert_eq!(csv_text("x;\u{FF0B}1"), q("x;'\u{FF0B}1"));
+    assert_eq!(csv_text("\u{FF0D}1"), q("'\u{FF0D}1"));
+    assert_eq!(csv_text("\u{FF20}a"), q("'\u{FF20}a"));
+    // A hyphen inside a word is not at the start of anything: the label stays as typed.
+    assert_eq!(csv_text("deep-work"), q("deep-work"));
+    assert_eq!(
+        csv_text("e-mail, then deep-work"),
+        q("e-mail, then deep-work")
+    );
     assert_eq!(csv_seconds(-3.2), "-3.2");
     assert_eq!(csv_seconds(39.984), "39.984");
     assert_eq!(csv_seconds(160.0), "160");
@@ -596,16 +620,25 @@ fn text_a_spreadsheet_would_run_is_neutralised_in_the_csv() {
     let (_dir, sessions) = sessions("log-formula");
     std::fs::remove_dir_all(sessions.join(&m.a)).unwrap();
     std::fs::remove_dir_all(sessions.join(&m.b)).unwrap();
+    // Each label and what the file must give back for it.
     let labels = [
-        "=HYPERLINK(\"http://example.invalid\",\"x\")",
-        "+1",
-        "-x",
-        "@a",
-        "\tq",
-        "\rq",
+        (
+            "=HYPERLINK(\"http://example.invalid\",\"x\")",
+            "'=HYPERLINK(\"http://example.invalid\",\"x\")",
+        ),
+        ("+1", "'+1"),
+        ("-x", "'-x"),
+        ("@a", "'@a"),
+        ("\tq", " q"),
+        ("\r=q", " '=q"),
+        ("x;=1+1", "x;'=1+1"),
+        ("x\t=1+1", "x =1+1"),
+        ("\n=1+1", " '=1+1"),
+        ("\u{FF1D}1+1", "'\u{FF1D}1+1"),
+        ("deep-work", "deep-work"),
     ];
-    for (n, label) in labels.iter().enumerate() {
-        copy_of_c(&sessions, &format!("copy-{n}"), |json| {
+    for (n, (label, _)) in labels.iter().enumerate() {
+        copy_of_c(&sessions, &format!("copy-{n:02}"), |json| {
             json["tasks"][0]["label"] = (*label).into();
             // Later than C, in the order of the labels.
             json["started_unix"] = (json["started_unix"].as_f64().unwrap() + 1.0 + n as f64).into();
@@ -615,14 +648,23 @@ fn text_a_spreadsheet_would_run_is_neutralised_in_the_csv() {
         json["started_unix"] = (json["started_unix"].as_f64().unwrap() + 60.0).into();
     });
     let written = export_csv(&sessions, None).unwrap();
-    assert_eq!(written.rows, 8);
+    assert_eq!(written.rows, labels.len() + 2);
     let rows = csv_rows(Path::new(&written.path));
     assert_eq!(rows[0]["task"], "");
-    for (n, label) in labels.iter().enumerate() {
-        assert_eq!(rows[n + 1]["task"], format!("'{label}"));
-        assert_eq!(rows[n + 1]["session_id"], format!("copy-{n}"));
+    for (n, (_, safe)) in labels.iter().enumerate() {
+        assert_eq!(rows[n + 1]["task"], *safe);
+        assert_eq!(rows[n + 1]["session_id"], format!("copy-{n:02}"));
     }
-    assert_eq!(rows[7]["session_id"], "'=cmd|x");
+    assert_eq!(rows[labels.len() + 1]["session_id"], "'=cmd|x");
+    // Every text field is in quotes in the file itself, and no line holds a tab.
+    let text = std::fs::read_to_string(&written.path).unwrap();
+    for line in text.split("\r\n").skip(1).filter(|l| !l.is_empty()) {
+        assert!(line.starts_with('"'), "{line}");
+        assert!(!line.contains('\t'), "{line}");
+        // session_id, kind, finished, session_start_utc, task: the task's quotes follow
+        // the fourth comma outside quotes.
+        assert!(line.contains("Z,\""), "{line}");
+    }
     // No field of the file begins with a character a spreadsheet acts on, except a number.
     for row in &rows {
         for (key, value) in row {
@@ -905,4 +947,104 @@ fn a_part_name_that_leads_elsewhere_is_refused() {
         why.ends_with('.') && !why.contains(dir.to_str().unwrap()),
         "{why}"
     );
+}
+
+/// Write `metrics.jsonl` of `folder` as `text`.
+fn write_lines(folder: &Path, text: &str) {
+    std::fs::write(folder.join("metrics.jsonl"), text).unwrap();
+}
+
+#[test]
+fn lines_are_read_one_at_a_time_within_limits() {
+    let (_dir, sessions) = sessions("log-lines");
+    // One line longer than any the app writes: 200 MB of it would be refused the same way,
+    // after the same number of bytes read.
+    let folder = copy_of_c(&sessions, "line-too-long", |_| {});
+    let long = format!(
+        "{{\"second\":1,\"pad\":\"{}\"}}\n{{\"second\":2}}\n",
+        "x".repeat(MAX_LINE_BYTES)
+    );
+    write_lines(&folder, &long);
+    // A line exactly at the limit is read.
+    let folder = copy_of_c(&sessions, "line-at-the-limit", |j| {
+        j["finished"] = false.into()
+    });
+    let start = "{\"second\":1,\"pad\":\"";
+    let line = format!(
+        "{start}{}\"}}",
+        "x".repeat(MAX_LINE_BYTES - start.len() - 2)
+    );
+    assert_eq!(line.len(), MAX_LINE_BYTES);
+    write_lines(&folder, &format!("{line}\n{{\"second\":2}}\n"));
+    // More lines than the longest session has seconds.
+    let folder = copy_of_c(&sessions, "too-many-lines", |_| {});
+    let most = MAX_SESSION_S as u64;
+    let mut many = String::with_capacity(20 * (most as usize + 1));
+    for second in 1..=most + 1 {
+        many.push_str(&format!("{{\"second\":{second}}}\n"));
+    }
+    write_lines(&folder, &many);
+    // Seconds that do not rise.
+    let folder = copy_of_c(&sessions, "seconds-repeat", |_| {});
+    write_lines(&folder, "{\"second\":1}\n{\"second\":2}\n{\"second\":2}\n");
+    // A line that is not JSON with lines after it (the last line alone may be cut short).
+    let folder = copy_of_c(&sessions, "line-broken-in-the-middle", |_| {});
+    write_lines(&folder, "{\"second\":1}\n{\"seco\n{\"second\":3}\n");
+    let folder = copy_of_c(&sessions, "last-line-cut-short", |j| {
+        j["finished"] = false.into()
+    });
+    write_lines(&folder, "{\"second\":1}\n{\"second\":2}\n{\"seco");
+
+    let began = std::time::Instant::now();
+    let list = scan(&sessions).unwrap();
+    let took = began.elapsed();
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    let reason = |name: &str| -> String {
+        list.skipped
+            .iter()
+            .find(|s| s.folder == name)
+            .unwrap_or_else(|| panic!("{name} was not skipped: {:?}", list.skipped))
+            .reason
+            .clone()
+    };
+    assert!(
+        reason("line-too-long").contains("a line longer than"),
+        "{}",
+        reason("line-too-long")
+    );
+    assert!(
+        reason("too-many-lines").contains("more lines than"),
+        "{}",
+        reason("too-many-lines")
+    );
+    assert!(
+        reason("seconds-repeat").contains("line 3"),
+        "{}",
+        reason("seconds-repeat")
+    );
+    assert!(
+        reason("seconds-repeat").contains("not in order"),
+        "{}",
+        reason("seconds-repeat")
+    );
+    assert!(
+        reason("line-broken-in-the-middle").contains("line 2"),
+        "{}",
+        reason("line-broken-in-the-middle")
+    );
+    assert_eq!(list.skipped.len(), 4);
+    for item in &list.skipped {
+        assert!(item.reason.ends_with('.'), "{}", item.reason);
+    }
+    let entry = |name: &str| list.sessions.iter().find(|s| s.id == name).unwrap();
+    assert_eq!(entry("line-at-the-limit").actual_s, 2.0);
+    assert_eq!(entry("last-line-cut-short").actual_s, 2.0);
+    assert_eq!(
+        read(&sessions, "last-line-cut-short")
+            .unwrap()
+            .metrics
+            .len(),
+        2
+    );
+    assert!(read(&sessions, "line-too-long").is_err());
 }
