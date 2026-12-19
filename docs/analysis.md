@@ -164,7 +164,7 @@ They are compared with fixed limits, in µV. A sensor is **off** if any feature 
 
 A segment is **usable** if it holds no lost sample, every raw and filtered sample is finite, no sensor is off, and the largest absolute value of the six derived signals (two central, four average-reference) is not above the amplitude limit.
 
-All eight limits are provisional. They are conventions, not measurements: the only worn recording that exists is 40 seconds long, and under these limits it has no usable segment (see [What has and has not been checked](#what-has-and-has-not-been-checked)). The class is the outcome of comparing three numbers with limits. It is not a measurement of the electrical contact between a sensor and the skin.
+All eight limits are provisional. They are conventions, not measurements: the only worn recording in this repository is 40 seconds long, and under these limits it has no usable segment (see [What has and has not been checked](#what-has-and-has-not-been-checked)). The class is the outcome of comparing three numbers with limits. It is not a measurement of the electrical contact between a sensor and the skin.
 
 ## The line of each second
 
@@ -201,9 +201,16 @@ muscle level = ln( max(power from 30 to 45 Hz, 0.1 µV²) )
 
 Each of the three is computed for C4 and for C3 and the two values are averaged, so the logarithm is taken before the mean. If any of the six is not finite, the second has no indices.
 
-The focus index is the logarithm of the ratio beta / (alpha + theta), which Pope, Bogart and Bartolome (1995) used as an index of task engagement, here with beta stopped at 20 Hz. The calm index is the logit of alpha's share of the power from 4 to 20 Hz: with `x = alpha / (theta + alpha + lower beta)` it is `ln(x / (1 − x))`. It is relative alpha. Gasser, Bächer and Möcks (1982) found that transformation suited to relative power; taking the logarithm of the focus ratio as well is this project's extension. Alpha power is larger with the eyes closed than open (Barry and others 2007), and movement lowers 8 to 13 Hz and beta power over the sensorimotor areas (reviewed in Enriquez-Geppert, Huster and Herrmann 2017), so the calm index can be expected to rise with closed eyes and with keeping still.
+The focus index is the logarithm of the ratio beta / (alpha + theta), the formula that Pope, Bogart and Bartolome (1995) found to reflect task engagement best among the indices they tried. Stopping beta at 20 Hz and taking the logarithm are this project's changes to it. The calm index is the logit of alpha's share of the power from 4 to 20 Hz: with `x = alpha / (theta + alpha + lower beta)` it is `ln(x / (1 − x))`. It is relative alpha. Gasser, Bächer and Möcks (1982) report that this transformation brought relative band power close to a normal distribution in a sample of healthy people; taking the logarithm of the focus ratio as well is this project's extension.
 
-Beta stops at 20 Hz for the indices because scalp power above 20 Hz is to a large part muscle activity (Whitham and others 2007, from two subjects recorded with and without paralysis), and muscle activity also shows in the beta band, near the vertex too (Goncharova and others 2003). The power from 30 to 45 Hz is kept apart as a muscle level. The floor of 0.1 µV² (provisional) keeps the rounding remainder of a signal with nothing in that band from looking like a change of level.
+What two of the sources report about the bands, and what they do not show about this index:
+
+- Barry and others (2007) report that mean absolute power across the scalp in the delta, theta, alpha and beta bands was all lower with the eyes open than with the eyes closed.
+- Enriquez-Geppert, Huster and Herrmann (2017), a review, state that movement, made or imagined, lowers power from 8 to 13 Hz and in the beta range over the sensorimotor areas.
+
+The calm index is a ratio of alpha to theta plus lower beta. Since those reports have the other bands moving the same way as alpha, they do not fix which way the index moves. That it would be higher with the eyes closed or while keeping still is this project's expectation only. Neither paper shows it, and it has not been tried on this headset.
+
+Beta stops at 20 Hz for the indices because of two reports. Whitham and others (2007), from two subjects recorded with and without paralysis, concluded that most of the scalp recording above 20 Hz is of muscle origin. Goncharova and others (2003) found that with a weak contraction of forehead or jaw muscles, muscle activity was detectable near the vertex above 12 Hz, and that its spectra often have peaks in the beta range. Neither paper proposes a 20 Hz edge for an index; that choice is this project's. The power from 30 to 45 Hz is kept apart as a muscle level. The floor of 0.1 µV² (provisional) keeps the rounding remainder of a signal with nothing in that band from looking like a change of level.
 
 ### The two indices are not independent
 
@@ -229,7 +236,8 @@ At each second from second 60 (a setting) the baseline is tried:
 ```text
 m     = median of the muscle levels of all collected seconds
 kept  = the collected seconds with muscle level ≤ m + ln(2)
-        (30 to 45 Hz power at most twice the median)
+        (the muscle level is the mean of the two central channels' logarithms, so this
+         is the geometric mean of their floored 30 to 45 Hz powers at most twice the median)
 close   if there are at least 45 kept seconds and both indices have statistics
 ```
 
@@ -294,9 +302,9 @@ At each second `n` from 40 with `n` divisible by 5, from the usable segments amo
 
 The links are computed on the four filtered channels as the headset delivers them: neither the central nor the average-reference derivation is used. This was the project owner's decision of 2026-12-17.
 
-The reason: on signals re-referenced to the mean of the four, the imaginary cross-spectra of each sensor with the other three sum to zero, so the six values of a segment have only three degrees of freedom, and a sensor whose signal is unrelated to the others still shows links. The cost: the values depend on where the headset's own reference is, and that position is not known.
+The reason: on signals re-referenced to the mean of the four, the imaginary cross-spectra of each sensor with the other three sum to zero, so the six values of a segment have only three degrees of freedom, and a sensor whose signal is unrelated to the others can still show links. In generated noise in which two pairs share a lagged source and one channel is independent, five of the six alpha links stood above the threshold after re-referencing, and only the two lagged pairs did without it. The cost: the values depend on where the headset's own reference is, and that position is not known.
 
-The two were compared by simulation only. Nothing in this paragraph or the table was measured on a headset. In a head model with one pair of sources a quarter cycle apart under two sensors, 500 windows per case: on the average reference the true link was drawn in 99 % of windows together with 3.1 of the 5 others. On the signals as delivered, by where the hardware reference was assumed to be:
+The two were compared by simulation only. Nothing in this paragraph or the table was measured on a headset. In a head model with one pair of sources sharing a 10 Hz rhythm a quarter cycle apart under two sensors, 500 windows per case, alpha band only: on the average reference the true link was drawn in 99 % of windows together with 3.1 of the 5 others. On the signals as delivered, by where the hardware reference was assumed to be:
 
 |Hardware reference at|True link drawn|Other links drawn (of 5)|Only the true link drawn|
 |-|-|-|-|
@@ -341,7 +349,7 @@ A shift keeps each channel's own spectrum and breaks up a phase difference that 
 
 **Known answers.** Each part is tested on synthesized signals whose answers are known: sine waves of known amplitude through the spectra, the designed response of the filters, band powers and indices of fixed powers, the state rule second by second, links of signals with a known lag, and whole streams with gaps, late starts, flat channels and values that are not finite (`tests/analysis_*.rs`).
 
-**An independent computation.** `scripts/analysis/reference.py` computes the same quantities in numpy and scipy from the description on this page, sharing no code with the crate; the one thing it restates is the SplitMix64 generator and the rule for the shifts, which define the shifted copies. Both run on the two committed captures, once with the limits above and once with every limit removed, so that the arithmetic is also compared on data the limits reject (`tests/analysis_reference.rs`). The area values are not part of this comparison.
+**An independent computation.** `scripts/analysis/reference.py` computes the quantities in the table below in numpy and scipy from the description on this page, sharing no code with the crate; the one thing it restates is the SplitMix64 generator and the rule for the shifts, which define the shifted copies. Both run on the two committed captures, once with the limits above and once with every limit removed, so that the arithmetic is also compared on data the limits reject (`tests/analysis_reference.rs`). Not part of this comparison: the area values; the state rule and its labels (`state` and `app_state`; the runs are record-only, which has neither); and which links are drawn (`drawn`), of which the values and thresholds are compared.
 
 |Quantity|Largest difference|Tolerance of the test|
 |-|-|-|
@@ -374,6 +382,7 @@ So under the provisional limits no second of a worn headset has had an index, a 
 - Every limit and threshold on this page: the contact and amplitude limits, the muscle factor and floor, the five numbers of the state rule, and the 45 values of the baseline.
 - What size of change in a worn recording the state rule responds to. The simulation's numbers are for a sine wave added to white noise; the spread of the indices on a head has not been measured.
 - The app-style edge bins and the upper edge of gamma.
+- Which way the calm index moves with the eyes closed or while keeping still. The cited papers do not show it for this ratio.
 - Either measure on a head: under the provisional limits no worn second has been usable.
 - Which channel is the left and which the right (see [Device](device.md)).
 
@@ -383,12 +392,12 @@ Each source is used only for the statement beside it.
 
 |Used for|Source|
 |-|-|
-|beta / (alpha + theta) as an index of engagement|Pope, A. T., Bogart, E. H. and Bartolome, D. S. (1995). Biocybernetic system evaluates indices of operator engagement in automated task. Biological Psychology 40, 187–195. <https://doi.org/10.1016/0301-0511(95)05116-3>|
+|beta / (alpha + theta) reflected task engagement best among the indices tried|Pope, A. T., Bogart, E. H. and Bartolome, D. S. (1995). Biocybernetic system evaluates indices of operator engagement in automated task. Biological Psychology 40, 187–195. <https://doi.org/10.1016/0301-0511(95)05116-3>|
 |comparing an index with a baseline level|Freeman, F. G., Mikulka, P. J., Prinzel, L. J. and Scerbo, M. W. (1999). Evaluation of an adaptive automation system using three EEG indices with a visual tracking task. Biological Psychology 50, 61–76. <https://doi.org/10.1016/s0301-0511(99)00002-2>|
-|scalp power above 20 Hz is largely muscle activity|Whitham, E. M. and others (2007). Scalp electrical recording during paralysis: quantitative evidence that EEG frequencies above 20 Hz are contaminated by EMG. Clinical Neurophysiology 118, 1877–1888. <https://doi.org/10.1016/j.clinph.2007.04.027>|
-|muscle activity in the beta band, also near the vertex|Goncharova, I. I., McFarland, D. J., Vaughan, T. M. and Wolpaw, J. R. (2003). EMG contamination of EEG: spectral and topographical characteristics. Clinical Neurophysiology 114, 1580–1593. <https://doi.org/10.1016/s1388-2457(03)00093-2>|
-|the logit of a relative power|Gasser, T., Bächer, P. and Möcks, J. (1982). Transformations towards the normal distribution of broad band spectral parameters of the EEG. Electroencephalography and Clinical Neurophysiology 53, 119–124. <https://doi.org/10.1016/0013-4694(82)90112-2>|
-|alpha with eyes closed against eyes open|Barry, R. J., Clarke, A. R., Johnstone, S. J., Magee, C. A. and Rushby, J. A. (2007). EEG differences between eyes-closed and eyes-open resting conditions. Clinical Neurophysiology 118, 2765–2773. <https://doi.org/10.1016/j.clinph.2007.07.028>|
+|most of the scalp recording above 20 Hz is of muscle origin (two subjects)|Whitham, E. M. and others (2007). Scalp electrical recording during paralysis: quantitative evidence that EEG frequencies above 20 Hz are contaminated by EMG. Clinical Neurophysiology 118, 1877–1888. <https://doi.org/10.1016/j.clinph.2007.04.027>|
+|muscle activity detectable near the vertex above 12 Hz, with peaks in the beta range|Goncharova, I. I., McFarland, D. J., Vaughan, T. M. and Wolpaw, J. R. (2003). EMG contamination of EEG: spectral and topographical characteristics. Clinical Neurophysiology 114, 1580–1593. <https://doi.org/10.1016/s1388-2457(03)00093-2>|
+|the logit brings relative band power close to a normal distribution|Gasser, T., Bächer, P. and Möcks, J. (1982). Transformations towards the normal distribution of broad band spectral parameters of the EEG. Electroencephalography and Clinical Neurophysiology 53, 119–124. <https://doi.org/10.1016/0013-4694(82)90112-2>|
+|delta, theta, alpha and beta power with eyes closed against eyes open|Barry, R. J., Clarke, A. R., Johnstone, S. J., Magee, C. A. and Rushby, J. A. (2007). EEG differences between eyes-closed and eyes-open resting conditions. Clinical Neurophysiology 118, 2765–2773. <https://doi.org/10.1016/j.clinph.2007.07.028>|
 |8 to 13 Hz and beta power over sensorimotor areas fall with movement; thresholds calculated for each person, relative to a resting condition|Enriquez-Geppert, S., Huster, R. J. and Herrmann, C. S. (2017). EEG-neurofeedback as a tool to modulate cognition and behavior: a review tutorial. Frontiers in Human Neuroscience 11, 51. <https://doi.org/10.3389/fnhum.2017.00051>|
 |a dry headphone with sensors at C3, C4, A1 and A2, referenced to Cz, with no eyes-closed alpha effect at its central site|Mikhaylov, D., Saeed, M., Husain Alhosani, M. and Al Wahedi, Y. F. (2024). Comparison of EEG signal spectral characteristics obtained with consumer- and research-grade devices. Sensors 24, 8108. <https://doi.org/10.3390/s24248108>|
 |the debiased weighted phase-lag index|Vinck, M., Oostenveld, R., van Wingerden, M., Battaglia, F. and Pennartz, C. M. A. (2011). An improved index of phase-synchronization for electrophysiological data in the presence of volume-conduction, noise and sample-size bias. NeuroImage 55, 1548–1565. <https://doi.org/10.1016/j.neuroimage.2011.01.055>|

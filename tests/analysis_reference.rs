@@ -14,7 +14,7 @@
 //! absolute for the links, and 1e-3 relative for the app-style values, whose
 //! order-24 filter has poles next to the unit circle: two correct
 //! implementations of it, with the sections in a different order, differ by
-//! up to 1.7e-5 relative on the worn recording.
+//! up to 8.3e-5 relative on these two recordings (the gamma share).
 //!
 //! Run with `-- --nocapture` to see the largest difference of each quantity.
 
