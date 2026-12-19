@@ -3,5 +3,7 @@
 //! The program (`main.rs`) opens the window; this library holds what runs a session and what
 //! reads saved sessions back, so that tests and examples can use it without a window.
 
+pub mod say;
 pub mod session_files;
 pub mod settings;
+pub mod source;
