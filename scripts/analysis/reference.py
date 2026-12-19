@@ -10,6 +10,12 @@ statistics from ``numpy``. The one thing restated from the crate is the
 SplitMix64 generator and the rule for the shifts, because they define which
 shifted copies the links' thresholds are taken from.
 
+The area values are computed with numpy alone from the same transforms and
+the weights in ``src/analysis/data/areas-v1.json``, which is read as data: the
+file is the model, and both this script and the crate apply it. They are
+written here as computed, not rounded; the crate's lines hold them rounded to
+4 significant figures.
+
 ``tests/analysis_reference.rs`` compares the crate with the two files this
 script wrote, ``tests/fixtures/analysis/worn_cues_40s.json`` and
 ``desk_6min.json``; ``tests/python/test_analysis_reference.py`` checks that the
@@ -17,10 +23,10 @@ committed files are what the script computes.
 
 The output holds two runs of the same recording. ``gated`` uses the provisional
 contact and amplitude limits. ``ungated`` uses no limit at all, so that the
-arithmetic of the indices, the baseline and the links is compared on real data
-that the provisional limits reject. Both use a 60 Hz notch and seed 0. The
+arithmetic of the indices, the baseline, the area values and the links is
+compared on real data that the provisional limits reject. Both use a 60 Hz notch and seed 0. The
 numbers are computed from four signals; none is a measurement of a mental
-state.
+state or of the activity of an area of the brain.
 """
 
 import argparse
@@ -57,6 +63,13 @@ PROVISIONAL = {
     "off_drift": 600.0,
 }
 NO_LIMITS = {key: math.inf for key in PROVISIONAL} | {"flat_level": 0.0}
+
+# The area values: the weights file, and the range a band's share is taken of.
+AREA_WEIGHTS_FILE = (
+    Path(__file__).resolve().parents[2] / "src" / "analysis" / "data" / "areas-v1.json"
+)
+AREA_IDS = ["left_upper", "right_upper", "left_lower", "right_lower", "middle"]
+BROAD_HZ = (1.0, 45.0)
 
 # The baseline and the muscle gate.
 BASELINE_SECONDS = 60
@@ -155,6 +168,35 @@ class Spectrum:
         return [float(power[in_band(self.freqs, band)].sum()) for band in bands]
 
 
+def area_weights() -> np.ndarray:
+    """The weight of each channel for each of the five areas, from the file."""
+    model = json.loads(AREA_WEIGHTS_FILE.read_text())
+    if model["channels"] != ["A2", "A1", "C4", "C3"]:
+        raise ValueError(f"the weights are for channels {model['channels']}")
+    if [area["id"] for area in model["areas"]] != AREA_IDS:
+        raise ValueError("the areas of the weights file are not the five expected")
+    return np.array([area["weights"] for area in model["areas"]], dtype=float)
+
+
+def area_rows(coefficients: np.ndarray, weights: np.ndarray, spectrum) -> np.ndarray:
+    """Theta, alpha, beta and 1 to 45 Hz power of each area for one segment.
+
+    ``coefficients`` holds the transform of each filtered channel (4 x bins).
+    The mean over the four channels is taken out of every bin, each area's
+    signal is its weighted sum of the four, and its power is added up over the
+    bins of each band and over 1 to 45 Hz, both ends included.
+    """
+    referenced = coefficients - coefficients.mean(axis=0, keepdims=True)
+    power = spectrum.power(weights @ referenced)
+    freqs = spectrum.freqs
+    broad = (freqs >= BROAD_HZ[0]) & (freqs <= BROAD_HZ[1])
+    columns = [
+        power[:, in_band(freqs, band)].sum(axis=1) for band in (THETA, ALPHA, BETA)
+    ]
+    columns.append(power[:, broad].sum(axis=1))
+    return np.stack(columns, axis=1)
+
+
 def contact_class(raw: np.ndarray, filtered: np.ndarray, spectrum, limits) -> str:
     """Good, weak or off for one sensor in one segment."""
     level = math.sqrt(np.mean(filtered**2))
@@ -177,7 +219,9 @@ def contact_class(raw: np.ndarray, filtered: np.ndarray, spectrum, limits) -> st
     return "good"
 
 
-def segment_values(raw: np.ndarray, filtered: np.ndarray, spectrum, limits) -> dict:
+def segment_values(
+    raw: np.ndarray, filtered: np.ndarray, spectrum, limits, weights
+) -> dict:
     """What one segment without a lost sample gives."""
     contact = [
         contact_class(raw[:, c], filtered[:, c], spectrum, limits) for c in range(4)
@@ -199,6 +243,7 @@ def segment_values(raw: np.ndarray, filtered: np.ndarray, spectrum, limits) -> d
         values["coefficients"] = np.array(
             [spectrum.coefficients(filtered[:, c]) for c in range(4)]
         )
+        values["areas"] = area_rows(values["coefficients"], weights, spectrum)
     return values
 
 
@@ -308,6 +353,7 @@ def links(second: int, x: np.ndarray, freqs: np.ndarray) -> dict:
 def chain_run(rows, filtered, limits, band_powers: bool) -> dict:
     """The per-second values of the causal chain under one set of limits."""
     spectrum = Spectrum()
+    weights = area_weights()
     seconds = len(rows) // FS
     segments = []
     for k in range(max(seconds - 1, 0)):
@@ -316,7 +362,7 @@ def chain_run(rows, filtered, limits, band_powers: bool) -> dict:
             segments.append(None)
         else:
             segments.append(
-                segment_values(rows[part], filtered[part], spectrum, limits)
+                segment_values(rows[part], filtered[part], spectrum, limits, weights)
             )
 
     def usable(first: int, last: int) -> list[dict]:
@@ -338,6 +384,11 @@ def chain_run(rows, filtered, limits, band_powers: bool) -> dict:
             reading = indices(np.mean([s["index"] for s in used], axis=0))
         focus, calm, muscle = reading if reading else (None, None, None)
         line |= {"focus": focus, "calm": calm, "muscle": muscle}
+        # Five rows of theta, alpha, beta and 1 to 45 Hz power, where there
+        # is a reading: the mean over the same usable segments.
+        line["areas"] = (
+            np.mean([s["areas"] for s in used], axis=0).tolist() if reading else None
+        )
         if band_powers:
             for name in ("central", "average_reference"):
                 line[name] = (

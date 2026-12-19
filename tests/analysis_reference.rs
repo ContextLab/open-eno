@@ -16,12 +16,20 @@
 //! implementations of it, with the sections in a different order, differ by
 //! up to 8.3e-5 relative on these two recordings (the gamma share).
 //!
+//! The area values are in a line rounded to 4 significant figures, and the
+//! reference holds them not rounded. A line's value has to be what a value
+//! within 1e-6 relative of the reference's rounds to: at most half a unit of
+//! the fourth figure from the reference's, and 1e-6 of the value more. A
+//! value of the crate that was wrong by one part in 10,000 would be a whole
+//! unit away for one number in ten.
+//!
 //! Run with `-- --nocapture` to see the largest difference of each quantity.
 
 mod common;
 
 use common::fixture;
 use open_eno::analysis::appstyle::{score, CALM_LEVEL, FOCUS_LEVEL};
+use open_eno::analysis::areas::{AreaBand, AreaValues, AREA_IDS, ROW_VALUES};
 use open_eno::analysis::pipeline::{Analyzer, Config, Metrics};
 use open_eno::analysis::quality::{Contact, Thresholds};
 use open_eno::analysis::state::SessionKind;
@@ -36,6 +44,14 @@ const CHAIN: f64 = 1e-6;
 const APP: f64 = 1e-3;
 /// Absolute tolerance of the links' values and thresholds.
 const LINKS: f64 = 1e-6;
+
+/// Significant figures of an area value in a line.
+const AREA_FIGURES: i32 = 4;
+
+/// `v` rounded to 4 significant figures, as text and back.
+fn four_figures(v: f64) -> f64 {
+    format!("{v:.3e}").parse().unwrap()
+}
 
 /// The largest difference seen for each quantity.
 #[derive(Default)]
@@ -63,6 +79,28 @@ impl Largest {
             "{what} at second {at}: the crate gives {got}, the reference {want} \
              (relative difference {difference:e})"
         );
+    }
+
+    /// Asserts that `got`, a value held to 4 significant figures, is what a
+    /// value within [`CHAIN`] relative of `want` rounds to. The difference
+    /// noted is in units of the fourth figure of `want`. Returns whether
+    /// `got` is exactly `want` rounded.
+    fn rounded(&mut self, what: &'static str, at: u64, got: f64, want: f64) -> bool {
+        assert!(got.is_finite() && want.is_finite(), "{what} at second {at}");
+        assert_eq!(got, four_figures(got), "{what} at second {at}: not rounded");
+        if want == 0.0 {
+            assert_eq!(got, 0.0, "{what} at second {at}");
+            return true;
+        }
+        let unit = 10f64.powi(want.abs().log10().floor() as i32 - (AREA_FIGURES - 1));
+        let difference = (got - want).abs() / unit;
+        self.note(what, difference);
+        assert!(
+            difference <= 0.5 + CHAIN * want.abs() / unit,
+            "{what} at second {at}: the crate gives {got}, the reference {want} \
+             ({difference} units of the fourth figure)"
+        );
+        got == four_figures(want)
     }
 
     /// Asserts that `got` is within `tolerance` of `want`.
@@ -284,9 +322,63 @@ fn six(value: &Value) -> Vec<f64> {
     values
 }
 
+/// The area values of one line against the reference's five rows of
+/// `[theta, alpha, beta, total]`, which are not rounded. Returns how many
+/// numbers were compared and how many of them are exactly the reference's
+/// rounded.
+fn compare_areas(
+    largest: &mut Largest,
+    n: u64,
+    got: &AreaValues,
+    want: &[Value],
+) -> (usize, usize) {
+    assert_eq!(want.len(), AREA_IDS.len(), "areas at second {n}");
+    let (mut compared, mut same) = (0, 0);
+    for (a, want) in want.iter().enumerate() {
+        let want: Vec<f64> = want
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert_eq!(want.len(), ROW_VALUES.len(), "areas at second {n}");
+        // The reference's own rows: every power is positive, and the three
+        // bands lie within the total.
+        assert!(want.iter().all(|&v| v > 0.0), "second {n}: {want:?}");
+        assert!(want[0] + want[1] + want[2] <= want[3] * (1.0 + 1e-12));
+        let row = got.row(a);
+        for (i, what) in [
+            "area theta",
+            "area alpha",
+            "area beta",
+            "area total (1 to 45 Hz)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            compared += 1;
+            same += usize::from(largest.rounded(what, n, row[i], want[i]));
+        }
+        // The shares of the rounded values against the reference's.
+        for (band, i) in [
+            (AreaBand::Theta, 0),
+            (AreaBand::Alpha, 1),
+            (AreaBand::Beta, 2),
+        ] {
+            let share = got.share(band)[a];
+            assert!((0.0..=1.0).contains(&share), "share at second {n}");
+            // Two numbers of 4 figures: each within 5e-4 relative.
+            largest.absolute("area share", n, share, want[i] / want[3], 1.1e-3);
+        }
+    }
+    (compared, same)
+}
+
 /// The run with no limits: the indices, the muscle level, the band powers
-/// where the reference has them, the baseline, the z values and the links.
-fn compare_ungated(name: &str, largest: &mut Largest) {
+/// where the reference has them, the area values, the baseline, the z values
+/// and the links. Returns the seconds that have area values, the numbers of
+/// them compared, and how many are exactly the reference's rounded.
+fn compare_ungated(name: &str, largest: &mut Largest) -> (usize, usize, usize) {
     let want = reference(name);
     let (_, lines) = analyse(name, ungated());
     let run = &want["ungated"];
@@ -335,6 +427,7 @@ fn compare_ungated(name: &str, largest: &mut Largest) {
         }
     }
 
+    let (mut with_areas, mut compared, mut same) = (0, 0, 0);
     for (line, want) in lines.iter().zip(seconds(run, &lines)) {
         let n = line.second;
         assert_eq!(
@@ -342,6 +435,24 @@ fn compare_ungated(name: &str, largest: &mut Largest) {
             want["usable_segments"].as_u64(),
             "usable segments at second {n}"
         );
+        // The area values are there exactly where the reference has them,
+        // which is where the band powers are.
+        assert_eq!(line.areas.is_some(), line.band_power.is_some(), "{n}");
+        let wanted = want
+            .get("areas")
+            .unwrap_or_else(|| panic!("the reference has no areas at second {n}"));
+        match (&line.areas, wanted) {
+            (None, Value::Null) => {}
+            (Some(areas), Value::Array(rows)) => {
+                let (c, s) = compare_areas(largest, n, areas, rows);
+                with_areas += 1;
+                compared += c;
+                same += s;
+            }
+            (areas, wanted) => {
+                panic!("areas at second {n}: the crate gives {areas:?}, the reference {wanted}")
+            }
+        }
         largest.optional("focus", n, line.focus, &want["focus"], CHAIN);
         largest.optional("calm", n, line.calm, &want["calm"], CHAIN);
         largest.optional("muscle", n, line.muscle, &want["muscle"], CHAIN);
@@ -405,14 +516,21 @@ fn compare_ungated(name: &str, largest: &mut Largest) {
             largest.absolute("link threshold", n, threshold, want, LINKS);
         }
     }
+    eprintln!(
+        "{name}: {with_areas} seconds with area values, {compared} numbers, \
+         {same} exactly the reference's rounded"
+    );
+    (with_areas, compared, same)
 }
 
 #[test]
 fn the_worn_recording_matches_the_python_reference() {
     let mut largest = Largest::default();
     compare_gated("worn_cues_40s", &mut largest);
-    compare_ungated("worn_cues_40s", &mut largest);
+    let (with_areas, compared, _) = compare_ungated("worn_cues_40s", &mut largest);
     largest.report("worn_cues_40s");
+    // Area values in the 34 seconds that have band powers, 20 numbers each.
+    assert_eq!((with_areas, compared), (34, 680));
 
     // What the reference itself says of this recording: 39 seconds, too
     // short for links or a baseline, and no usable segment under the
@@ -437,8 +555,10 @@ fn the_worn_recording_matches_the_python_reference() {
 fn the_desk_recording_matches_the_python_reference() {
     let mut largest = Largest::default();
     compare_gated("desk_6min", &mut largest);
-    compare_ungated("desk_6min", &mut largest);
+    let (with_areas, compared, _) = compare_ungated("desk_6min", &mut largest);
     largest.report("desk_6min");
+    // Area values from second 6 to the last, 374.
+    assert_eq!((with_areas, compared), (369, 7380));
 
     // What the reference itself says of this recording: links every 5 s
     // from second 40, a baseline that closes late because of the muscle

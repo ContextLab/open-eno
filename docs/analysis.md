@@ -19,7 +19,7 @@ Everything is placed on the timeline of sample indices, which counts lost sample
 Two sets of values are computed side by side and both are in every line:
 
 - the [app-style values](#the-app-style-values), from the last 10 seconds of the samples as they came;
-- the [baseline-relative measure](#the-baseline-relative-measure), from filtered 2 second segments, with contact classes, a baseline and a state rule. The [sensor links](#sensor-links) use the same segments.
+- the [baseline-relative measure](#the-baseline-relative-measure), from filtered 2 second segments, with contact classes, a baseline and a state rule. The [sensor links](#sensor-links) and the [area values](#area-values) use the same segments.
 
 ## The app-style values
 
@@ -176,7 +176,7 @@ At second `n` the window is the nine segments `n − 10` to `n − 2`, as many a
 |`usable_fraction`|usable segments in the window, divided by 9|
 |`contact`|the four classes of segment `n − 2`, in channel order; absent if that segment does not exist or holds a lost sample|
 |`band_power`|with at least 5 usable segments, and only if the indices have values: the mean over them of the theta, alpha and beta (13 to 30 Hz) power of the two central and the four average-reference signals, in µV²|
-|`areas`|present exactly when `band_power` is: five rows `[theta, alpha, beta, total]`, one for each area in the order of the weights file (`left_upper`, `right_upper`, `left_lower`, `right_lower`, `middle`), rounded to 4 significant figures when the line is made, so that the line holds what is written. They are estimates from four sensors through a standard head. How they are computed is not described on this page.|
+|`areas`|present exactly when `band_power` is: five rows `[theta, alpha, beta, total]`, one for each area in the order of the weights file (`left_upper`, `right_upper`, `left_lower`, `right_lower`, `middle`), rounded to 4 significant figures when the line is made, so that the line holds what is written. They are estimates from four sensors through a standard head; see [Area values](#area-values).|
 |`app`, `app_clean`, `app_state`|the [app-style values](#the-app-style-values)|
 |`focus`, `calm`, `muscle`|the two indices and the muscle level (below), when there are at least 5 usable segments|
 |`in_baseline`|whether the second is part of the baseline|
@@ -345,16 +345,100 @@ The shifts come from a SplitMix64 generator seeded with the configured seed plus
 
 A shift keeps each channel's own spectrum and breaks up a phase difference that two channels share only because they move together from moment to moment. It does not break up a phase difference between components that each keep their own phase through the whole window, such as two steady tones of one frequency: every shifted copy gives the value again, the threshold equals the value and the pair is not drawn. One such pair raises the threshold of its band for all six.
 
+## Area values
+
+Each second that has band powers also has twenty numbers: for each of five areas of a standard head, the power of one fixed weighted sum of the four channels in theta, alpha and beta, and from 1 to 45 Hz. They are estimates from four sensors through a standard head. They are not measurements of the activity of an area of the brain, and the head is not the wearer's.
+
+### What is computed
+
+For each usable segment, from the transforms of its four filtered channels (`X_c(f)` is the coefficient of channel `c` in bin `f`):
+
+```text
+m(f)    = (X_A2(f) + X_A1(f) + X_C4(f) + X_C3(f)) / 4
+y_a(f)  = sum over the four channels c of  w[a][c] × (X_c(f) − m(f))
+power of area a in a band  = sum over the band's bins of  2 |y_a(f)|² / (500 × 187.5)
+total of area a            = the same sum over bins 2 to 90 (1.0 to 45.0 Hz, both included)
+```
+
+`w[a]` is the row of four weights of area `a`. Taking out `m(f)` is the average reference, so anything added equally to all four channels changes no value. The bands are theta, alpha and beta (13 to 30 Hz) of the [table above](#segments-spectra-and-bands).
+
+At second `n` each of the twenty numbers is its mean over the usable segments of the window, when there are at least 5 and the indices have values: exactly when the line has `band_power`. Otherwise the line has no area values; nothing is filled in.
+
+The line holds five rows in the order `left_upper`, `right_upper`, `left_lower`, `right_lower`, `middle`, each `[theta, alpha, beta, total]` in µV², with no names. Each number is rounded to 4 significant figures once, when the line is made, so the line holds exactly what is written; the values are estimates and more figures would say nothing. A value too large to round within the range of a number becomes 1.797e308. If any of the twenty is not finite the second has no reading at all.
+
+Two readings can be made from a row:
+
+- the power in a band, in µV² of a weighted sum whose weights have unit length. It is not a source strength;
+- the share of a band, its power divided by the total. Because each number is rounded on its own, the three bands of a row can add up to as much as 0.1 % more than its total; the crate's `share` divides by the larger of the total and the sum of the three bands, so no share is above 1.
+
+### Where the weights come from
+
+The weights are forty numbers in `src/analysis/data/areas-v1.json`, compiled into the crate. Nothing is read or fetched when the crate runs. The file's `model` is `fsaverage-eloreta-5areas-1`, its SHA-256 is `d31d8f5998d63f8488950a9c05a7f89c94858eaf0c87754d8288758b2a41eb76`, and the file beside it, `areas-v1.provenance.json`, records how it was built (2026-12-17, MNE-Python 1.13.2, numpy 2.5.5, scipy 1.18.1, nibabel 5.5.0, Python 3.12.11). A developer builds it with `scripts/model/build_weights.py`:
+
+- **The head.** fsaverage, the average subject of FreeSurfer, as MNE-Python (Gramfort and others 2013) downloads it: a three-layer boundary-element head with conductivities 0.3, 0.006 and 0.3 S/m, and 5124 sources on the cortex (spacing `ico4`, none closer than 5 mm to the inner skull), each with a fixed orientation.
+- **The sensors.** At the standard-montage sites C3 and C4, and at TP9 for A1 and TP10 for A2. Where the headset's sensors sit on a head has not been measured. The script takes 15 mm as the uncertainty of each position; that is a judgement, not a measurement.
+- **The inverse.** eLORETA (Pascual-Marqui 2007) as MNE-Python computes it, with `lambda2 = 1/9`, depth weighting 0.8, rank 3 and equal, independent noise on the four sensors. It does not depend on the data.
+- **The areas.** The lobes of the PALS-B12 atlas (Van Essen 2005) that comes with fsaverage, five on each side. Lobes whose weight rows correlate above 0.9 are the same estimate from these four sensors and are merged, which leaves five areas:
+
+|Area|Lobes|Sources|
+|-|-|-|
+|`left_upper`|left frontal and parietal|1335|
+|`right_upper`|right frontal and parietal|1340|
+|`left_lower`|left occipital and temporal|822|
+|`right_lower`|right occipital and temporal|833|
+|`middle`|left and right limbic|398|
+
+An area's row is the inverse's kernel averaged over the area's sources, each signed by its agreement with the area's main sensor pattern, then scaled to unit length. Each row sums to zero. The file also holds, for each area, that sensor pattern in µV per nAm; the tests plant sources through it.
+
+The two commands that check and rebuild the file need MNE-Python and download fsaverage once into a folder outside the repository. `--check` builds the model again, compares it with the shipped file and writes nothing; `--write` writes the weights, the provenance and `tests/fixtures/analysis/area_plants.json`.
+
+```bash
+uv run --no-project --python 3.12 \
+    --with-requirements scripts/model/requirements.txt \
+    python scripts/model/build_weights.py --cache <folder outside the repository> --check
+uv run --no-project --python 3.12 \
+    --with-requirements scripts/model/requirements.txt \
+    python scripts/model/build_weights.py --cache <folder outside the repository> --write
+```
+
+**Terms of the files the model is built from**, as the provenance file records them (read on 2026-12-17). None of those files is in this repository; the weights file holds forty numbers computed from them.
+
+- fsaverage: the download holds no licence file. A file in it says that distribution, usage and copying are covered by the licence agreement of the FreeSurfer source code. The page "FreeSurfer Software License Agreement", Version 1.0, February 2011, says that its Part B applies to downloads of software and data from FreeSurfer, and Part B grants "a royalty-free, non-exclusive license to use, reproduce, make derivative works of, display and distribute the Software" on five conditions; its paragraph 4 says "The Software has been designed for research purposes only". No statement was found of the terms under which MNE-Python distributes these files; that the agreement quoted is the one that applies to them is an inference. Whether numbers computed from the files fall under its conditions has not been settled there.
+- The PALS-B12 lobes, in the same download: no terms of use were found.
+- MNE-Python 1.13.2: BSD 3-clause.
+
+### What the values can and cannot say
+
+Four sensors whose reference is not known give three independent signals at each moment (the lead field of the four sensors has rank 3 once the channel mean is removed). Five values are computed from those three, so the five are not independent: the largest correlation between two weight rows is 0.72, and a source in one area also gives a value in the others. For a source spread over `left_upper`, `middle` reads 63 % of what `left_upper` reads.
+
+The numbers below are **counts from a simulation in the head model, not from a headset**. The build script plants a 10 Hz source in a patch of 15 mm radius at a random place (30 nAm root mean square, 60 s), adds simulated background (5 µV root mean square in each average-referenced channel, 1/f) and sensor noise (1 µV), and names the area with the largest value. "Largest" is by one of two readings: *contrast*, each area's alpha power against its alpha power in a run without the source, or *share*, against its own total. A line holds neither as such: the share follows from a row, and the contrast needs values from a time without the source.
+
+|Simulated with the shipped weights (eLORETA)|Named correctly|
+|-|-|
+|200 runs, 40 in each area, contrast|85 (43 %; one in five, 20 %, by chance): 20, 19, 13, 16 and 17 of 40 in the order of the rows|
+|the same runs, share|89 (45 %): 19, 23, 13, 14 and 20 of 40|
+|runs answered `middle`, contrast|66, of which the source was there in 17 (26 %)|
+|runs answered `middle`, share|64, of which the source was there in 20 (31 %)|
+|a source under sensor C3, 20 runs|`left_upper` in 20|
+|a source under sensor C4, 20 runs|`right_upper` in 20|
+
+- The prototype this model was developed in also moved every sensor 15 mm in a random direction and then counted 39 % correct (contrast, eLORETA). The build script does not repeat that run, and the prototype is not in this repository. The app's design document quotes 45 % and 42 %; those are for a different inverse, a beamformer, which the shipped weights do not use.
+- `middle` reads best as "not clearly one of the other four": about three quarters of the simulated runs answered `middle` had their source elsewhere.
+- No link between areas is computed. The [sensor links](#sensor-links) are between sensors.
+- "Left" and "right" in the names assume that C3 and A1 are on the left and C4 and A2 on the right. Which channel is which side has not been confirmed on a headset (see [Device](device.md)).
+- The 20 runs of 20 under C3 and C4 are for the modelled positions of those sensors, on the modelled head.
+
 ## What has and has not been checked
 
-**Known answers.** Each part is tested on synthesized signals whose answers are known: sine waves of known amplitude through the spectra, the designed response of the filters, band powers and indices of fixed powers, the state rule second by second, links of signals with a known lag, and whole streams with gaps, late starts, flat channels and values that are not finite (`tests/analysis_*.rs`).
+**Known answers.** Each part is tested on synthesized signals whose answers are known: sine waves of known amplitude through the spectra, the designed response of the filters, band powers and indices of fixed powers, the state rule second by second, links of signals with a known lag, sources planted through the weights file's own sensor patterns, each of which has to come out largest in its own area with its known power, and whole streams with gaps, late starts, flat channels and values that are not finite (`tests/analysis_*.rs`).
 
-**An independent computation.** `scripts/analysis/reference.py` computes the quantities in the table below in numpy and scipy from the description on this page, sharing no code with the crate; the one thing it restates is the SplitMix64 generator and the rule for the shifts, which define the shifted copies. Both run on the two committed captures, once with the limits above and once with every limit removed, so that the arithmetic is also compared on data the limits reject (`tests/analysis_reference.rs`). Not part of this comparison: the area values; the state rule and its labels (`state` and `app_state`; the runs are record-only, which has neither); and which links are drawn (`drawn`), of which the values and thresholds are compared.
+**An independent computation.** `scripts/analysis/reference.py` computes the quantities in the table below in numpy and scipy from the description on this page, sharing no code with the crate; the one thing it restates is the SplitMix64 generator and the rule for the shifts, which define the shifted copies. Both run on the two committed captures, once with the limits above and once with every limit removed, so that the arithmetic is also compared on data the limits reject (`tests/analysis_reference.rs`). The area values are computed there with numpy alone from the same transforms and the weights file, which both sides read as data. Not part of this comparison: the state rule and its labels (`state` and `app_state`; the runs are record-only, which has neither); and which links are drawn (`drawn`), of which the values and thresholds are compared.
 
 |Quantity|Largest difference|Tolerance of the test|
 |-|-|-|
 |band powers, indices, muscle level, baseline statistics, z values|4e-12 relative|1e-6 relative|
 |link values and thresholds|2e-13 absolute|1e-6 absolute|
+|area values (8060 numbers: 680 of the worn recording, 7380 of the desk recording)|every one is the reference's value rounded to 4 significant figures|what a value within 1e-6 relative of the reference's rounds to|
 |app-style calm and focus ratios|1.5e-6 relative|1e-3 relative|
 |app-style shares|8.3e-5 relative (the gamma share)|1e-3 relative|
 
@@ -373,6 +457,10 @@ The app-style difference is rounding in the crate's form of the order-24 filter,
 
 So under the provisional limits no second of a worn headset has had an index, a z, a state or a link, and none has been looked at. The comparison above with the limits removed checks arithmetic; it says nothing about what those numbers mean on a head. The desk recording has no usable segment under the limits either.
 
+**The weights file.** A test pins the file's checksum, and the loader refuses a file with another format, version, model name, channel order or area order, or a row that does not sum to zero or have unit length. `tests/python/test_area_weights.py` checks the file against the provenance; one test there, run only on request (`-m model`, with MNE-Python and the fsaverage files), rebuilds the model and compares it with the shipped file.
+
+**No area value from a worn headset has been looked at.** The area values above are of the two captures with every limit removed, one of them a headset lying on a desk. Under the provisional limits the worn recording has no usable segment, so no line of it has area values. The comparison checks arithmetic; it says nothing about whether a value follows anything in a head.
+
 **Not compared.** No app-style score computed here has been compared with one from the vendor's app.
 
 ## Not verified on a headset
@@ -384,7 +472,9 @@ So under the provisional limits no second of a worn headset has had an index, a 
 - The app-style edge bins and the upper edge of gamma.
 - Which way the calm index moves with the eyes closed or while keeping still. The cited papers do not show it for this ratio.
 - Either measure on a head: under the provisional limits no worn second has been usable.
-- Which channel is the left and which the right (see [Device](device.md)).
+- Which channel is the left and which the right (see [Device](device.md)). The names of four of the five areas depend on it.
+- Where the sensors sit on a head, and how far a wearer's head is from the standard one. The area weights assume the standard sites; the 15 mm uncertainty is a judgement.
+- Whether an area value follows a source in that area on a head. The counts under [Area values](#area-values) are from a simulation.
 
 ## Sources
 
@@ -400,4 +490,7 @@ Each source is used only for the statement beside it.
 |delta, theta, alpha and beta power with eyes closed against eyes open|Barry, R. J., Clarke, A. R., Johnstone, S. J., Magee, C. A. and Rushby, J. A. (2007). EEG differences between eyes-closed and eyes-open resting conditions. Clinical Neurophysiology 118, 2765–2773. <https://doi.org/10.1016/j.clinph.2007.07.028>|
 |8 to 13 Hz and beta power over sensorimotor areas fall with movement; thresholds calculated for each person, relative to a resting condition|Enriquez-Geppert, S., Huster, R. J. and Herrmann, C. S. (2017). EEG-neurofeedback as a tool to modulate cognition and behavior: a review tutorial. Frontiers in Human Neuroscience 11, 51. <https://doi.org/10.3389/fnhum.2017.00051>|
 |a dry headphone with sensors at C3, C4, A1 and A2, referenced to Cz, with no eyes-closed alpha effect at its central site|Mikhaylov, D., Saeed, M., Husain Alhosani, M. and Al Wahedi, Y. F. (2024). Comparison of EEG signal spectral characteristics obtained with consumer- and research-grade devices. Sensors 24, 8108. <https://doi.org/10.3390/s24248108>|
+|the eLORETA inverse|Pascual-Marqui, R. D. (2007). Discrete, 3D distributed, linear imaging methods of electric neuronal activity. Part 1: exact, zero error localization. arXiv:0710.3341. <https://arxiv.org/abs/0710.3341>|
+|the software that computes the head model and the inverse|Gramfort, A., Luessi, M., Larson, E., Engemann, D. A., Strohmeier, D., Brodbeck, C., Goj, R., Jas, M., Brooks, T., Parkkonen, L. and Hämäläinen, M. (2013). MEG and EEG data analysis with MNE-Python. Frontiers in Neuroscience 7, 267. <https://doi.org/10.3389/fnins.2013.00267>|
+|the atlas whose lobes the areas are merged from|Van Essen, D. C. (2005). A Population-Average, Landmark- and Surface-based (PALS) atlas of human cerebral cortex. NeuroImage 28, 635–662. <https://doi.org/10.1016/j.neuroimage.2005.06.058>|
 |the debiased weighted phase-lag index|Vinck, M., Oostenveld, R., van Wingerden, M., Battaglia, F. and Pennartz, C. M. A. (2011). An improved index of phase-synchronization for electrophysiological data in the presence of volume-conduction, noise and sample-size bias. NeuroImage 55, 1548–1565. <https://doi.org/10.1016/j.neuroimage.2011.01.055>|

@@ -9,7 +9,7 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 - `Headset.record(directory)` writes a recording folder: the bytes exactly as received, metadata, markers, a clock file and a BDF+ file.
 - `read_recording` reads a recording folder whole; `replay` reads it as chunks.
 - The only byte the library writes to the headset is `0xAA`, once, to start the stream.
-- The Rust crate, with the cargo feature `analysis`, computes one line of numbers for each second of a stream (band powers, two indices, contact classes, links between sensors); see [Analysis](docs/analysis.md). These functions are not in the Python package.
+- The Rust crate, with the cargo feature `analysis`, computes one line of numbers for each second of a stream (band powers, two indices, contact classes, links between sensors, and estimates for five areas of a standard head from fixed weights); see [Analysis](docs/analysis.md). These functions are not in the Python package.
 
 ## The Mac app
 
