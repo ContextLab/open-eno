@@ -15,7 +15,7 @@ dynamic = ["version"]
 Repository = "https://github.com/ContextLab/open-eno"
 
 [dependency-groups]
-dev = ["pytest", "mne", "maturin>=1.9.4,<2", "ruff"]
+dev = ["pytest", "mne", "scipy", "maturin>=1.9.4,<2", "ruff"]
 docs = [
     "mkdocs>=1.6.1",
     "mkdocs-material>=9.7.7",

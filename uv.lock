@@ -1769,6 +1769,9 @@ dev = [
     { name = "mne", version = "1.13.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 docs = [
     { name = "mkdocs" },
@@ -1787,6 +1790,7 @@ dev = [
     { name = "mne" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "scipy" },
 ]
 docs = [
     { name = "mkdocs", specifier = ">=1.6.1" },

@@ -400,7 +400,10 @@ session from the Log. CSV export writes one row per task stretch.
    to an outside address was blocked by the policy. The real scenes and the real sound engine
    have not been run there, and nobody has listened.
 3. Contact thresholds, and whether the indices behave sensibly on a worn headset, need recordings
-   longer than the 40 s that exist.
+   longer than the 40 s that exist. Under the provisional thresholds the committed worn
+   recording has no usable segment: of its 38 segments, sensor A2 is classed off in all 38, A1
+   in 29, C4 in 16 and C3 in 2 (`tests/fixtures/analysis/worn_cues_40s.json`). So no index,
+   state or link from a worn headset has been examined.
 4. The headset's reference and ground positions, the socket spacing, and which channel is the
    left and which the right. The last is settled by lifting one contact at a time with the
    headset worn. The reference position now matters for the sensor links, which are computed

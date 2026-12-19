@@ -16,6 +16,7 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 - [Quickstart](quickstart.md): install, connect, stream, record, read.
 - [API](api.md): the Python reference, generated from the type stubs.
 - [Recordings](recordings.md): the files of a recording folder.
+- [Analysis](analysis.md): what the Rust analysis module computes for each second, and what has not been verified.
 - [Device](device.md): what is known about the headset, and how each fact is known.
 - [Protocol](protocol.md): the byte stream.
 - [Troubleshooting](troubleshooting.md): pairing mode, the "not ready" bytes, macOS observations.
