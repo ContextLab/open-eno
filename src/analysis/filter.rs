@@ -13,8 +13,10 @@ const SAMPLE_RATE_HZ: f64 = 250.0;
 const HIGH_PASS_HZ: f64 = 1.0;
 /// Corner of the two low-pass sections, in Hz.
 const LOW_PASS_HZ: f64 = 45.0;
-/// Q of the two low-pass sections: together a fourth-order Butterworth.
-const LOW_PASS_Q: [f64; 2] = [0.541_196_10, 1.306_562_96];
+/// Q of the two low-pass sections, which together are a fourth-order
+/// Butterworth: `1 / (2 cos(π/8))` and `1 / (2 cos(3π/8))`, to the last
+/// digit of an `f64`.
+const LOW_PASS_Q: [f64; 2] = [0.541_196_100_146_197, 1.306_562_964_876_376_5];
 /// Q of the mains notch: centre frequency over the width of the notch.
 const NOTCH_Q: f64 = 30.0;
 
