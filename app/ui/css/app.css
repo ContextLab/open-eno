@@ -387,8 +387,25 @@ textarea.input {
   border-radius: var(--radius-2);
 }
 
-.choice-name {
+.choice-card .choice-name {
   color: var(--text);
+}
+
+.seg-item label {
+  gap: var(--space-2);
+}
+
+.seg-item .choice-note {
+  font-size: 13px;
+}
+
+.seg-item input:checked + label .choice-note {
+  color: var(--navy-3);
+}
+
+.figure {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
 .choice-card .choice-name {

@@ -6,12 +6,15 @@ import { geometryOf } from "./meshes.js";
 const BASE = [0.33, 0.4, 0.64];
 /** The side of one cell of the inside test, in millimetres. */
 const CELL = 2;
+/** How many cells the folds of the surface are closed over. */
+const CLOSE = 3;
 
 /**
  * Which cells of a grid over the brain are inside its surface. Each line of cells along x is
  * cut by the surface an even number of times; the cells between an odd and the next even
- * crossing are inside. The narrow gap between the two halves of the brain is counted as
- * inside, so that a link from one half to the other does not count as leaving the brain.
+ * crossing are inside. The folds of each half are closed over; the cleft between the two
+ * halves stays outside except where the halves touch, so a link from one half to the other
+ * can only cross where they do.
  */
 function insideGrid({ positions, index }) {
   const min = [Infinity, Infinity, Infinity];
@@ -22,8 +25,8 @@ function insideGrid({ positions, index }) {
       if (positions[i + k] > max[k]) max[k] = positions[i + k];
     }
   }
-  const origin = min.map((v) => v - CELL);
-  const n = max.map((v, k) => Math.ceil((v - origin[k]) / CELL) + 2);
+  const origin = min.map((v) => v - CELL * (CLOSE + 2));
+  const n = max.map((v, k) => Math.ceil((v - origin[k]) / CELL) + CLOSE + 3);
   const crossings = new Array(n[1] * n[2]);
   // Each triangle, seen along x: the lines of cells it covers, and where it cuts each.
   for (let t = 0; t < index.length; t += 3) {
@@ -62,25 +65,57 @@ function insideGrid({ positions, index }) {
         const i1 = Math.min(n[0] - 1, Math.floor((xs[s + 1] - origin[0]) / CELL - 0.5));
         for (let i = i0; i <= i1; i += 1) cells[at(i, j, k)] = 1;
       }
-      // The gap between the halves: when both lie within 14 mm of the middle on this line,
-      // what is between them is filled.
-      const centre = Math.round((0 - origin[0]) / CELL - 0.5);
-      const reach = Math.ceil(14 / CELL);
+    }
+  }
+  // The folds of the surface are closed, so that inside means inside the brain's outline and
+  // not only inside its grey and white matter: cells are spread by CLOSE cells along each
+  // axis and then drawn back by as many.
+  const pass = (wanted) => {
+    const strides = [n[1] * n[2], n[2], 1];
+    for (let axis = 0; axis < 3; axis += 1) {
+      const from = cells.slice();
+      const stride = strides[axis];
+      const length = n[axis];
+      for (let c = 0; c < cells.length; c += 1) {
+        if (from[c] === wanted) continue;
+        const place = Math.floor(c / stride) % length;
+        for (let d = 1; d <= CLOSE; d += 1) {
+          if ((place - d >= 0 && from[c - d * stride] === wanted) || (place + d < length && from[c + d * stride] === wanted)) {
+            cells[c] = wanted;
+            break;
+          }
+        }
+      }
+    }
+  };
+  const raw = cells.slice();
+  pass(1);
+  pass(0);
+  // Closing also fills the cleft between the two halves of the brain, which is open to the
+  // outside. It is opened again wherever the halves do not touch: on each line across the
+  // head, when the cells nearest the middle on either side are not next to each other.
+  const centre = Math.round((0 - origin[0]) / CELL - 0.5);
+  const reach = Math.ceil(16 / CELL);
+  for (let j = 0; j < n[1]; j += 1) {
+    for (let k = 0; k < n[2]; k += 1) {
       let below = -1;
       let above = -1;
       for (let i = centre; i >= Math.max(0, centre - reach); i -= 1) {
-        if (cells[at(i, j, k)]) {
+        if (raw[at(i, j, k)]) {
           below = i;
           break;
         }
       }
-      for (let i = centre; i <= Math.min(n[0] - 1, centre + reach); i += 1) {
-        if (cells[at(i, j, k)]) {
+      for (let i = centre + 1; i <= Math.min(n[0] - 1, centre + reach); i += 1) {
+        if (raw[at(i, j, k)]) {
           above = i;
           break;
         }
       }
-      if (below >= 0 && above >= 0) for (let i = below; i <= above; i += 1) cells[at(i, j, k)] = 1;
+      if (below >= 0 && above >= 0 && above - below <= 1) continue;
+      const from = below >= 0 ? below + 1 : centre - reach;
+      const to = above >= 0 ? above - 1 : centre + reach;
+      for (let i = Math.max(0, from); i <= Math.min(n[0] - 1, to); i += 1) cells[at(i, j, k)] = 0;
     }
   }
   const cellAt = (x, y, z) => {

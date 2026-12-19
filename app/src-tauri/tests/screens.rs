@@ -331,3 +331,69 @@ fn the_fit_screen_shows_each_contact_as_the_backend_reports_it() {
         assert!(r["demo"]["headset_pixels"].as_u64().unwrap() > 8000);
     }
 }
+
+#[test]
+fn links_are_drawn_inside_the_brain_and_held_against_flicker() {
+    let r = &front().result("brain_view")["info"];
+    assert_eq!(r["link_ends_with_middle"], 0, "{r:#}");
+    assert_eq!(
+        r["display_ids"],
+        serde_json::json!([
+            "left_upper",
+            "right_upper",
+            "left_lower",
+            "right_lower",
+            "middle"
+        ])
+    );
+    assert_eq!(
+        r["names_shown"],
+        serde_json::json!([
+            "Upper · C3",
+            "Upper · C4",
+            "Lower · A1",
+            "Lower · A2",
+            "Middle"
+        ])
+    );
+    assert_eq!(r["list_equals_metrics_line"], true);
+    assert_eq!(r["links_named_by_sensors"], true);
+    assert_eq!(r["at_second_30"]["list_says_links_wait"], true);
+    assert_eq!(
+        r["at_second_120"]["links_listed_as_shown"],
+        r["at_second_120"]["links_held_by_independent_loop"]
+    );
+    // The hold rule on a built sequence: drawn at 40, not at 45, drawn at 50, then not at 55, 60, 65.
+    assert_eq!(
+        r["hold"]["shown_seconds"],
+        serde_json::json!((40..=60).collect::<Vec<u64>>())
+    );
+    assert_eq!(r["hold"]["dropped_at"], 61);
+    assert_eq!(r["no_reading_line_empties_the_areas"], true);
+    assert_eq!(r["caption_lines_present"], true);
+    assert_eq!(
+        r["band_buttons"],
+        serde_json::json!(["theta", "alpha", "beta"])
+    );
+    if no_webgl_expected() {
+        return;
+    }
+    assert!(r["fibres"]["points"].as_u64().unwrap() > 1000);
+    assert!(
+        r["fibres"]["outside"].as_f64().unwrap() / r["fibres"]["points"].as_f64().unwrap() <= 0.03
+    );
+    for view in ["front", "side", "top"] {
+        let v = &r["all_six_links"][view];
+        assert!(v["lit_pixels"].as_u64().unwrap() > 200, "{view}");
+        // Seen from three sides, a link pixel is never outside the brain's outline.
+        assert!(
+            v["outside_brain_outline"].as_f64().unwrap() / v["lit_pixels"].as_f64().unwrap()
+                <= 0.005,
+            "{view}"
+        );
+    }
+    assert_eq!(r["at_second_30"]["links_only"]["front"]["lit_pixels"], 0);
+    assert_eq!(r["links_switched_off"]["lit_pixels"], 0);
+    assert_eq!(r["largest_share_node_is_warmest"], true);
+    assert_eq!(r["nodes_with_wrong_colour"], serde_json::json!([]));
+}

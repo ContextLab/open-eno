@@ -1,1 +1,161 @@
-/* Styles of this part are added with it. */
+/* The brain view with its list: the 3D view and its controls on one side, the areas and the
+   links as a list on the other, the caption under both. */
+
+.brain-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 280px);
+  gap: var(--space-4) var(--space-5);
+  align-items: start;
+}
+
+.brain-view {
+  height: var(--brain-view-height, clamp(300px, calc(100vh - 330px), 560px));
+}
+
+.brain-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-6);
+  margin-top: var(--space-3);
+}
+
+.brain-controls .switch-row {
+  gap: var(--space-3);
+  padding: 0;
+  border: 0;
+}
+
+.brain-heading {
+  margin: 0;
+  color: var(--text);
+  font: 600 16px/1.3 var(--font-display);
+}
+
+.brain-group + .brain-group {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--navy-3);
+}
+
+.brain-list {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.brain-row {
+  display: grid;
+  grid-template-columns: 6.2em minmax(0, 1fr) 3.2em;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 3px 0;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.brain-row.is-selected .brain-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.brain-value {
+  color: var(--text);
+  text-align: right;
+}
+
+.brain-meter {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--navy-3);
+  overflow: hidden;
+}
+
+.brain-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+
+.brain-link-state {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.brain-link[data-shown="true"] .brain-link-state {
+  color: var(--text);
+}
+
+.brain-link[data-shown="true"] .brain-link-state::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 2px;
+  margin-right: var(--space-2);
+  vertical-align: middle;
+  background: var(--cobalt-light);
+}
+
+.brain-ramp {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.brain-ramp-bar {
+  height: 4px;
+  border-radius: 2px;
+}
+
+.brain-captions {
+  grid-column: 1 / -1;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.brain-captions p {
+  margin: 0;
+  max-width: 78ch;
+}
+
+.areas-label {
+  pointer-events: auto;
+  cursor: pointer;
+  font: 500 12px/1.4 var(--font-body);
+}
+
+.areas-label.is-selected {
+  border-color: var(--text);
+}
+
+.areas-label:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.areas-leads {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.areas-leads line {
+  stroke: var(--slider-track);
+  stroke-width: 1;
+}
+
+.areas-label[data-side="before"] {
+  transform: translate(-100%, -50%);
+}
+
+.areas-label[data-side="after"] {
+  transform: translate(0, -50%);
+}

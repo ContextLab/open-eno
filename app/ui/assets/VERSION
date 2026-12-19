@@ -10,9 +10,16 @@ fit.json: the fit-view prototype's assets/fit.json, unchanged: the skin under ea
   ring, the scalp's profile under the band, and the four contact sites on this head, computed by
   that prototype's scripts/fitdata.py from the head above.
 
+areas-display.json: from `areas.nodes` (id, node, label), `areas.shade` and `areas.shade_shape`
+  of the network-view prototype's assets/model.json
+  (SHA-256 3745c317d9aeb0d685d83bf039b87944b8ce272c153af8230dbb3d9378dfa8fd), which its model script computed
+  with MNE-Python for the same five areas and this brain surface. The ids are written with
+  underscores, in the order of the weights file, and each area is given its sensor.
+
 CREDITS.md: who made what, and under which terms.
 
 SHA-256 of each file here:
 4cc5e3fb26b6fd9af635118a8ef0eab5e69f2c373833b6a27cc821e42700e639  CREDITS.md
+afdf978a661d2beae1890e3e391b928e12cc5e9c506cb4ba51926262685145db  areas-display.json
 a25a80a17d1adaa07fff2360be1942a82bd132e54c8d19ba1b86eff501a32527  fit.json
 8bc0a4fcf6251f933ffdb214d494f2da5ba91c3cd7acf8d393bf8f44e5a60f20  meshes.json

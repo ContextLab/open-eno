@@ -6,7 +6,7 @@ import { ROUTES, setApp } from "./drive.js";
 import { invoke, noteLoadFailure, run } from "./run.js";
 
 const GROUPS = {
-  front: ["./checks-screens-harness.js", "./checks-screens-shell.js", "./checks-screens-3d.js", "./checks-screens-fit.js", "./checks-screens-last.js"],
+  front: ["./checks-screens-harness.js", "./checks-screens-shell.js", "./checks-screens-3d.js", "./checks-screens-fit.js", "./checks-screens-brain.js", "./checks-screens-last.js"],
 };
 
 // The checks read the pixels the 3D views drew.
