@@ -427,3 +427,49 @@ fn an_abandoned_recording_gets_no_closing_files() {
     assert!(!back.data.is_empty());
     assert!(!away.join("recording.bdf").exists());
 }
+
+/// The recording's folder is swapped while the link is up; the link then drops, and the
+/// reader thread is the one that closes the recording.
+#[cfg(unix)]
+fn swapped_before_the_link_drops(tag: &str, swap: impl FnOnce(&Path, &Path)) {
+    let device = PtyDevice::playing_until(fixture(FIXTURE), 10_000);
+    let headset = start(&device).unwrap();
+    let tmp = TempDir::new(tag);
+    let dir = tmp.join("session");
+    let recording = headset.record(&dir, None).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    let away = tmp.join("away");
+    std::fs::rename(&dir, &away).unwrap();
+    let other = tmp.join("other");
+    std::fs::create_dir(&other).unwrap();
+    swap(&other, &dir);
+    let (_, error) = drain(headset.stream(1000));
+    assert!(matches!(error, Some(Error::Disconnected(_))));
+    assert!(recording.is_closed());
+    // Nothing went into what took the name, and the handle says why.
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+    let error = recording.close().unwrap_err();
+    assert!(open_eno::record::folder_changed(&error), "{error}");
+    let back = read_recording(&away).unwrap();
+    assert!(!back.meta.finished);
+    assert_eq!(std::fs::read(away.join("raw.bin")).unwrap().len(), 10_000);
+    assert!(!away.join("recording.bdf").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_link_drop_does_not_close_into_a_folder_that_took_the_name() {
+    swapped_before_the_link_drops("drop-swap-dir", |other, dir| {
+        std::fs::rename(other, dir).unwrap();
+        // `other` is looked at afterwards: it leads to the one at the recording's name.
+        std::os::unix::fs::symlink(dir, other).unwrap();
+    });
+}
+
+#[test]
+#[cfg(unix)]
+fn a_link_drop_does_not_close_through_a_link_that_took_the_name() {
+    swapped_before_the_link_drops("drop-swap-link", |other, dir| {
+        std::os::unix::fs::symlink(other, dir).unwrap();
+    });
+}

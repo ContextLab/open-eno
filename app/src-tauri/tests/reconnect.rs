@@ -861,3 +861,53 @@ fn a_part_whose_folder_was_swapped_is_not_closed_into() {
             .finished
     );
 }
+
+/// The open part's folder is swapped, and then the link ends: the library's reader is the
+/// one that closes the part's recording then, not the engine.
+fn part_swapped_before_the_link_ends(tag: &str, swap: impl FnOnce(&Path, &Path)) {
+    let dir = TempDir::new(tag);
+    let mut s = run(
+        two_parts(&dir, 30.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for_second(30);
+    let part = s.folder().join("part-01");
+    std::fs::rename(&part, dir.join("part-away")).unwrap();
+    let outside = dir.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    swap(&outside, &part);
+    let summary = s.engine.wait();
+    s.events.rest();
+    // Nothing was written into what took the part's name, and that is said.
+    assert!(contents(&outside).is_empty(), "{:?}", contents(&outside));
+    let why = summary.save_error.expect("a save error");
+    assert!(why.contains("part-01") && why.ends_with('.'), "{why}");
+    assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    let away = read_recording(&dir.join("part-away")).unwrap();
+    assert!(!away.meta.finished);
+    assert!(!dir.join("part-away/recording.bdf").exists());
+    // The session went on: its second part is recorded and closed.
+    assert!(
+        read_recording(&s.folder().join("part-02"))
+            .unwrap()
+            .meta
+            .finished
+    );
+}
+
+#[test]
+fn a_link_that_ends_does_not_close_a_part_into_a_folder_that_took_its_name() {
+    part_swapped_before_the_link_ends("reconnect-end-swap-dir", |outside, part| {
+        // The other folder itself takes the name; `outside` then leads to it.
+        std::fs::rename(outside, part).unwrap();
+        std::os::unix::fs::symlink(part, outside).unwrap();
+    });
+}
+
+#[test]
+fn a_link_that_ends_does_not_close_a_part_through_a_link() {
+    part_swapped_before_the_link_ends("reconnect-end-swap-link", |outside, part| {
+        std::os::unix::fs::symlink(outside, part).unwrap();
+    });
+}

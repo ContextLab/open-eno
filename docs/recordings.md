@@ -14,6 +14,8 @@
 
 `raw.bin`, `markers.jsonl` and `clock.jsonl` are written as bytes arrive. `meta.json` says `"finished": false` from the start and is rewritten when the recording is closed. The Rust library can also leave a recording without closing it (`RecordingHandle::abandon`): nothing more is written to the folder, which then holds a recording that was never closed.
 
+Closing writes `meta.json` and `recording.bdf` by the folder's path. The library notes which folder that path named when the recording began (on macOS and Linux its device and file numbers) and looks again before it writes either file: if the path no longer names that folder (it was moved or removed, or another folder or a link has its name), nothing is written and closing fails (`OSError` in Python, an `io::Error` holding `record::FolderChanged` in Rust). The folder the recording began in then holds a recording that was never closed. This holds too when the library closes a recording itself because the link dropped; the error is then given by the recording's `close`. A path that is a link to a folder is refused as a recording folder. Both files are written under a temporary name (`meta.json.tmp`, `recording.bdf.tmp`), created new after anything left under that name is removed, and then renamed; a link under any of those names is replaced, not followed.
+
 ## Where a recording starts
 
 The first recording opened on a connection before 300,000 bytes (about 60 seconds) have arrived starts at the first byte of the connection, so its sample numbers are the stream's. Any other recording starts when it is opened and numbers its samples from there.

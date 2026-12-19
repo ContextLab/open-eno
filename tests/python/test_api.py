@@ -538,3 +538,17 @@ def test_find_headsets_returns_list():
         assert isinstance(info.name, str)
         assert isinstance(info.address, str)
         assert isinstance(info.connected, bool)
+
+
+def test_closing_into_a_folder_that_took_the_name_raises_oserror(device, tmp_path):
+    with eno.connect(device.path) as hs:
+        rec = hs.record(tmp_path / "r")
+        time.sleep(0.4)
+        (tmp_path / "r").rename(tmp_path / "away")
+        (tmp_path / "r").mkdir()
+        with pytest.raises(
+            OSError, match="no longer the folder the recording was begun in"
+        ):
+            rec.close()
+    assert list((tmp_path / "r").iterdir()) == []
+    assert eno.read_recording(tmp_path / "away").meta["finished"] is False

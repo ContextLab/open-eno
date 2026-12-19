@@ -21,7 +21,7 @@
 //! sample the decoder emits from `raw.bin`, the same index
 //! [`crate::replay`] gives; lost samples count.
 
-use crate::bdf::write_bdf;
+use crate::bdf::write_bdf_into;
 use crate::packet::{Decoder, Event, CHANNELS, MICROVOLTS_PER_COUNT, SAMPLE_RATE};
 use crate::replay::{read_recording, ReadError};
 use crate::timing::ClockModel;
@@ -103,21 +103,110 @@ pub struct ClockPoint {
     pub unix_time: f64,
 }
 
-fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
-    let text = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
-    let tmp = dir.join("meta.json.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, dir.join("meta.json"))
+/// The error of [`RecordingWriter::close`] when the recording's folder is no
+/// longer the folder the recording was begun in: it was moved, removed, or
+/// replaced by another folder or by a link. Nothing was written. It is the
+/// payload of the [`io::Error`]; see [`folder_changed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderChanged;
+
+impl std::fmt::Display for FolderChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the recording's folder is no longer the folder the recording was begun in; \
+             the recording was left unclosed"
+        )
+    }
 }
 
-/// Create `path`, failing if it exists.
+impl std::error::Error for FolderChanged {}
+
+/// True if `error` is [`FolderChanged`].
+pub fn folder_changed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<FolderChanged>().is_some())
+}
+
+/// Which folder a path names. On Unix its device and file numbers; elsewhere
+/// only that it is a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    #[cfg(unix)]
+    numbers: (u64, u64),
+}
+
+/// The identity of `dir`, if it is a folder itself and not a link to one.
+fn identity(dir: &Path) -> io::Result<Option<Identity>> {
+    let meta = dir.symlink_metadata()?;
+    if !meta.file_type().is_dir() {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        Identity {
+            numbers: (meta.dev(), meta.ino()),
+        }
+    };
+    #[cfg(not(unix))]
+    let identity = Identity {};
+    Ok(Some(identity))
+}
+
+/// Write the file `name` of `dir` whole: under `<name>.tmp`, made new after
+/// anything left under that name is removed, then renamed. Neither name is
+/// followed if it is a link: a link there is removed or replaced itself.
+fn replace_file(
+    dir: &Path,
+    name: &str,
+    write: impl FnOnce(&mut dyn FnMut() -> io::Result<File>) -> io::Result<()>,
+) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.tmp"));
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut made = false;
+    let result = write(&mut || {
+        let file = create_new(&tmp)?;
+        made = true;
+        Ok(file)
+    })
+    .and_then(|()| fs::rename(&tmp, dir.join(name)));
+    if result.is_err() && made {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
+    let text = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
+    replace_file(dir, "meta.json", |open| open()?.write_all(&text))
+}
+
+/// Create `path`, failing if anything has the name (a link included, which
+/// is not followed).
 fn create_new(path: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Creating new already refuses a link under the name; said outright too
+    // where the flag's value is known.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NOFOLLOW: i32 = 0x0100;
+        options.custom_flags(O_NOFOLLOW);
+    }
+    options.open(path)
 }
 
 /// Writes a recording folder from the bytes of a live stream.
 pub struct RecordingWriter {
     dir: PathBuf,
+    /// The folder `dir` named when the recording was begun.
+    identity: Identity,
     meta: Meta,
     raw: File,
     markers: File,
@@ -144,6 +233,12 @@ impl RecordingWriter {
         started_unix: f64,
     ) -> io::Result<RecordingWriter> {
         fs::create_dir_all(dir)?;
+        let Some(identity) = identity(dir)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the recording folder is a link or not a folder; a recording is made in a folder itself",
+            ));
+        };
         for name in FILES {
             let path = dir.join(name);
             if path.symlink_metadata().is_ok() {
@@ -162,6 +257,7 @@ impl RecordingWriter {
         write_meta(dir, &meta)?;
         Ok(RecordingWriter {
             dir: dir.to_path_buf(),
+            identity,
             meta,
             raw,
             markers,
@@ -283,11 +379,27 @@ impl RecordingWriter {
         }
     }
 
+    /// Fails with [`FolderChanged`] unless the recording's path still names
+    /// the folder the recording was begun in (a folder itself, not a link; on
+    /// Unix the same device and file numbers).
+    fn check_folder(&self) -> io::Result<()> {
+        match identity(&self.dir) {
+            Ok(Some(found)) if found == self.identity => Ok(()),
+            _ => Err(io::Error::other(FolderChanged)),
+        }
+    }
+
     /// Write the last clock line, rewrite `meta.json` with `finished: true`,
     /// write `recording.bdf` (not for a recording with no samples) and return the
     /// metadata. If the export fails the
     /// other files stay as written and the error is returned. A write error from earlier calls is returned first, before
     /// anything else is written.
+    ///
+    /// `meta.json` and `recording.bdf` are written by the folder's path, so the
+    /// folder is looked at first: if the path no longer names the folder the
+    /// recording was begun in, neither is written and the error is
+    /// [`FolderChanged`] (see [`folder_changed`]); the folder the recording was
+    /// begun in then holds a recording that was never closed.
     pub fn close(mut self) -> io::Result<Meta> {
         // A recording that started part-way through the stream and ended
         // within its first second still has its packets held back: they are
@@ -301,12 +413,14 @@ impl RecordingWriter {
         if let Some(e) = self.error.take() {
             return Err(e);
         }
+        self.check_folder()?;
         self.meta.finished = true;
         self.meta.samples = end;
         self.meta.lost = self.decoder.lost();
         write_meta(&self.dir, &self.meta)?;
         // A recording without samples has nothing to export.
         if end > 0 {
+            self.check_folder()?;
             self.export_bdf()?;
         }
         Ok(self.meta)
@@ -320,12 +434,8 @@ impl RecordingWriter {
             ReadError::Io(e) => e,
             other => io::Error::other(other),
         })?;
-        let tmp = self.dir.join("recording.bdf.tmp");
-        let result =
-            write_bdf(&tmp, &rec).and_then(|()| fs::rename(&tmp, self.dir.join("recording.bdf")));
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        replace_file(&self.dir, "recording.bdf", |open| {
+            write_bdf_into(&rec, open)
+        })
     }
 }

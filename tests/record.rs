@@ -5,7 +5,7 @@ mod common;
 use common::fixture;
 use common::temp::TempDir;
 use open_eno::packet::Decoder;
-use open_eno::record::{Marker, Meta, RecordingWriter};
+use open_eno::record::{folder_changed, Marker, Meta, RecordingWriter};
 use std::path::Path;
 
 const FILES: [&str; 4] = ["raw.bin", "meta.json", "markers.jsonl", "clock.jsonl"];
@@ -289,4 +289,129 @@ fn a_marker_at_the_start_is_at_sample_zero_whenever_it_is_placed() {
     );
     // The export takes markers in any order.
     assert!(dir.join("recording.bdf").exists());
+}
+
+/// A writer with the whole fixture written, not yet closed.
+fn written(dir: &Path) -> RecordingWriter {
+    let mut writer = RecordingWriter::create(dir, Some("P01"), STARTED).unwrap();
+    for (i, piece) in fixture("start_6s.bin").chunks(400).enumerate() {
+        writer.write(piece, STARTED + 0.5 + i as f64 * 0.1);
+    }
+    writer
+}
+
+/// The names in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_folder_swapped_for_another_folder_is_not_closed_into() {
+    let tmp = TempDir::new("record-swap-dir");
+    let dir = tmp.join("rec");
+    let writer = written(&dir);
+    let away = tmp.join("away");
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("theirs.txt"), "theirs").unwrap();
+    let error = writer.close().unwrap_err();
+    assert!(folder_changed(&error), "{error}");
+    assert!(
+        !error.to_string().contains(tmp.to_str().unwrap()),
+        "{error}"
+    );
+    assert_eq!(names_in(&dir), ["theirs.txt"]);
+    // The folder the recording was begun in holds a recording never closed.
+    assert_eq!(read_meta(&away)["finished"], false);
+    assert!(!away.join("recording.bdf").exists());
+    assert!(!away.join("meta.json.tmp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_is_not_closed_into() {
+    let tmp = TempDir::new("record-swap-link");
+    let dir = tmp.join("rec");
+    let writer = written(&dir);
+    let away = tmp.join("away");
+    std::fs::rename(&dir, &away).unwrap();
+    // The name now leads back to the very same folder, through a link.
+    std::os::unix::fs::symlink(&away, &dir).unwrap();
+    let error = writer.close().unwrap_err();
+    assert!(folder_changed(&error), "{error}");
+    assert_eq!(read_meta(&away)["finished"], false);
+    assert!(!away.join("recording.bdf").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_refused_as_a_recording_folder() {
+    let tmp = TempDir::new("record-link-target");
+    let outside = tmp.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let dir = tmp.join("rec");
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    let error = RecordingWriter::create(&dir, None, STARTED).err().unwrap();
+    assert!(error.to_string().contains("link"), "{error}");
+    assert!(names_in(&outside).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_placed_under_the_closing_files_names_are_not_followed() {
+    let tmp = TempDir::new("record-file-links");
+    // What an ordinary close gives, to compare with.
+    let plain = tmp.join("plain");
+    written(&plain).close().unwrap();
+
+    let outside = tmp.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let dir = tmp.join("rec");
+    let writer = written(&dir);
+    for name in [
+        "meta.json",
+        "meta.json.tmp",
+        "recording.bdf",
+        "recording.bdf.tmp",
+    ] {
+        let target = outside.join(name);
+        std::fs::write(&target, "theirs").unwrap();
+        let _ = std::fs::remove_file(dir.join(name));
+        std::os::unix::fs::symlink(&target, dir.join(name)).unwrap();
+    }
+    writer.close().unwrap();
+    for name in [
+        "meta.json",
+        "meta.json.tmp",
+        "recording.bdf",
+        "recording.bdf.tmp",
+    ] {
+        assert_eq!(
+            std::fs::read(outside.join(name)).unwrap(),
+            b"theirs",
+            "{name}"
+        );
+    }
+    // The recording's own files took the names, with the bytes of an ordinary close.
+    for name in [
+        "meta.json",
+        "recording.bdf",
+        "raw.bin",
+        "clock.jsonl",
+        "markers.jsonl",
+    ] {
+        let meta = std::fs::symlink_metadata(dir.join(name)).unwrap();
+        assert!(meta.file_type().is_file(), "{name}");
+        assert_eq!(
+            std::fs::read(dir.join(name)).unwrap(),
+            std::fs::read(plain.join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    assert_eq!(names_in(&dir), names_in(&plain));
 }

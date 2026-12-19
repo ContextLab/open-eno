@@ -245,6 +245,15 @@ impl<'a> Positions<'a> {
 /// the raw counts, and one beyond +-7864320 (a saturated input) is stored as
 /// is, outside the declared range.
 pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
+    write_bdf_into(rec, || File::create(path))
+}
+
+/// [`write_bdf`] into the file `open` gives; `open` is called only once the
+/// recording has been found fit to export.
+pub(crate) fn write_bdf_into(
+    rec: &Recording,
+    open: impl FnOnce() -> io::Result<File>,
+) -> io::Result<()> {
     let meta = &rec.meta;
     let rate = meta.sample_rate;
     if !(1.0..=100_000.0).contains(&rate) || rate.fract() != 0.0 {
@@ -353,7 +362,7 @@ pub fn write_bdf(path: &Path, rec: &Recording) -> io::Result<()> {
     }
     debug_assert_eq!(h.len(), 256 * (signals + 1));
 
-    let mut out = BufWriter::new(File::create(path)?);
+    let mut out = BufWriter::new(open()?);
     out.write_all(&h)?;
     let mut positions = Positions::new(rec);
     let mut rows = vec![[0i32; 4]; spr];
