@@ -5,7 +5,7 @@ import { keepDrawingBuffers } from "../scene3d/stage.js";
 import { ROUTES, setApp } from "./drive.js";
 import { invoke, noteLoadFailure, run } from "./run.js";
 
-const ALL = ["harness", "start", "shell", "3d", "fit", "brain", "last"];
+const ALL = ["harness", "start", "shell", "3d", "fit", "brain", "session", "last"];
 const file = (name) => `./checks-screens-${name}.js`;
 // `front` is every check, in the order they must run in (Start first: it needs a run in which
 // nothing was opened or saved yet). Each other group is one screen's checks alone, for

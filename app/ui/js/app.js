@@ -148,6 +148,9 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
 
   // --- the session -----------------------------------------------------------------------
 
+  /** Resolves when the sound of the last session has stopped. */
+  let soundStopping = Promise.resolve();
+
   function newSession(started, args) {
     state.session = {
       id: started.id,
@@ -208,7 +211,8 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     const open = s.stretches[s.stretches.length - 1];
     const label = event.task ?? null;
     const start = Math.max(0, event.second - event.task_s);
-    if (label !== open.label || Math.abs(start - open.start_s) > 0.75) {
+    // (The answer to the page's own `switch_task` has already begun it, at its exact place.)
+    if (label !== open.label) {
       if (start > open.start_s) s.stretches.push({ label, start_s: start });
       else open.label = label;
     }
@@ -231,8 +235,11 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     const sounds = music ? soundSettings(kind) : null;
     // Sound starts inside the click that starts the session: an audio context made later
     // may not be allowed to run.
+    // The sound of a session that has just ended may still be fading out.
     const soundStarted = music
-      ? sound.start({ kind, settings: sounds, volume: ui.volume, muted: ui.muted }).then(
+      ? soundStopping
+          .then(() => sound.start({ kind, settings: sounds, volume: ui.volume, muted: ui.muted }))
+          .then(
           () => true,
           () => false,
         )
@@ -278,7 +285,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
         s.ended_by = summary.ended_by;
         s.save_error = summary.save_error ?? s.save_error;
         s.note = summary.note ?? s.note;
-        if (s.music) sound.stop().catch(() => {});
+        if (s.music) soundStopping = sound.stop().catch(() => {});
         for (const dialog of [...openDialogs]) dialog.close();
         notify("session");
         go("summary", { live: true });
@@ -295,8 +302,13 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     const s = state.session;
     if (s && s.live) {
       const open = s.stretches[s.stretches.length - 1];
-      if (stretch.start_s > open.start_s) s.stretches.push({ label: stretch.label ?? null, start_s: stretch.start_s });
-      else open.label = stretch.label ?? null;
+      const before = s.stretches[s.stretches.length - 2];
+      const label = stretch.label ?? null;
+      // A `session` event may already have begun this stretch, at a whole second: the
+      // answer gives its exact place.
+      if (open.label === label && s.stretches.length > 1 && stretch.start_s > before.start_s) open.start_s = stretch.start_s;
+      else if (stretch.start_s > open.start_s) s.stretches.push({ label, start_s: stretch.start_s });
+      else open.label = label;
       s.task = stretch.label ?? null;
       s.task_s = Math.max(0, s.second - stretch.start_s);
       notify("session");
@@ -422,8 +434,15 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     root.dataset.screen = name;
     window.scrollTo(0, 0);
     const make = screens[name];
-    if (make) current = make(app, frame, params) ?? null;
-    else frame.heading(name);
+    if (make) {
+      try {
+        current = make(app, frame, params) ?? null;
+      } catch (error) {
+        // A screen that cannot be built says so, instead of leaving an empty window.
+        console.error(error);
+        frame.alert(String(error?.message ?? error));
+      }
+    } else frame.heading(name);
     notify("screen", name);
   }
 

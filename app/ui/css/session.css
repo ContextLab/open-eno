@@ -1,1 +1,305 @@
-/* Styles of this part are added with it. */
+/* The Session screen: one desk with the clock, the label, the task, the contacts, the sound
+   and the end; beside it the brain view and the trace. */
+
+.session {
+  display: grid;
+  grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.session-plain {
+  grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+}
+
+.session-desk {
+  position: sticky;
+  top: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+}
+
+.session-desk > * + * {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--navy-3);
+}
+
+.session-desk > .field-note:empty {
+  display: none;
+}
+
+.session-now p {
+  margin: 0;
+}
+
+.session-time {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.session-clock {
+  font-size: 52px;
+}
+
+.session-planned {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-state {
+  min-height: 1.2em;
+  margin-top: var(--space-1);
+  color: var(--text);
+  font: 600 30px/1.2 var(--font-display);
+}
+
+.session-state.not-clean {
+  color: var(--not-clean);
+}
+
+.session-in-state,
+.session-usable {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-baseline {
+  color: var(--text-3);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-label {
+  margin: 0 0 var(--space-1);
+  color: var(--text-3);
+  font: 500 13px/1.3 var(--font-body);
+}
+
+.session-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  color: var(--text);
+}
+
+.session-row-main .field-note {
+  margin: 0;
+}
+
+.session-row-main .field-note:empty,
+.session-row-main:empty {
+  display: none;
+}
+
+.session-row-main .session-label {
+  margin: 0;
+}
+
+.session-row-main:has(> .field-note:empty):not(:has(> .btn:not([hidden]))) {
+  display: none;
+}
+
+.session-sound-controls {
+  margin-top: var(--space-2);
+}
+
+.task-now {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.task-current {
+  overflow: hidden;
+  color: var(--text);
+  font: 600 20px/1.25 var(--font-display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-clock {
+  flex: none;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.task-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.task-quick .btn {
+  max-width: 100%;
+  height: 30px;
+  padding: 0 var(--space-3);
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-quick .btn[aria-pressed="true"] {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.task-new,
+.session-marker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.session-marker {
+  margin-top: 0;
+}
+
+.task-switch .field-note {
+  margin: var(--space-1) 0 0;
+  font-size: 12px;
+}
+
+.session-sound-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--space-4);
+  align-items: center;
+  margin-bottom: var(--space-2);
+}
+
+.session-volume-field {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: center;
+  color: var(--text-2);
+}
+
+.session-volume {
+  width: 100%;
+  accent-color: var(--cobalt-light);
+}
+
+.session-sound-controls .switch-row {
+  gap: var(--space-2);
+  padding: 0;
+}
+
+.session-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.session-end .field-note {
+  margin: 0;
+}
+
+/* Beside the desk */
+
+.session-side {
+  --brain-view-height: clamp(250px, calc(100vh - 470px), 480px);
+  min-width: 0;
+}
+
+.session-trace {
+  margin-top: var(--space-4);
+}
+
+.session-side > .session-trace:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.session-trace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+}
+
+.session-trace-head .group-heading {
+  margin: 0;
+}
+
+.session-trace-value {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-canvas {
+  display: block;
+  width: 100%;
+  height: 112px;
+  margin-top: var(--space-2);
+}
+
+.session-plain .trace-canvas {
+  height: 220px;
+}
+
+@media (max-width: 1180px) {
+  .session {
+    grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+
+  .session-side .brain-panel {
+    grid-template-columns: minmax(0, 1fr) minmax(190px, 220px);
+    gap: var(--space-3) var(--space-4);
+  }
+}
+
+/* A low window: the desk closer together, so that "End session" stays in view. */
+@media (max-height: 780px) {
+  .screen-session {
+    margin-top: var(--space-4);
+  }
+
+  .session-desk {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .session-desk > * + * {
+    margin-top: var(--space-2);
+    padding-top: var(--space-2);
+  }
+
+  .session-clock {
+    font-size: 42px;
+  }
+
+  .session-state {
+    font-size: 26px;
+  }
+
+  .session-end .btn-large {
+    height: 40px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .session-side .seg-item .choice-note {
+    display: none;
+  }
+}
+
+.session-row > .field-note {
+  margin: var(--space-1) 0 0;
+}
+
+.session-row > .field-note:empty {
+  display: none;
+}

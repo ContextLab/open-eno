@@ -50,6 +50,7 @@ fn scenario() -> &'static PathBuf {
             },
             "sources": {
                 "demo1": source(&[&made.demo], 1.0, 0.0, demo),
+                "demo10": source(&[&made.demo], 10.0, 0.0, demo + 3600.0),
                 "demo16": source(&[&made.demo], 16.0, 0.0, demo + 1800.0),
                 "demo20": source(&[&made.demo], 20.0, 0.0, demo + 3600.0),
                 "demo50": source(&[&made.demo], 50.0, 0.0, demo),
@@ -461,4 +462,68 @@ fn start_offers_the_choices_and_a_recording_to_run() {
         r["about"]["contrast"]["below_limits"],
         serde_json::json!([])
     );
+}
+
+fn no_audio_device_expected() -> bool {
+    std::env::var("OPEN_ENO_TEST_EXPECT_NO_AUDIO_DEVICE").is_ok_and(|v| v == "1")
+}
+
+#[test]
+fn a_focus_session_runs_from_start_to_summary_on_the_demo_recording() {
+    let r = &front().result("session_focus")["info"];
+    assert_eq!(r["label_equals_app_state_at_every_second"], true, "{r:#}");
+    assert_eq!(r["label_alone_no_other_words"], true);
+    assert_eq!(r["not_clean_seconds_dimmed_and_said"], true);
+    assert_eq!(r["baseline_words_follow_the_session_event"], true);
+    assert_eq!(r["baseline_closed_words_name_the_closing_second"], true);
+    assert_eq!(r["clock_equals_lines_at_every_sample"], true);
+    assert_eq!(r["task_switches_sent"], 2);
+    assert_eq!(r["task_clock_restarted_on_switch"], true);
+    assert_eq!(r["marker_sent"], 1);
+    assert_eq!(r["time_in_state_equals_tally"], true);
+    assert_eq!(r["no_reading_shown_during_the_gap"], true);
+    assert_eq!(r["trace_empty_during_the_gap"], true);
+    if no_audio_device_expected() {
+        // A machine with no sound output: the sound says it is not playing.
+        assert_ne!(r["sound_status_while_running"], "off");
+    } else {
+        assert_eq!(r["sound_status_while_running"], "running");
+    }
+    assert_eq!(r["sound_status_after_end"], "off");
+    assert_eq!(r["sound_dialog_is_the_stage_5_panel"], true);
+    assert_eq!(r["sound_dialog_caution_sentence"], false);
+    assert_eq!(r["fit_dialog_opened_and_session_kept_counting"], true);
+    assert_eq!(r["two_presses_of_end_sent_one_command"], true);
+    assert_eq!(r["late_metrics_after_end_ignored"], true);
+    assert_eq!(r["screen_after_end"], "summary");
+    assert_eq!(r["label_with_markup_shown_as_text"], true);
+    assert_eq!(r["label_field_maxlength"], 60);
+    assert_eq!(r["saved"], true);
+    assert_eq!(r["contrast"]["below_limits"], serde_json::json!([]));
+    let own = &front().result("session_own")["info"];
+    assert_eq!(own["label_equals_state_at_every_second"], true, "{own:#}");
+    assert_eq!(own["baseline_label_until_the_closing_second"], true);
+    assert_eq!(own["trace_level_line_at"], 3.5);
+    assert_eq!(own["contrast"]["below_limits"], serde_json::json!([]));
+}
+
+#[test]
+fn record_only_and_poor_signal_say_so() {
+    let r = &front().result("session_desk")["info"];
+    assert_eq!(r["kind"], "record_only", "{r:#}");
+    assert_eq!(r["brain_panel_present"], false);
+    assert_eq!(r["sound_started"], false);
+    assert_eq!(r["state_words_shown"], serde_json::json!([]));
+    assert_eq!(r["usable_signal_line_equals_metrics"], true);
+    assert_eq!(r["contact_summary_says_a_contact_is_off"], true);
+    assert_eq!(r["saved"], true);
+    assert_eq!(r["contrast"]["below_limits"], serde_json::json!([]));
+    let m = &front().result("session_meditation")["info"];
+    assert_eq!(m["time_in_state_word"], "calm", "{m:#}");
+    assert_eq!(m["time_in_state_equals_tally"], true);
+    assert_eq!(m["saved"], true);
+    let w = &front().result("session_waiting")["info"];
+    assert_eq!(w["waiting_words_shown_after_the_setting"], true, "{w:#}");
+    assert_eq!(w["readings_count_equals_session_event"], true);
+    assert_eq!(w["contrast"]["below_limits"], serde_json::json!([]));
 }
