@@ -107,17 +107,25 @@ class Layers extends AudioWorkletProcessor {
       notes: null,
       tables_ready: 0,
       tables_built_in_process: 0,
+      started_frame: 0,
+      music_t: 0,
     };
+    /** The context's frame at the first block this processor was asked for. */
+    this.startedFrame = -1;
     this.harmonyChanged = false;
     this.mostChords = 0;
     this.stopped = false;
     this.port.onmessage = (event) => this.message(event.data);
+    // The node waits for this before any sound is asked for: see `processorReady`.
+    this.port.postMessage({ type: "ready" });
   }
 
   message(data) {
     if (data?.type === "settings") this.apply(normalise(data.settings));
     else if (data?.type === "control") this.reading = asControl(data.value);
     else if (data?.type === "stop") this.stopped = true;
+    // Sent back as it came: the sender then knows every earlier message has been applied.
+    else if (data?.type === "ping") this.port.postMessage(data);
   }
 
   apply(next) {
@@ -177,6 +185,7 @@ class Layers extends AudioWorkletProcessor {
   process(_inputs, outputs) {
     if (this.stopped) return false;
     markProcess(true);
+    if (this.startedFrame < 0) this.startedFrame = currentFrame;
     const dry = outputs[0];
     const melodyOut = outputs[1];
     const padOut = outputs[2];
@@ -267,6 +276,9 @@ class Layers extends AudioWorkletProcessor {
       state.notes = this.melody.takeKept();
       state.tables_ready = tableCounts.ready;
       state.tables_built_in_process = tableCounts.built_in_process;
+      state.started_frame = this.startedFrame;
+      // The music's own time: the frames this processor has made.
+      state.music_t = this.frames / sampleRate;
       state.chords_waited = this.chordsWaited;
       state.notes_skipped = this.melody.skipped;
       this.port.postMessage(state);

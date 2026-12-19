@@ -5,7 +5,7 @@
 // timers, events and audio carry on.
 import { controlFromMetrics } from "./control.js";
 import { createEngine } from "./engine.js";
-import { DEFAULT_VOLUME, FADE_LOST_S, FADE_OUT_S } from "./limits.js";
+import { DEFAULT_VOLUME, FADE_LOST_S, FADE_OUT_S, FLOOR_GAIN } from "./limits.js";
 import { normalise } from "./settings.js";
 
 /** With no numbers for this long while running, the control value is treated as no reading. */
@@ -69,6 +69,7 @@ export function createSound() {
           control: null,
           seed,
           volume,
+          floor: FLOOR_GAIN,
         });
         if (muted) built.setMuted(true);
         ctx = context;
@@ -216,6 +217,8 @@ export function createSound() {
     context: () => ctx,
     /** The node after the fade and the mute, before the volume control (meters, self-test). */
     tap: () => engine?.nodes.beforeVolume ?? null,
+    /** The limiter node: the sound before the fade, the mute and the volume (for the self-test). */
+    limiterNode: () => engine?.nodes.limiter ?? null,
     /** The state of the last audio context this object made, or null (for the self-test). */
     lastContextState: () => lastContext?.state ?? null,
   };

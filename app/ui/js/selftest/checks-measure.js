@@ -1,6 +1,7 @@
 // The measuring functions on signals whose answer is known, and whether a worklet module may
 // import another module in this web view.
 import { beatLagS, centroidHz, clickRatio, envelopeDb, peakHz, stats } from "./measure.js";
+import { processorReady } from "../sound/loader.js";
 import { expect, register } from "./run.js";
 
 const SR = 48000;
@@ -52,6 +53,7 @@ register("worklet_import", async () => {
   await ctx.audioWorklet.addModule("js/selftest/import-probe-worklet.js");
   const node = new AudioWorkletNode(ctx, "import-probe", { numberOfInputs: 0, outputChannelCount: [1] });
   node.connect(ctx.destination);
+  await processorReady(node);
   const x = (await ctx.startRendering()).getChannelData(0);
   const info = { value_from_imported_module: x[0], value_in_second_block: x[128] };
   expect(info.value_from_imported_module === 42, "the imported value did not come through", info);

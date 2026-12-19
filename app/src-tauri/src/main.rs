@@ -32,6 +32,7 @@ fn main() {
             selftest::selftest_snapshot,
             selftest::selftest_resize,
             selftest::selftest_assets,
+            selftest::selftest_window,
             selftest::selftest_burst
         ]))
     } else {

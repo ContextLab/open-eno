@@ -61,6 +61,7 @@ wrap(Object.getPrototypeOf(Int8Array), "TypedArray", ["from", "of"]);
 class AllocationReader extends AudioWorkletProcessor {
   constructor() {
     super();
+    this.port.postMessage({ type: "ready" });
     this.blocks = 0;
     this.first = null;
     // Two calls made on purpose, so that a count of at least two shows the counter counts.

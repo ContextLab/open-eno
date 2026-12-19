@@ -13,6 +13,7 @@ const FAST = { tempo: 2400, pulse: "soft" };
 class PoolDriver extends AudioWorkletProcessor {
   constructor(options) {
     super();
+    this.port.postMessage({ type: "ready" });
     const given = options?.processorOptions ?? {};
     this.what = given.what === "pulse" ? "pulse" : "melody";
     this.melody = new Melody(sampleRate, rng(11));

@@ -13,6 +13,7 @@ class ProbeTones extends AudioWorkletProcessor {
 
   constructor() {
     super();
+    this.port.postMessage({ type: "ready" });
     this.phase = [0, 0];
   }
 

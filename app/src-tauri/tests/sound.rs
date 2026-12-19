@@ -197,6 +197,32 @@ fn the_same_seed_gives_the_same_sound() {
     assert!(r["engine_other_seed_largest_difference"].as_f64().unwrap() > 0.01);
 }
 
+/// Thirty renders of the layers and thirty of the whole engine with one seed, six at a time:
+/// all the same, sample for sample, and every processor made before the first frame. (A render
+/// started before its processor was made began one block late, once in 180 on a busy Mac.)
+#[test]
+fn the_same_render_many_times_over_is_the_same_every_time() {
+    for run in [front(), hidden()] {
+        let r = &run.result("determinism_repeated")["info"];
+        for kind in ["layers", "engine"] {
+            let k = &r[kind];
+            assert_eq!(k["runs"], 30, "{kind}: {k}");
+            assert_eq!(k["differ_from_the_first"], 0, "{kind}: {k}");
+            assert_eq!(k["largest_difference"], 0.0, "{kind}: {k}");
+            assert_eq!(
+                k["processor_started_at_frame"],
+                serde_json::json!([0]),
+                "{kind}: {k}"
+            );
+        }
+        assert_eq!(
+            r["layers"]["leading_zero_samples"],
+            serde_json::json!([0]),
+            "{r}"
+        );
+    }
+}
+
 #[test]
 fn a_change_of_any_setting_makes_no_click() {
     let r = &front().result("changes")["info"];
@@ -851,4 +877,92 @@ fn a_live_engine_allocates_nothing_counted_except_for_a_settings_message() {
         5.0,
         "{a:#}"
     );
+}
+
+/// What a muted session is promised. Muted, the output is the floor (one millionth of the
+/// sound) and not digital zero, so that the web view keeps a hidden page's audio running; and
+/// after a stall the engine goes on from where it was: running again soon, no missed time made
+/// up, no heap of notes, no non-finite sample, no click where the sound was cut and joined.
+fn assert_muted_session(m: &serde_json::Value) {
+    // The floor: not zero, and at most one millionth of the ceiling.
+    let floor = m["muted_output_peak"].as_f64().unwrap();
+    assert!(floor > 1e-9 && floor <= 0.7080e-6, "{m:#}");
+    assert!(
+        m["muted_output_peak_db"].as_f64().unwrap() <= -120.0,
+        "{m:#}"
+    );
+    assert!(m["unmuted_output_peak"].as_f64().unwrap() > 0.05, "{m:#}");
+    assert_eq!(m["muted_output_peak_without_the_floor"], 0.0, "{m:#}");
+    assert_eq!(
+        m["muted_output_peak_with_a_floor_of_half_asked"], m["muted_output_peak"],
+        "{m:#}"
+    );
+    if no_audio_device_expected() {
+        assert_eq!(m["no_audio_device"], true, "{m}");
+        return;
+    }
+    // Muted, the audio clock keeps up with the wall clock.
+    assert!(
+        m["muted_audio_seconds_in_8s"].as_f64().unwrap() > 7.5,
+        "{m:#}"
+    );
+    // After 3 s in which the engine's callback was not called.
+    assert!(m["stalled_for_ms"].as_f64().unwrap() >= 3000.0, "{m:#}");
+    assert_eq!(m["running_again"], true, "{m:#}");
+    assert!(
+        m["running_again_after_ms"].as_f64().unwrap() <= 3000.0,
+        "{m:#}"
+    );
+    assert!(
+        m["engine_seconds_made_up"].as_f64().unwrap().abs() <= 1e-6,
+        "{m:#}"
+    );
+    assert!(
+        m["music_seconds_between_the_two_messages"]
+            .as_f64()
+            .unwrap()
+            > 0.5,
+        "{m:#}"
+    );
+    assert!(
+        m["notes_started_after_the_stall"].as_u64().unwrap()
+            <= m["most_notes_the_grid_allows"].as_u64().unwrap(),
+        "{m:#}"
+    );
+    assert_eq!(m["finite"], true, "{m:#}");
+    assert!(m["peak_recorded"].as_f64().unwrap() > 0.01, "{m:#}");
+    assert!(
+        m["click_ratio_at_the_resumption"].as_f64().unwrap() <= 2.0,
+        "{m:#}"
+    );
+    assert_eq!(m["status_at_the_end"], "running", "{m:#}");
+}
+
+#[test]
+fn a_muted_session_keeps_time_and_goes_on_cleanly_after_a_stall() {
+    for run in [front(), hidden()] {
+        assert_muted_session(&run.result("muted_session")["info"]);
+    }
+}
+
+/// The page with the live checks alone, with the window hidden.
+#[test]
+fn the_live_page_alone_passes_with_the_window_hidden() {
+    let page = ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-live.html");
+    let window = ("OPEN_ENO_APP_SELFTEST_WINDOW", "hidden");
+    let run = run_app_in(fresh_target_dir("sound-live"), &[page, LIMIT, window]);
+    run.assert_quiet_console();
+    if no_audio_device_expected() {
+        assert_eq!(run.result("live_sound")["info"]["no_audio_device"], true);
+    } else {
+        run.assert_passed(&["live_sound", "muted_session"]);
+        let live = &run.result("live_sound")["info"];
+        assert!(
+            live["audio_seconds_in_8s"].as_f64().unwrap() > 7.5,
+            "{live}"
+        );
+        assert!(live["clock"]["wall_ms"].as_f64().unwrap() >= 8000.0);
+    }
+    assert_muted_session(&run.result("muted_session")["info"]);
+    run.done();
 }

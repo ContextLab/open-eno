@@ -1,7 +1,7 @@
 // Offline renders of the sound engine for the checks: the same processors and graph as the app
 // plays, rendered by the web view faster than real time into samples that can be measured.
 import { createEngine } from "../sound/engine.js";
-import { loadWorklets } from "../sound/loader.js";
+import { loadWorklets, processorReady } from "../sound/loader.js";
 import { sleep } from "./run.js";
 
 /** Frames between two state messages of a processor at `sampleRate` (as the processors count). */
@@ -36,6 +36,13 @@ export function collect(port, type) {
     return messages.slice(0, count);
   };
   return { messages, settled };
+}
+
+/** A render whose processor began after the context's first frame is not one to measure. */
+export function fromTheFirstFrame(message) {
+  if (message.started_frame !== 0) {
+    throw new Error(`a processor made its first block at frame ${message.started_frame}, not 0`);
+  }
 }
 
 /** The first `seconds` of each channel of a rendered buffer. */
@@ -73,8 +80,10 @@ export async function renderLayers({
   });
   const states = collect(node.port, "state");
   node.connect(ctx.destination, 0);
+  await processorReady(node);
   const buffer = await ctx.startRendering();
   const kept = await states.settled(postsToExpect(frames, sampleRate));
+  fromTheFirstFrame(kept[0]);
   return { ...channels(buffer, seconds), states: kept, state: kept.at(-1), sampleRate };
 }
 
@@ -103,6 +112,8 @@ export async function renderEngine({
   const posts = postsToExpect(frames, sampleRate);
   const keptStates = await states.settled(posts);
   const keptLevels = await levels.settled(posts);
+  fromTheFirstFrame(keptStates[0]);
+  fromTheFirstFrame(keptLevels[0]);
   return {
     ...channels(buffer, seconds),
     states: keptStates,
@@ -128,3 +139,23 @@ export async function inBatches(jobs, size = 6) {
   }
   return results;
 }
+
+/** Record what passes `node` on `ctx`; `samples()` gives everything recorded so far. */
+export async function record(ctx, node) {
+  await ctx.audioWorklet.addModule(new URL("./recorder-worklet.js", import.meta.url));
+  const recorder = new AudioWorkletNode(ctx, "selftest-recorder", { numberOfInputs: 1, numberOfOutputs: 1 });
+  const blocks = [];
+  recorder.port.onmessage = (event) => blocks.push(event.data);
+  node.connect(recorder);
+  recorder.connect(ctx.destination); // it puts out silence; connected so that it is run
+  return () => {
+    const all = new Float32Array(blocks.reduce((n, b) => n + b.length, 0));
+    let at = 0;
+    for (const block of blocks) {
+      all.set(block, at);
+      at += block.length;
+    }
+    return all;
+  };
+}
+

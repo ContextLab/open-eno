@@ -6,7 +6,8 @@ import { defaultsFor } from "../sound/settings.js";
 import { createSound } from "../sound/sound.js";
 import { clickRatio, stats } from "./measure.js";
 import { createEngine } from "../sound/engine.js";
-import { collect, framesToRender, inBatches, postsToExpect, renderEngine, renderLayers, stretch } from "./render.js";
+import { processorReady } from "../sound/loader.js";
+import { collect, framesToRender, inBatches, postsToExpect, record, renderEngine, renderLayers, stretch } from "./render.js";
 import { register, sleep } from "./run.js";
 
 const SR = 48000;
@@ -145,6 +146,7 @@ register(
     reader.connect(ctx.destination);
     const reports = collect(reader.port, "allocations");
     const states = collect(engine.nodes.layers.port, "state");
+    await processorReady(reader);
     // How long the render itself takes: the cost of a block of 128 samples, whose share of the
     // 2.67 ms a block lasts is the share of one processor core the engine needs to keep up.
     const renderStarted = performance.now();
@@ -195,6 +197,7 @@ async function drivePool(seconds, options) {
   reader.connect(ctx.destination);
   const counts = collect(reader.port, "allocations");
   const pools = collect(driver.port, "pool");
+  await Promise.all([processorReady(driver), processorReady(reader)]);
   const buffer = await ctx.startRendering();
   const posts = postsToExpect(frames, SR);
   const count = (await counts.settled(posts)).at(-1);
@@ -248,25 +251,6 @@ register(
   },
   60000,
 );
-
-/** Record what passes `node` on `ctx`; `samples()` gives everything recorded so far. */
-async function record(ctx, node) {
-  await ctx.audioWorklet.addModule(new URL("./recorder-worklet.js", import.meta.url));
-  const recorder = new AudioWorkletNode(ctx, "selftest-recorder", { numberOfInputs: 1, numberOfOutputs: 1 });
-  const blocks = [];
-  recorder.port.onmessage = (event) => blocks.push(event.data);
-  node.connect(recorder);
-  recorder.connect(ctx.destination); // it puts out silence; connected so that it is run
-  return () => {
-    const all = new Float32Array(blocks.reduce((n, b) => n + b.length, 0));
-    let at = 0;
-    for (const block of blocks) {
-      all.set(block, at);
-      at += block.length;
-    }
-    return all;
-  };
-}
 
 async function until(test, ms) {
   const started = performance.now();
