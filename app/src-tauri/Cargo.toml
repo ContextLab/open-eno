@@ -21,3 +21,13 @@ tauri-build = { version = "2.8.1", features = [] }
 
 [dev-dependencies]
 sha2 = "0.10"
+
+# The session engine and its file types, beside the program: `open_eno_app`.
+[lib]
+name = "open_eno_app"
+path = "src/lib.rs"
+
+# The EEG library this repository is, with its analysis.
+[dependencies.open-eno]
+path = "../.."
+features = ["analysis"]

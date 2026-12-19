@@ -1280,3 +1280,30 @@ fn real_chunks_that_report_losses_one_after_another_stay_in_step() {
     let (lines, _) = by_chunk_and_by_index(&chunks, &inside, 0);
     assert_seconds(&lines, 10);
 }
+
+#[test]
+fn the_rows_held_back_are_counted() {
+    const START: u64 = 123_456;
+    let x = steady(2);
+    let first = open_eno::chunk::Chunk {
+        index: 0,
+        first_sample: START,
+        time: 0.0,
+        lost: 1,
+        data: x[..19].to_vec(),
+    };
+    // Nothing is held by an analyzer that was given every chunk from index 0.
+    let mut whole = Analyzer::new(Config::new(SessionKind::RecordOnly));
+    assert_eq!(whole.held_rows(), 0);
+    whole.push(0, &x).unwrap();
+    assert_eq!(whole.held_rows(), 0);
+
+    // The first chunk of a late start that reports a loss is held: 19 rows.
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::RecordOnly), START);
+    assert_eq!(analyzer.held_rows(), 0);
+    assert_eq!(analyzer.push_chunk(&first).unwrap(), Vec::new());
+    assert_eq!(analyzer.held_rows(), 19);
+    // The next rows settle it.
+    analyzer.push(START + 19, &x[19..]).unwrap();
+    assert_eq!(analyzer.held_rows(), 0);
+}

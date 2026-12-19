@@ -237,3 +237,16 @@ fn labels_are_written_in_lower_case_with_underscores() {
         "\"record_only\""
     );
 }
+
+#[test]
+fn a_session_kind_reads_back_from_json() {
+    for (kind, text) in [
+        (SessionKind::Focus, "\"focus\""),
+        (SessionKind::Meditation, "\"meditation\""),
+        (SessionKind::RecordOnly, "\"record_only\""),
+    ] {
+        assert_eq!(serde_json::to_string(&kind).unwrap(), text);
+        assert_eq!(serde_json::from_str::<SessionKind>(text).unwrap(), kind);
+    }
+    assert!(serde_json::from_str::<SessionKind>("\"other\"").is_err());
+}

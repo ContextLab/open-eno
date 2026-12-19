@@ -539,6 +539,13 @@ impl Analyzer {
         Ok(lines)
     }
 
+    /// The number of rows of a chunk that are held back and wait for the
+    /// next call to settle them (see [`Analyzer::push_chunk`]); 0 when none
+    /// is held. Rows still held when the stream ends were not used.
+    pub fn held_rows(&self) -> usize {
+        self.held.as_ref().map_or(0, |held| held.rows.len())
+    }
+
     /// The number of indices between the end of what has been given, held
     /// rows included, and `first_sample`.
     fn lost_before(&self, first_sample: u64) -> Result<u64, AnalysisError> {

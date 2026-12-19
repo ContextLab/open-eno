@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The kind of session, chosen when it starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {
     /// A session in which the focus index decides when both indices are on.
