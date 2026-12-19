@@ -58,7 +58,8 @@
 use super::links::SegmentCoefficients;
 use super::spectrum::{band_bins, bin_power, Complex, ALPHA, BETA, THETA};
 use super::BandValues;
-use serde::{Deserialize, Serialize};
+use crate::packet::CHANNELS;
+use serde::{Deserialize, Serialize, Serializer};
 use std::sync::OnceLock;
 
 /// The number of areas.
@@ -85,8 +86,9 @@ pub const BROAD_BINS: std::ops::Range<usize> = 2..91;
 const FORMAT: &str = "open-eno-area-weights";
 /// The `version` of a weights file this module reads.
 const VERSION: u64 = 1;
-/// The `channels` of a weights file: the order of a sample row.
-const CHANNELS: [&str; 4] = ["A2", "A1", "C4", "C3"];
+/// The `model` of the weights file this module reads: the name the build
+/// script gives the head, the inverse and the five areas it used.
+pub const MODEL: &str = "fsaverage-eloreta-5areas-1";
 /// How far the sum of a weight row may be from 0 and its length from 1. The
 /// file holds 6 decimals.
 const ROW_TOLERANCE: f64 = 1e-5;
@@ -146,8 +148,9 @@ impl AreaWeights {
     ///
     /// Refuses, with a message that names what is wrong: text that is not
     /// JSON of the file's shape; a `format` or `version` other than
-    /// `"open-eno-area-weights"` and 1; `channels` other than A2, A1, C4,
-    /// C3 in that order; areas whose identifiers are not [`AREA_IDS`] in
+    /// `"open-eno-area-weights"` and 1; a `model` other than [`MODEL`];
+    /// `channels` other than [`crate::packet::CHANNELS`] (A2, A1, C4, C3)
+    /// in that order; areas whose identifiers are not [`AREA_IDS`] in
     /// order; a number that is not finite; a weight row whose sum is more
     /// than 1e-5 from zero or whose length is more than 1e-5 from 1.
     pub fn from_json(text: &str) -> Result<AreaWeights, WeightsError> {
@@ -157,6 +160,12 @@ impl AreaWeights {
             return Err(WeightsError(format!(
                 "format {:?} version {} is not {FORMAT:?} version {VERSION}",
                 file.format, file.version
+            )));
+        }
+        if file.model != MODEL {
+            return Err(WeightsError(format!(
+                "model is {:?}, not {MODEL:?}",
+                file.model
             )));
         }
         if file.channels != CHANNELS {
@@ -321,4 +330,141 @@ pub fn area_activity(segments: &[AreaSegment]) -> Option<AreaActivity> {
         },
         power,
     })
+}
+
+/// What each of the four numbers of an area's row in a line is, in order:
+/// the power from 4 to 8 Hz, from 8 to 13 Hz, from 13 to 30 Hz, and from 1
+/// to 45 Hz ([`BROAD_BINS`]).
+pub const ROW_VALUES: [&str; 4] = ["theta", "alpha", "beta", "total"];
+
+/// Significant figures of an area value as it is written.
+pub const WRITTEN_FIGURES: usize = 4;
+
+/// One of the three bands an area has a value for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AreaBand {
+    Theta,
+    Alpha,
+    Beta,
+}
+
+impl AreaBand {
+    /// The band's name, as in [`ROW_VALUES`].
+    pub fn name(self) -> &'static str {
+        ROW_VALUES[self as usize]
+    }
+
+    /// The band of that name; `None` for any other text, `"total"` included.
+    pub fn named(name: &str) -> Option<AreaBand> {
+        [AreaBand::Theta, AreaBand::Alpha, AreaBand::Beta]
+            .into_iter()
+            .find(|band| band.name() == name)
+    }
+}
+
+/// The values of the five areas as a second's line holds them: one row for
+/// each area in the order of [`AREA_IDS`], and in each row the four numbers
+/// of [`ROW_VALUES`], in µV²: the mean over the segments of the area's
+/// power in theta, alpha and beta, and of its power from 1 to 45 Hz. A
+/// band's share is its power divided by that total ([`AreaValues::share`]).
+///
+/// It is written as five bare arrays of four numbers, with no names, and
+/// each number is written rounded to [`WRITTEN_FIGURES`] significant
+/// figures: the values are estimates from four sensors through a standard
+/// head, and more figures would say nothing. The values held here are not
+/// rounded. Two `AreaValues` are equal when they are written the same, so a
+/// line that is written and read back is equal to the line it was.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct AreaValues(pub [[f64; 4]; 5]);
+
+/// `v` rounded to [`WRITTEN_FIGURES`] significant figures; a value that is
+/// not finite is returned as it is.
+fn written(v: f64) -> f64 {
+    if !v.is_finite() {
+        return v;
+    }
+    let figures = WRITTEN_FIGURES - 1;
+    format!("{v:.figures$e}").parse().unwrap_or(v)
+}
+
+impl AreaValues {
+    /// The four numbers of area `area` (its position in [`AREA_IDS`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `area` is 5 or more.
+    pub fn row(&self, area: usize) -> [f64; 4] {
+        self.0[area]
+    }
+
+    /// The four numbers of the area with identifier `id`, or `None` when
+    /// `id` is not one of [`AREA_IDS`].
+    pub fn area(&self, id: &str) -> Option<[f64; 4]> {
+        AREA_IDS.iter().position(|&a| a == id).map(|a| self.0[a])
+    }
+
+    /// The power of each area in `band`, in µV².
+    pub fn power(&self, band: AreaBand) -> [f64; 5] {
+        self.0.map(|row| row[band as usize])
+    }
+
+    /// The power of each area from 1 to 45 Hz, in µV².
+    pub fn total(&self) -> [f64; 5] {
+        self.0.map(|row| row[3])
+    }
+
+    /// For each area, its power in `band` as a part of its power from 1 to
+    /// 45 Hz: between 0 and 1, and 0 where that total is not above 0.
+    pub fn share(&self, band: AreaBand) -> [f64; 5] {
+        self.0.map(|row| {
+            if row[3] > 0.0 {
+                row[band as usize] / row[3]
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// The numbers as they are written: each rounded to
+    /// [`WRITTEN_FIGURES`] significant figures.
+    pub fn written(&self) -> [[f64; 4]; 5] {
+        self.0.map(|row| row.map(written))
+    }
+}
+
+impl PartialEq for AreaValues {
+    fn eq(&self, other: &AreaValues) -> bool {
+        self.written() == other.written()
+    }
+}
+
+impl Serialize for AreaValues {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.written().serialize(serializer)
+    }
+}
+
+/// The values of the five areas over `segments` as a line holds them, or
+/// `None` when there are none: the same means as [`area_activity`], with
+/// the mean of [`AreaSegment::broad`] kept in place of the shares.
+pub fn area_values(segments: &[AreaSegment]) -> Option<AreaValues> {
+    if segments.is_empty() {
+        return None;
+    }
+    let count = segments.len() as f64;
+    let mut sum = [[0.0; 4]; 5];
+    for segment in segments {
+        let parts = [
+            segment.band.theta,
+            segment.band.alpha,
+            segment.band.beta,
+            segment.broad,
+        ];
+        for (a, row) in sum.iter_mut().enumerate() {
+            for (total, part) in row.iter_mut().zip(&parts) {
+                *total += part[a];
+            }
+        }
+    }
+    Some(AreaValues(sum.map(|row| row.map(|total| total / count))))
 }

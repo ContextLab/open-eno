@@ -18,6 +18,10 @@
 //!   last 9, when at least 5 of them are usable. Its two indices and its
 //!   muscle level ([`super::index`]) are computed from the mean powers of
 //!   each central channel and then averaged over the two channels.
+//! - A second that has band powers also has the values of the five areas
+//!   ([`super::areas`]), from the same usable segments and the weights
+//!   compiled into the library; a second without band powers has none. They
+//!   are estimates from four sensors through a standard head.
 //! - The first seconds are the baseline: the median and the standard
 //!   deviation of the two indices over those seconds, taken from the same
 //!   per-second values that are compared with them afterwards. A second
@@ -46,6 +50,7 @@
 //! gate and of the baseline ([`StateNumbers`]) are provisional.
 
 use super::appstyle::{AppStyle, AppValues, CALM_LEVEL, FOCUS_LEVEL, WINDOW_SAMPLES};
+use super::areas::{area_segment, area_values, AreaSegment, AreaValues, AreaWeights};
 use super::filter::{Chain, Mains};
 use super::index::{
     baseline_stats, central_indices, index_bands, mean_index_bands, BaselineStats, IndexBands,
@@ -147,6 +152,13 @@ pub struct Metrics {
     /// than 5 of the last 9 are usable or the indices have no value. Its
     /// beta is 13 to 30 Hz; the indices use 13 to 20 Hz.
     pub band_power: Option<BandPower>,
+    /// The values of the five areas over the same usable segments: a row
+    /// for each area in the order of [`super::areas::AREA_IDS`], each
+    /// holding the numbers of [`super::areas::ROW_VALUES`]. There exactly
+    /// when `band_power` is. They are estimates from four sensors through a
+    /// standard head, not measurements of an area of the brain, and are
+    /// written to 4 significant figures.
+    pub areas: Option<AreaValues>,
     /// The app-style values of the last 10 seconds of samples as they came:
     /// `None` before second 10, when a sample of those 10 seconds was lost,
     /// and when [`AppStyle::second`] gives none. They do not depend on the
@@ -235,6 +247,8 @@ struct Usable {
     index: [IndexBands; 2],
     /// The transform of each filtered channel as it is, for the links.
     coefficients: SegmentCoefficients,
+    /// The values of the five areas, from `coefficients`.
+    areas: AreaSegment,
 }
 
 /// One segment that has been completed.
@@ -618,22 +632,26 @@ impl Analyzer {
             usable: usable.then(|| {
                 let central: [Vec<_>; 2] =
                     std::array::from_fn(|d| self.fft.coefficients(&central_signals[d]));
+                let coefficients: SegmentCoefficients =
+                    std::array::from_fn(|c| self.fft.coefficients(&filtered[c]));
                 Usable {
                     power: BandPower {
                         average_reference: std::array::from_fn(|d| bands(&reference_signals[d])),
                         central: std::array::from_fn(|d| band_power(&central[d])),
                     },
                     index: std::array::from_fn(|d| index_bands(&central[d])),
-                    coefficients: std::array::from_fn(|c| self.fft.coefficients(&filtered[c])),
+                    areas: area_segment(AreaWeights::shipped(), &coefficients),
+                    coefficients,
                 }
             }),
         }
     }
 
     /// The mean band powers of the usable segments from `first` on, with
-    /// the two indices and the muscle level, when there are enough of them
-    /// and the three have values.
-    fn reading(&self, first: u64) -> (usize, Option<(BandPower, Indices)>) {
+    /// the values of the five areas over the same segments, the two indices
+    /// and the muscle level, when there are enough of them and the three
+    /// have values.
+    fn reading(&self, first: u64) -> (usize, Option<(BandPower, AreaValues, Indices)>) {
         let usable: Vec<&Usable> = self
             .segments
             .iter()
@@ -663,7 +681,8 @@ impl Analyzer {
                 central: [mean(&|p| p.central[0])?, mean(&|p| p.central[1])?],
             };
             let indices = central_indices(&index(0)?, &index(1)?)?;
-            Some((power, indices))
+            let each: Vec<AreaSegment> = usable.iter().map(|u| u.areas).collect();
+            Some((power, area_values(&each)?, indices))
         })();
         (count, reading)
     }
@@ -709,9 +728,9 @@ impl Analyzer {
         }
         let contact = self.segments.back().and_then(|s| s.contact);
         let (count, reading) = self.reading(n.saturating_sub(WINDOW_SEGMENTS + 1));
-        let (band_power, indices) = match reading {
-            Some((power, indices)) => (Some(power), Some(indices)),
-            None => (None, None),
+        let (band_power, areas, indices) = match reading {
+            Some((power, areas, indices)) => (Some(power), Some(areas), Some(indices)),
+            None => (None, None, None),
         };
 
         let in_baseline = self.baseline_open;
@@ -779,6 +798,7 @@ impl Analyzer {
             usable_fraction: count as f64 / WINDOW_SEGMENTS as f64,
             contact,
             band_power,
+            areas,
             app,
             app_clean,
             app_state,

@@ -4,8 +4,8 @@ mod common;
 
 use common::signals::{add, planted, rows, tone};
 use open_eno::analysis::areas::{
-    area_activity, area_segment, AreaSegment, AreaWeights, AREA_COUNT, AREA_IDS, BROAD_BINS,
-    SHIPPED_JSON,
+    area_activity, area_segment, area_values, AreaBand, AreaSegment, AreaValues, AreaWeights,
+    AREA_COUNT, AREA_IDS, BROAD_BINS, MODEL, ROW_VALUES, SHIPPED_JSON,
 };
 use open_eno::analysis::links::SegmentCoefficients;
 use open_eno::analysis::spectrum::SegmentFft;
@@ -251,4 +251,145 @@ fn a_wrong_file_is_refused() {
         "open-eno-weights",
     ));
     refused("not json");
+}
+
+#[test]
+fn a_file_of_another_model_is_refused() {
+    assert_eq!(MODEL, "fsaverage-eloreta-5areas-1");
+    assert_eq!(AreaWeights::shipped().model, MODEL);
+    // Everything else in the file is as shipped: only the name differs.
+    let other = replaced(
+        SHIPPED_JSON,
+        "\"model\": \"fsaverage-eloreta-5areas-1\"",
+        "\"model\": \"fsaverage-eloreta-5areas-2\"",
+    );
+    let error = AreaWeights::from_json(&other).unwrap_err().to_string();
+    assert!(error.contains("model"), "{error}");
+    assert!(error.contains("fsaverage-eloreta-5areas-2"), "{error}");
+    let empty = replaced(
+        SHIPPED_JSON,
+        "\"model\": \"fsaverage-eloreta-5areas-1\"",
+        "\"model\": \"\"",
+    );
+    assert!(AreaWeights::from_json(&empty).is_err());
+}
+
+#[test]
+fn the_file_names_the_channels_in_the_order_of_a_sample_row() {
+    let file: serde_json::Value = serde_json::from_str(SHIPPED_JSON).unwrap();
+    assert_eq!(
+        file["channels"],
+        serde_json::json!(open_eno::packet::CHANNELS)
+    );
+    assert_eq!(open_eno::packet::CHANNELS, ["A2", "A1", "C4", "C3"]);
+    use open_eno::analysis::{A1, A2, C3, C4};
+    assert_eq!(
+        [A2, A1, C4, C3].map(|c| open_eno::packet::CHANNELS[c]),
+        ["A2", "A1", "C4", "C3"]
+    );
+}
+
+#[test]
+fn the_rows_of_a_line_are_in_the_order_of_the_weights_file() {
+    let file: serde_json::Value = serde_json::from_str(SHIPPED_JSON).unwrap();
+    let ids: Vec<&str> = file["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|area| area["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, AREA_IDS);
+    assert_eq!(
+        AREA_IDS,
+        [
+            "left_upper",
+            "right_upper",
+            "left_lower",
+            "right_lower",
+            "middle"
+        ]
+    );
+    assert_eq!(ROW_VALUES, ["theta", "alpha", "beta", "total"]);
+    for (i, band) in [AreaBand::Theta, AreaBand::Alpha, AreaBand::Beta]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(band.name(), ROW_VALUES[i]);
+        assert_eq!(AreaBand::named(ROW_VALUES[i]), Some(band));
+    }
+    assert_eq!(AreaBand::named("total"), None);
+}
+
+#[test]
+fn the_values_of_a_line_are_the_means_with_the_total_in_place_of_the_shares() {
+    // Left upper at 10 Hz plus Left lower at 20 Hz, and a silent segment.
+    let w = AreaWeights::shipped();
+    let x = add(
+        &planted(&w.leadfield[0], &[(10.0, 300.0)], 500),
+        &planted(&w.leadfield[2], &[(20.0, 300.0)], 500),
+    );
+    let segment = area_segment(w, &coefficients(&x));
+    let one = area_values(&[segment]).unwrap();
+    let activity = area_activity(&[segment]).unwrap();
+    assert_eq!(one.power(AreaBand::Theta), activity.power.theta);
+    assert_eq!(one.power(AreaBand::Alpha), activity.power.alpha);
+    assert_eq!(one.power(AreaBand::Beta), activity.power.beta);
+    assert_eq!(one.total(), segment.broad);
+    assert_eq!(one.share(AreaBand::Alpha), activity.share.alpha);
+    assert_eq!(one.share(AreaBand::Beta), activity.share.beta);
+    assert_five(
+        &one.share(AreaBand::Alpha),
+        &[0.860263, 0.870379, 0.056930, 0.234479, 0.530791],
+        1e-5,
+        "share of alpha",
+    );
+    assert_five(
+        &one.power(AreaBand::Beta),
+        &[41.594, 15.665, 331.240, 24.671, 142.574],
+        0.01,
+        "beta",
+    );
+    for a in 0..5 {
+        assert_eq!(one.row(a)[1], activity.power.alpha[a]);
+        assert_eq!(one.area(AREA_IDS[a]), Some(one.row(a)));
+    }
+
+    let silent = area_segment(w, &coefficients(&vec![[0.0; 4]; 500]));
+    let two = area_values(&[segment, silent]).unwrap();
+    for a in 0..5 {
+        for i in 0..4 {
+            assert_eq!(two.row(a)[i], one.row(a)[i] / 2.0);
+        }
+    }
+    let nothing = area_values(&[silent]).unwrap();
+    assert_eq!(nothing.0, [[0.0; 4]; 5]);
+    assert_eq!(nothing.share(AreaBand::Alpha), [0.0; 5]);
+    let none: &[AreaSegment] = &[];
+    assert!(area_values(none).is_none());
+}
+
+#[test]
+fn area_values_are_written_to_four_figures_and_read_back() {
+    let values = AreaValues([
+        [256.027_123, 0.012_345_678, 1234.567, 99_994.0],
+        [0.0, 1.0, 1.234_4e-7, 0.5],
+        [5.43219, 8.76543, 6.54321, 10.0],
+        [7.0; 4],
+        [123_456.789; 4],
+    ]);
+    let text = serde_json::to_string(&values).unwrap();
+    let expected = [
+        "[[256.0,0.01235,1235.0,99990.0],[0.0,1.0,1.234e-7,0.5],",
+        "[5.432,8.765,6.543,10.0],[7.0,7.0,7.0,7.0],",
+        "[123500.0,123500.0,123500.0,123500.0]]",
+    ];
+    assert_eq!(text, expected.concat());
+    let back: AreaValues = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.0, values.written());
+    assert_eq!(back, values);
+    assert_eq!(values.0[0][0], 256.027_123);
+    // Values that are written differently are not equal.
+    let mut other = values;
+    other.0[2][0] = 5.4335;
+    assert_ne!(other, values);
 }
