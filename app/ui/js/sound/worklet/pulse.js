@@ -8,15 +8,19 @@ const THUMP_S = 1.2;
 const BRUSH_S = 0.5;
 const TAPER_S = 0.05;
 const RISE_S = 0.004;
+/** Hits in the pool. */
+const MOST_HITS = 16;
 
 export class Pulse {
   constructor(sampleRate, random) {
     this.sr = sampleRate;
     this.random = random;
+    // A fixed pool: the hits in use in the first `hitCount` places, then the spare ones. A
+    // thump lasts 1.2 s and the fastest beat comes every 0.5 s, so about five sound at once;
+    // were all 16 in use, a new hit would be left out.
     this.hits = [];
-    // Hits that have ended, kept to be used again: a beat makes no new object.
-    this.spare = [];
-    for (let i = 0; i < 16; i++) this.spare.push({ age: 0, onBeat: false, phase: 0, hz: 0, before: 0 });
+    for (let i = 0; i < MOST_HITS; i++) this.hits.push({ age: 0, onBeat: false, phase: 0, hz: 0, before: 0 });
+    this.hitCount = 0;
     this.nextHalf = 0.25 * sampleRate;
     this.halves = 0;
     this.gain = null;
@@ -31,28 +35,26 @@ export class Pulse {
       this.nextHalf += half;
       this.halves += 1;
       if (settings.pulse !== "soft") continue;
-      const hit = this.spare.pop() ?? { age: 0, onBeat: false, phase: 0, hz: 0, before: 0 };
+      if (this.hitCount >= MOST_HITS) continue;
+      const hit = this.hits[this.hitCount];
       hit.age = -offset;
       hit.onBeat = onBeat;
       hit.phase = 0;
       hit.hz = f0 / 2;
       hit.before = 0;
-      this.hits.push(hit);
+      this.hitCount += 1;
     }
-  }
-
-  release(hit) {
-    this.spare.push(hit);
   }
 
   /** Add `n` samples to `left` and `right`; `gain` is the eased level of the pulse. */
   render(left, right, n, gain) {
     const from = this.gain ?? gain;
     this.gain = gain;
-    if (!this.hits.length) return;
+    if (!this.hitCount) return;
     const sr = this.sr;
     const gainStep = (gain - from) / n;
-    for (const hit of this.hits) {
+    for (let h = 0; h < this.hitCount; h++) {
+      const hit = this.hits[h];
       const life = hit.onBeat ? THUMP_S : BRUSH_S;
       let g = from;
       for (let i = 0; i < n; i++, g += gainStep) {
@@ -77,14 +79,17 @@ export class Pulse {
       }
       hit.age += n;
     }
-    // A hit that has ended goes back to the spares, in place.
+    // A hit that has ended goes back among the spare ones: the two change places.
     const hits = this.hits;
     let kept = 0;
-    for (let i = 0; i < hits.length; i++) {
+    for (let i = 0; i < this.hitCount; i++) {
       const hit = hits[i];
-      if (hit.age < (hit.onBeat ? THUMP_S : BRUSH_S) * sr) hits[kept++] = hit;
-      else this.release(hit);
+      if (hit.age < (hit.onBeat ? THUMP_S : BRUSH_S) * sr) {
+        hits[i] = hits[kept];
+        hits[kept] = hit;
+        kept += 1;
+      }
     }
-    hits.length = kept;
+    this.hitCount = kept;
   }
 }

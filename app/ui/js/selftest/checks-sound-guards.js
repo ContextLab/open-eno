@@ -5,7 +5,8 @@ import { CEILING, DEFAULT_VOLUME, volumeGain } from "../sound/limits.js";
 import { defaultsFor } from "../sound/settings.js";
 import { createSound } from "../sound/sound.js";
 import { clickRatio, stats } from "./measure.js";
-import { inBatches, renderEngine, renderLayers, stretch } from "./render.js";
+import { createEngine } from "../sound/engine.js";
+import { collect, framesToRender, inBatches, postsToExpect, renderEngine, renderLayers, stretch } from "./render.js";
 import { register, sleep } from "./run.js";
 
 const SR = 48000;
@@ -44,6 +45,8 @@ register(
     names.forEach((name, i) => {
       info.scripts[name] = { peak: peakOf(renders[i]), finite: finite(renders[i]) };
     });
+    // Without the hold, a fade to 3 would put out three times this.
+    info.peak_with_no_script = peakOf(await run({ volume: 1 }));
     info.largest_peak_of_any_script = Math.max(...names.map((name) => info.scripts[name].peak));
     info.every_script_finite = names.every((name) => info.scripts[name].finite);
     info.ceiling = CEILING;
@@ -76,9 +79,96 @@ register(
     info.tables_ready = pad.state.tables_ready;
     info.tables_built_in_process = pad.state.tables_built_in_process;
     info.pad_render_peak = peakOf(pad);
+
+    // The pad's pool of chords filled: the harmony changed every 0.4 s for 16 s, while each
+    // change takes 4 s to cross. A chord that finds the pool full waits; nothing is cut short.
+    const burst = [];
+    for (let i = 0; i < 40; i++) burst.push({ at_s: 5 + 0.4 * i, settings: { ...settings, key: (i * 5) % 12 } });
+    const crowded = await renderLayers({ settings, seed: 7, seconds: 30, script: burst, solo: "pad" });
+    let roughest = 0;
+    for (let t = 4; t <= 28; t += 0.05) {
+      roughest = Math.max(roughest, clickRatio(crowded.left, SR, t), clickRatio(crowded.right, SR, t));
+    }
+    info.pool_full = {
+      most_chords: crowded.state.most_chords,
+      chord_starts_that_waited: crowded.state.chords_waited,
+      largest_click_ratio_4_to_28s: roughest,
+      peak: peakOf(crowded),
+    };
     return info;
   },
   60000,
+);
+
+/**
+ * Two minutes of the whole engine with everything it can do going on, while a counter in the
+ * audio worklet's scope counts every call that makes or may grow an array, a typed array, a set
+ * or a map (see alloc-count-worklet.js). Start-up is everything before the first block.
+ */
+register(
+  "allocations",
+  async () => {
+    const seconds = 120;
+    const frames = framesToRender(seconds, SR);
+    const ctx = new OfflineAudioContext(2, frames, SR);
+    const busy = { ...defaultsFor("focus"), palette: "bowls", melody_density: 1, pulse: "soft", tempo: 120, follow: 1 };
+    const palettes = ["glass", "organ", "pulse", "warm", "bowls"];
+    const beds = ["white", "brown", "rain", "ocean", "none", "pink"];
+    const scales = ["lydian", "minpent", "dorian", "majpent", "aeolian", "ionian", "mixolydian"];
+    const script = [];
+    for (let i = 0; i < 46; i++) {
+      // A change every 2.5 s: palette, key, scale, registers, bed, beat mode, tempo; and the
+      // control value. From 60 s a burst of harmony changes every 0.4 s fills the pad's pool.
+      script.push({
+        at_s: 2.5 * (i + 1),
+        control: i % 5 === 4 ? null : (i % 4) / 3,
+        settings: {
+          ...busy,
+          palette: palettes[i % palettes.length],
+          key: (i * 7) % 12,
+          scale: scales[i % scales.length],
+          pad_register: (i % 3) - 1,
+          melody_register: ((i + 1) % 3) - 1,
+          bed: beds[i % beds.length],
+          beat_mode: ["binaural", "isochronic", "off"][i % 3],
+          tempo: 60 + ((i * 13) % 60),
+          chord_seconds: 8 + (i % 4) * 6,
+          melody_on: i % 9 !== 8,
+          pulse: i % 7 === 6 ? "off" : "soft",
+        },
+      });
+    }
+    for (let i = 0; i < 40; i++) script.push({ at_s: 60.1 + 0.4 * i, settings: { ...busy, key: i % 12 } });
+    const engine = await createEngine(ctx, { settings: busy, control: 0.5, seed: 7, volume: 1, script });
+    await ctx.audioWorklet.addModule(new URL("./alloc-count-worklet.js", import.meta.url));
+    const reader = new AudioWorkletNode(ctx, "selftest-alloc-reader", { numberOfInputs: 0, numberOfOutputs: 1 });
+    reader.connect(ctx.destination);
+    const reports = collect(reader.port, "allocations");
+    const states = collect(engine.nodes.layers.port, "state");
+    const buffer = await ctx.startRendering();
+    const posts = postsToExpect(frames, SR);
+    const seen = await reports.settled(posts);
+    const state = (await states.settled(posts)).at(-1);
+    const last = seen.at(-1);
+    const left = buffer.getChannelData(0);
+    return {
+      seconds,
+      changes_of_settings: script.length,
+      counted_before_the_first_block: last.at_start,
+      counted_at_the_end: last.total,
+      counted_after_start_up: last.total - last.at_start,
+      counted_by_kind_at_the_end: last.counts,
+      counted_at_1s: seen.find((m) => m.t >= 1).total - last.at_start,
+      notes_started: state.notes_started,
+      most_notes: state.most_notes,
+      most_chords: state.most_chords,
+      chord_starts_that_waited: state.chords_waited ?? null,
+      notes_skipped_for_a_full_pool: state.notes_skipped ?? null,
+      peak: stats(left).peak,
+      finite: left.every(Number.isFinite),
+    };
+  },
+  120000,
 );
 
 /** Record what passes `node` on `ctx`; `samples()` gives everything recorded so far. */

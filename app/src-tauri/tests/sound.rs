@@ -445,6 +445,9 @@ fn no_gain_after_the_limiter_passes_one_and_a_bad_volume_is_repaired() {
         g["largest_peak_of_any_script"].as_f64().unwrap() <= 0.7080,
         "{g:#}"
     );
+    // The guard is needed: three times the level with no script is past the ceiling, so a
+    // fade gain of 3 that was not held would fail the line above.
+    assert!(g["peak_with_no_script"].as_f64().unwrap() > 0.236, "{g:#}");
     assert_eq!(g["every_script_finite"], true);
     // A volume that is not a number plays at the documented default, not silent and not broken.
     assert_eq!(g["default_volume"], 0.4);
@@ -474,44 +477,132 @@ fn the_audio_callback_builds_no_wavetable() {
     assert!(g["pad_render_peak"].as_f64().unwrap() > 0.01);
 }
 
-/// The body of the method `name` in `text`: from its first line to the line that closes it.
-fn method_body<'a>(text: &'a str, name: &str) -> &'a str {
-    let start = text
-        .find(&format!("\n  {name}("))
-        .unwrap_or_else(|| panic!("no method {name}"));
-    let end = text[start..].find("\n  }\n").unwrap() + start;
-    &text[start..end]
+/// The body of `name` in `text`, without its comments: a method of a class (two spaces in,
+/// perhaps `static`) or a function of the module.
+fn body_of(text: &str, name: &str) -> String {
+    let found = [
+        (format!("\n  {name}("), "\n  }\n"),
+        (format!("\n  static {name}("), "\n  }\n"),
+        (format!("\nfunction {name}("), "\n}\n"),
+        (format!("\nexport function {name}("), "\n}\n"),
+    ]
+    .into_iter()
+    .find_map(|(head, foot)| text.find(&head).map(|start| (start, foot)));
+    let (start, foot) = found.unwrap_or_else(|| panic!("no method or function {name}"));
+    let end = text[start..].find(foot).unwrap() + start;
+    text[start..end]
+        .lines()
+        .skip(2) // the empty line before it and its own first line
+        .map(|line| line.split(" // ").next().unwrap())
+        .filter(|line| {
+            let t = line.trim_start();
+            !(t.starts_with("//") || t.starts_with("/*") || t.starts_with('*'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// The code that runs for every block of 128 samples makes no array and no object.
+/// A scan of source text, not a measurement (the measurement is the test above this one in
+/// spirit: `two_minutes_of_sound_make_no_counted_allocation_after_start_up`). It reads the
+/// bodies of `process` in both processors and of every method and function they reach in the
+/// sound code, and finds none of the ways of writing that make an array, an object, a closure
+/// or a string. Not scanned: constructors, message handlers, `resize` (only for a block that
+/// is not 128 samples), and the test aid `keep`.
 #[test]
-fn the_code_run_for_every_block_allocates_nothing() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js/sound/worklet");
-    let per_block = [
-        ("layers.js", "process"),
-        ("pad.js", "render"),
-        ("pedal.js", "render"),
-        ("melody.js", "render"),
-        ("pulse.js", "render"),
-        ("bed.js", "render"),
-        ("limiter.js", "process"),
+fn the_bodies_the_audio_callback_reaches_have_no_allocating_syntax() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js/sound");
+    let reached: [(&str, &[&str]); 9] = [
+        (
+            "worklet/layers.js",
+            &["process", "runScript", "apply", "startChord", "sounds"],
+        ),
+        ("worklet/pad.js", &["start", "render", "tablesFor"]),
+        ("worklet/pedal.js", &["render"]),
+        (
+            "worklet/melody.js",
+            &[
+                "schedule", "nearest", "choose", "start", "render", "partials",
+            ],
+        ),
+        ("worklet/pulse.js", &["schedule", "render"]),
+        ("worklet/bed.js", &["render", "swellAt"]),
+        ("worklet/limiter.js", &["process"]),
+        ("settings.js", &["targetsInto"]),
+        (
+            "theory.js",
+            &["chordNotesInto", "melodyPitchesInto", "above", "pedalMidi"],
+        ),
     ];
-    for (file, method) in per_block {
+    let forbidden = [
+        // methods that make or may grow an array
+        ".filter(",
+        ".map(",
+        ".push(",
+        ".pop(",
+        ".shift(",
+        ".unshift(",
+        ".splice(",
+        ".slice(",
+        ".concat(",
+        ".subarray(",
+        ".flat",
+        ".forEach(",
+        ".reduce(",
+        ".some(",
+        ".every(",
+        ".find(",
+        ".includes(",
+        ".keys(",
+        ".entries(",
+        ".values(",
+        ".split(",
+        ".join(",
+        // constructors, literals, spread, closures, strings built
+        "new ",
+        "Array",
+        "Set(",
+        "Map(",
+        "Object.",
+        "JSON",
+        "= []",
+        "= {",
+        "({",
+        "([",
+        ": [",
+        ": {",
+        "...",
+        "=>",
+        "function",
+        "`",
+        " of ",
+        // the versions of these that make a new object
+        "targets(",
+        "normalise(",
+        "chordNotes(",
+        "melodyPitches(",
+    ];
+    let mut bodies = 0;
+    for (file, names) in reached {
         let text = std::fs::read_to_string(dir.join(file)).unwrap();
-        let body = method_body(&text, method);
-        assert!(body.lines().count() > 8, "{file} {method}: {body}");
-        for made in [
-            ".filter(", ".map(", ".push(", ".slice(", ".concat(", "new ", "= []", "= {", "({",
-            "targets(",
-        ] {
-            // The one object a block may make is the message posted four times a second.
-            let found = body
-                .lines()
-                .filter(|line| line.contains(made) && !line.contains("postMessage"))
-                .collect::<Vec<_>>();
-            assert!(found.is_empty(), "{file} {method} has {made:?}: {found:?}");
+        for name in names {
+            let body = body_of(&text, name);
+            assert!(!body.trim().is_empty(), "{file} {name} is empty");
+            for made in forbidden {
+                let found = body
+                    .lines()
+                    // `case "rain": {` opens a block, not an object.
+                    .filter(|line| {
+                        let t = line.trim_start();
+                        line.contains(made)
+                            && !(t.starts_with("case ") || t.starts_with("default:"))
+                    })
+                    .collect::<Vec<_>>();
+                assert!(found.is_empty(), "{file} {name} has {made:?}: {found:?}");
+            }
+            bodies += 1;
         }
     }
+    assert_eq!(bodies, 25);
 }
 
 #[test]
@@ -605,4 +696,39 @@ fn the_panel_dims_what_is_off_asks_before_deleting_and_fits_two_window_sizes() {
     assert_eq!(p["meter_at_0_8"], serde_json::json!([true, "0.80", "80%"]));
     assert!(p["meter_with_no_reading"][0].is_null());
     assert!(p["snapshot_errors"].is_null(), "{}", p["snapshot_errors"]);
+}
+
+/// Two minutes of everything the engine does, counted from inside the audio worklet's scope:
+/// after start-up, no counted call that makes or may grow an array, typed array, set or map.
+#[test]
+fn two_minutes_of_sound_make_no_counted_allocation_after_start_up() {
+    let a = &front().result("allocations")["info"];
+    assert_eq!(a["counted_after_start_up"], 0, "{a:#}");
+    // The counter does count: the two calls its reader makes on purpose are in it.
+    assert!(
+        a["counted_before_the_first_block"].as_u64().unwrap() >= 2,
+        "{a:#}"
+    );
+    // And the render was a busy one.
+    assert!(a["notes_started"].as_u64().unwrap() > 100, "{a:#}");
+    assert_eq!(a["changes_of_settings"], 86);
+    assert_eq!(a["most_chords"], 8);
+    assert!(a["chord_starts_that_waited"].as_u64().unwrap() > 0, "{a:#}");
+    assert_eq!(a["notes_skipped_for_a_full_pool"], 0);
+    assert_eq!(a["finite"], true);
+    assert!(a["peak"].as_f64().unwrap() > 0.05 && a["peak"].as_f64().unwrap() <= 0.7080);
+}
+
+/// The pad's pool of eight chords, filled by changing the harmony faster than chords can cross:
+/// a new chord waits for room, and the sound has no step anywhere.
+#[test]
+fn a_full_pool_of_chords_makes_the_next_chord_wait_without_a_click() {
+    let p = &front().result("engine_guards")["info"]["pool_full"];
+    assert_eq!(p["most_chords"], 8, "{p:#}");
+    assert!(p["chord_starts_that_waited"].as_u64().unwrap() > 0, "{p:#}");
+    assert!(
+        p["largest_click_ratio_4_to_28s"].as_f64().unwrap() <= 2.0,
+        "{p:#}"
+    );
+    assert!(p["peak"].as_f64().unwrap() > 0.01);
 }

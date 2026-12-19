@@ -1,5 +1,8 @@
 // The pad: each chord note is a few slightly detuned oscillators read from wavetables. A chord
 // crosses into the next with equal power. Runs inside the layers worklet.
+//
+// Nothing here makes an array or an object once the processor exists: the tables are built when
+// the module is loaded, and the chords and their voices come from a fixed pool.
 import { DETUNE_HZ, PALETTES, PARTIALS, rollOff } from "../palettes.js";
 import { mtof } from "../theory.js";
 
@@ -66,19 +69,61 @@ for (const name of Object.keys(PALETTES)) {
   TABLES[name] = PARTIAL_LIMITS.map((limit) => buildTables(PALETTES[name].partials, limit));
 }
 
+/**
+ * Most chords that may sound at once. Two sound while one crosses into the next; more only
+ * while the harmony is changed again and again within the 4 s a change takes to cross. When
+ * all are in use, a new chord is not started until one has faded out (see `full`): nothing is
+ * cut short, so nothing can click.
+ */
+export const MOST_CHORDS = 8;
+/** Most notes of a chord, and most voices on one note in any palette. */
+const MOST_CHORD_NOTES = 5;
+const MOST_VOICES = 3;
+
+function emptyVoice() {
+  return {
+    tables: null,
+    phase: 0,
+    step: 0,
+    wobblePhase: 0,
+    wobbleHz: 0,
+    swellPhase: 0,
+    swellHz: 0,
+    tremoloPhase: 0,
+    pan: 0,
+    loud: 0,
+    left: 0,
+    right: 0,
+  };
+}
+
+function emptyChord() {
+  const voices = [];
+  for (let i = 0; i < MOST_CHORD_NOTES * MOST_VOICES; i++) voices.push(emptyVoice());
+  return { voices, voiceCount: 0, palette: null, age: 0, inLength: 1, outAge: 0, outLength: 0 };
+}
+
 export class Pad {
   /** `random` supplies the detune, the phases and the slow movements of each voice. */
   constructor(sampleRate, random) {
     this.sr = sampleRate;
     this.random = random;
+    /** The chords in use, oldest first, in the first `chordCount` places; then the spare ones. */
     this.chords = [];
-    /** Where between the tables the pad reads now, 0 to 7; follows the brightness. */
+    for (let i = 0; i < MOST_CHORDS; i++) this.chords.push(emptyChord());
+    this.chordCount = 0;
+    /** Where between the tables the pad reads now, 0 to 15; follows the brightness. */
     this.position = null;
   }
 
   /** How many chords are sounding (two while one crosses into the next). */
   get count() {
-    return this.chords.length;
+    return this.chordCount;
+  }
+
+  /** Whether every chord of the pool is in use: a new one must then wait. */
+  get full() {
+    return this.chordCount >= MOST_CHORDS;
   }
 
   tablesFor(paletteName, hz) {
@@ -93,42 +138,52 @@ export class Pad {
   }
 
   /**
-   * Start a chord of the MIDI `notes`, rising over `crossSeconds` while every chord already
-   * sounding falls over the same time.
+   * Start a chord of the first `noteCount` MIDI notes in `notes`, rising over `crossSeconds`
+   * while every chord already sounding falls over the same time. The caller asks `full` first.
    */
-  start(notes, paletteName, crossSeconds) {
+  start(notes, noteCount, paletteName, crossSeconds) {
+    if (this.full) return;
     const palette = PALETTES[paletteName];
     const random = this.random;
-    const voices = [];
-    notes.forEach((midi, j) => {
-      const hz = mtof(midi);
-      for (let v = 0; v < palette.voices; v++) {
+    const chord = this.chords[this.chordCount];
+    const held = Math.min(noteCount, MOST_CHORD_NOTES);
+    const perNote = Math.min(palette.voices, MOST_VOICES);
+    let count = 0;
+    for (let j = 0; j < held; j++) {
+      const hz = mtof(notes[j]);
+      for (let v = 0; v < perNote; v++) {
         const offset = v - (palette.voices - 1) / 2;
+        const voice = chord.voices[count];
         // A spread in Hz, the same on every note: see DETUNE_HZ.
         const voiceHz = hz + DETUNE_HZ * (palette.detune * offset + (random() - 0.5) * 2);
-        voices.push({
-          tables: this.tablesFor(paletteName, voiceHz),
-          phase: random(),
-          step: voiceHz / this.sr,
-          // A slow pitch wobble, 0.07 to 0.2 Hz, depth 0.06 %.
-          wobblePhase: random(),
-          wobbleHz: 0.07 + 0.13 * random(),
-          // A slow swell, period 9 to 17 s, depth 18 %.
-          swellPhase: random(),
-          swellHz: 1 / (9 + 8 * random()),
-          tremoloPhase: random(),
-          pan: (j / Math.max(1, notes.length - 1)) * 1.2 - 0.6 + offset * 0.5,
-          loud: (330 / hz) ** 0.25 / Math.sqrt(notes.length * palette.voices),
-          left: 0,
-          right: 0,
-        });
+        voice.tables = this.tablesFor(paletteName, voiceHz);
+        voice.phase = random();
+        voice.step = voiceHz / this.sr;
+        // A slow pitch wobble, 0.07 to 0.2 Hz, depth 0.06 %.
+        voice.wobblePhase = random();
+        voice.wobbleHz = 0.07 + 0.13 * random();
+        // A slow swell, period 9 to 17 s, depth 18 %.
+        voice.swellPhase = random();
+        voice.swellHz = 1 / (9 + 8 * random());
+        voice.tremoloPhase = random();
+        voice.pan = (j / Math.max(1, held - 1)) * 1.2 - 0.6 + offset * 0.5;
+        voice.loud = (330 / hz) ** 0.25 / Math.sqrt(held * palette.voices);
+        voice.left = 0;
+        voice.right = 0;
+        count += 1;
       }
-    });
-    const cross = Math.max(1, Math.round(crossSeconds * this.sr));
-    for (const chord of this.chords) {
-      if (chord.outLength === 0) chord.outLength = cross;
     }
-    this.chords.push({ voices, palette, age: 0, inLength: cross, outAge: 0, outLength: 0 });
+    const cross = Math.max(1, Math.round(crossSeconds * this.sr));
+    for (let i = 0; i < this.chordCount; i++) {
+      if (this.chords[i].outLength === 0) this.chords[i].outLength = cross;
+    }
+    chord.voiceCount = count;
+    chord.palette = palette;
+    chord.age = 0;
+    chord.inLength = cross;
+    chord.outAge = 0;
+    chord.outLength = 0;
+    this.chordCount += 1;
   }
 
   /** Add `n` samples of the pad to `left` and `right`, at the brightness and width given. */
@@ -144,8 +199,10 @@ export class Pad {
     const mixFrom = from - cell;
     const mixStep = (to - cell - mixFrom) / n;
     const seconds = n / this.sr;
+    const chords = this.chords;
 
-    for (const chord of this.chords) {
+    for (let c = 0; c < this.chordCount; c++) {
+      const chord = chords[c];
       chord.age += n;
       let envelope = Math.sin(HALF_PI * Math.min(1, chord.age / chord.inLength));
       if (chord.outLength > 0) {
@@ -154,7 +211,8 @@ export class Pad {
       }
       const level = LEVEL * chord.palette.pad_level * envelope;
       const tremolo = chord.palette.tremolo;
-      for (const voice of chord.voices) {
+      for (let v = 0; v < chord.voiceCount; v++) {
+        const voice = chord.voices[v];
         voice.wobblePhase += voice.wobbleHz * seconds;
         voice.swellPhase += voice.swellHz * seconds;
         let gain = level * voice.loud * (1 + 0.18 * Math.sin(TAU * voice.swellPhase));
@@ -194,13 +252,17 @@ export class Pad {
         voice.right = rightTo;
       }
     }
-    // A chord that has faded out is dropped; its last block ended at a gain of zero.
-    const chords = this.chords;
+    // A chord that has faded out goes back among the spare ones (its last block ended at a gain
+    // of zero): the two change places.
     let kept = 0;
-    for (let i = 0; i < chords.length; i++) {
-      const chord = chords[i];
-      if (chord.outLength === 0 || chord.outAge < chord.outLength) chords[kept++] = chord;
+    for (let c = 0; c < this.chordCount; c++) {
+      const chord = chords[c];
+      if (chord.outLength === 0 || chord.outAge < chord.outLength) {
+        chords[c] = chords[kept];
+        chords[kept] = chord;
+        kept += 1;
+      }
     }
-    chords.length = kept;
+    this.chordCount = kept;
   }
 }

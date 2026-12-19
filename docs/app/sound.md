@@ -27,11 +27,28 @@ last stage that can change a sample's size before the fade, mute and volume gain
 A change of key moves the pedal tone's pitch to the new note as a glide: its frequency is eased
 like every other property, with a time constant of 1.5 s, while the pad crosses to a new chord.
 
-Every wavetable (5 palettes, 8 partial limits, 16 brightnesses: 640) is built when the module
-is loaded, none inside the audio callback. The code that runs for every block of 128 samples
-makes no array and no object. What still allocates inside the callback is tied to an event,
-not to a block: the voices of a new chord, the partials of a new melody note, the choice of
-that note, and the state message posted four times a second.
+Nothing the engine does in the audio callback makes an array, a typed array, an object, a
+closure or a string once the processors exist:
+
+- Every wavetable (5 palettes, 8 partial limits, 16 brightnesses: 640) is built when the module
+  is loaded.
+- The pad has a pool of 8 chords, each with room for 5 notes of 3 voices. Two sound while one
+  crosses into the next; more only while the harmony is changed again and again inside the 4 s
+  a change takes. When all 8 are in use, a new chord waits until one has faded out. Nothing is
+  cut short.
+- The melody has a pool of 32 notes, each with room for 12 partials. At most 24 sound; a 25th
+  makes the oldest fade over 10 ms and waits those 10 ms. The other places hold the waiting
+  note and the ones fading. Were the pool ever empty, the new note would be left out and
+  counted; with one note at most on each step of the grid it does not happen.
+- The pulse has a pool of 16 hits (about 5 sound at the fastest tempo); were it full, a hit
+  would be left out.
+- The choice of a note, the chord's notes and the targets are computed into arrays and objects
+  made at the start. A scripted change of settings is repaired at the start, not when applied.
+- The state and level messages, posted four times a second, each reuse one object.
+
+What is left: a settings message from the page is copied by the runtime when it arrives and
+repaired (`normalise`) in the message handler, which runs on the audio thread between blocks,
+once for each change a person makes. Posting a message makes the runtime copy it.
 
 The layers pass through a delay and a generated reverb, a 35 Hz high-pass filter, the limiter,
 then the fade, mute and volume gains.
@@ -201,6 +218,22 @@ a volume of 9 or NaN) gave a largest peak of 0.258. Volumes of null, undefined, 
 an object each rendered the same samples as 0.4; −0.5 rendered silence and 7 the same as 1. A
 render with five changes of palette, register and key built 0 tables inside the callback.
 
+Allocation was measured from inside the audio worklet's scope. A counter loaded by the
+self-test wraps the constructors of arrays, typed arrays, array buffers, sets and maps, the
+array methods that make or may grow an array (`filter`, `map`, `slice`, `concat`, `splice`,
+`flat`, `flatMap`, `push`, `unshift`), the typed-array methods `subarray`, `slice`, `map` and
+`filter`, and `Object.keys`, `values`, `entries`, `fromEntries`, `assign` and `create`. Before
+the pools existed, two minutes of the whole engine with 86 scripted changes of settings made
+6138 counted calls after the first block. Now it makes 0 (117 notes started, the pad's pool
+filled, 4 chords waited). With the pad's pool filled by a change of key every 0.4 s, the
+largest click measure anywhere in 24 s was 1.021. The level with no script, 0.258, is above a
+third of the ceiling, so a fade gain of 3 that was not held would pass the ceiling.
+
+The counter cannot see array and object literals, closures, strings, or what the JavaScript
+runtime allocates for itself (boxed numbers, the copies of posted messages, compiled code). A
+second test reads the source of `process` and of the 24 other methods and functions it
+reaches and finds none of those ways of writing; it is a scan of text, not a measurement.
+
 ### Changes without a click
 
 Thirty changes of a setting, the kind, the preset or the control value were made in the middle
@@ -305,6 +338,16 @@ The peaks of those files were between 0.074 and 0.109.
   only. The panel was not tried with a screen reader.
 - Other Macs, Intel Macs, other macOS versions and other output devices (sample rates other
   than 48 kHz and 44.1 kHz, Bluetooth headphones) were not tried.
+- The tests were run once as an Intel build under Rosetta on an Apple-silicon Mac
+  (`cargo test --target x86_64-apple-darwin -- --test-threads=1`): all 22 sound tests passed,
+  the real key presses and the web view's pictures among them. Three web-view tests failed
+  there: the page's 3D check did not load its module (`Unexpected token '<'`); the cause was
+  not found. No Mac with an Intel processor was used.
+- Allocations by the JavaScript runtime itself in the audio callback cannot be counted from
+  script and were not measured; no profiler was attached. Only the scripted path of a settings
+  change was counted, not a live message.
+- A melody or pulse pool that is full was not produced in a test (the code leaves the note or
+  hit out); the pad's full pool was.
 - The tests were not run on a hosted runner, and the page is not yet in the site's navigation
   (`mkdocs.yml`).
 - How loud the sound is in the ear was not measured and cannot be by the app.

@@ -29,7 +29,7 @@ The app is not signed. A copy built on one Mac may be refused by macOS on anothe
 
 `cargo test --test webview -- --test-threads=1` starts the app (its debug build) with `OPEN_ENO_APP_SELFTEST` set to a folder. The app loads `ui/selftest.html`, which checks commands and events, the no-network policy, generated audio and 3D drawing inside the system web view, and writes `results.json` there. What it found is in `docs/app/webview-proof.md`.
 
-A self-test run can also ask the web view for a picture of itself (`selftest_snapshot`, which uses WKWebView's `takeSnapshot`), press real keys in the app's window (`selftest_key`) and resize the window (`selftest_resize`). These commands exist only in a self-test run. The picture includes what WebGL drew: on the 3D page the canvas's place in it held 1794 distinct colours.
+A self-test run can also ask the web view for a picture of itself (`selftest_snapshot`, which uses WKWebView's `takeSnapshot`), press real keys in the app's window (`selftest_key`) and resize the window (`selftest_resize`). These commands exist only in a self-test run. The key event's `isARepeat` is given as a Rust `bool`, which objc2's `msg_send!` converts to the Objective-C `BOOL` of the processor it is built for (its `Bool` type: `bool` on arm64, a signed char on x86_64). The picture includes what WebGL drew: on the 3D page the canvas's place in it held 1794 distinct colours.
 
 ## Sound
 

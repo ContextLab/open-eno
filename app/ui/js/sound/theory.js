@@ -48,29 +48,58 @@ const PAD_ABOVE_PEDAL = [7, 12, 19];
  * the lowest note of its pitch class at or above the register's floor.
  */
 export function chordNotes(settings, degree) {
+  const out = [0, 0, 0, 0, 0];
+  out.length = chordNotesInto(out, settings, degree);
+  return out;
+}
+
+/** Semitones above the key of step `d` of `scale`, counting on past the octave. */
+function above(scale, d) {
+  return scale[d % scale.length] + 12 * Math.floor(d / scale.length);
+}
+
+/**
+ * As `chordNotes`, written into `out` (room for 5); returns how many notes. It makes nothing,
+ * so the audio callback can call it.
+ */
+export function chordNotesInto(out, settings, degree) {
   const scale = SCALES[parentScale(settings.scale)];
   const n = scale.length;
-  const above = (d) => scale[d % n] + 12 * Math.floor(d / n);
-  const steps = [];
-  for (const step of [0, 2, 4, 6, 8]) {
-    if (step === 8 && above(degree + 1) - above(degree) !== 2) continue;
-    steps.push(above(degree + step));
-  }
   const floor = pedalMidi(settings.key) + PAD_ABOVE_PEDAL[settings.pad_register + 1];
   let root = settings.key + scale[degree % n];
   while (root < floor) root += 12;
   const base = root - scale[degree % n];
-  return steps.map((s) => base + s);
+  let count = 0;
+  for (let step = 0; step <= 8; step += 2) {
+    if (step === 8 && above(scale, degree + 1) - above(scale, degree) !== 2) continue;
+    out[count] = base + above(scale, degree + step);
+    count += 1;
+  }
+  return count;
 }
 
 /** Every MIDI note from 40 to 99 that is in the settings' scale. */
 export function melodyPitches(settings) {
+  const out = new Array(60).fill(0);
+  out.length = melodyPitchesInto(out, settings);
+  return out;
+}
+
+/** As `melodyPitches`, written into `out` (room for 60); returns how many. It makes nothing. */
+export function melodyPitchesInto(out, settings) {
   const scale = SCALES[settings.scale];
-  const notes = [];
+  let count = 0;
   for (let m = 40; m < 100; m++) {
-    if (scale.includes((((m - settings.key) % 12) + 12) % 12)) notes.push(m);
+    const degree = (((m - settings.key) % 12) + 12) % 12;
+    for (let i = 0; i < scale.length; i++) {
+      if (scale[i] === degree) {
+        out[count] = m;
+        count += 1;
+        break;
+      }
+    }
   }
-  return notes;
+  return count;
 }
 
 /** Centre of the melody above the pedal, by melody register -1, 0, 1. */

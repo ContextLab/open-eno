@@ -42,7 +42,8 @@ export class Bed {
     // The chosen kind fades in and every other fades out; at the very start it is simply on.
     const active = this.active;
     let count = 0;
-    for (const name of KINDS) {
+    for (let k = 0; k < KINDS.length; k++) {
+      const name = KINDS[k];
       const to = name === kind ? 1 : 0;
       let x = this.position[name];
       if (!this.started) x = to;

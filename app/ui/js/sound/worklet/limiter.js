@@ -36,6 +36,18 @@ class Limiter extends AudioWorkletProcessor {
     this.recentAt = 0;
 
     this.blocks = 0;
+    /** The level message: one object, filled in afresh each time (the port copies it). */
+    this.report = {
+      type: "level",
+      t: 0,
+      peak: 0,
+      rms: 0,
+      reduction_db: 0,
+      most_peak: 0,
+      most_reduction_db: 0,
+      clamped: 0,
+      not_finite: 0,
+    };
     this.postEvery = Math.max(1, Math.round(sampleRate / 128 / POSTS_A_SECOND));
     this.peak = 0;
     this.squares = 0;
@@ -132,19 +144,19 @@ class Limiter extends AudioWorkletProcessor {
     if (this.blocks % this.postEvery === 0) {
       this.mostPeak = Math.max(this.mostPeak, this.peak);
       this.lowestGainEver = Math.min(this.lowestGainEver, this.lowestGain);
-      this.port.postMessage({
-        type: "level",
-        t: (currentFrame + n) / sampleRate,
-        // Of the output since the last message.
-        peak: this.peak,
-        rms: Math.sqrt(this.squares / this.counted),
-        reduction_db: -20 * Math.log10(this.lowestGain),
-        // Since the start.
-        most_peak: this.mostPeak,
-        most_reduction_db: -20 * Math.log10(this.lowestGainEver),
-        clamped: this.clamped,
-        not_finite: this.notFinite,
-      });
+      // One object, filled in afresh: the port copies it when it is posted.
+      const report = this.report;
+      report.t = (currentFrame + n) / sampleRate;
+      // Of the output since the last message.
+      report.peak = this.peak;
+      report.rms = Math.sqrt(this.squares / this.counted);
+      report.reduction_db = -20 * Math.log10(this.lowestGain);
+      // Since the start.
+      report.most_peak = this.mostPeak;
+      report.most_reduction_db = -20 * Math.log10(this.lowestGainEver);
+      report.clamped = this.clamped;
+      report.not_finite = this.notFinite;
+      this.port.postMessage(report);
       this.peak = 0;
       this.squares = 0;
       this.counted = 0;

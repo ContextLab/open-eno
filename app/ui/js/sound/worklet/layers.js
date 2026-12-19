@@ -5,7 +5,7 @@
 // delay and the reverb of the graph in engine.js).
 import { rng } from "../rng.js";
 import { normalise, targets, targetsInto } from "../settings.js";
-import { chordNotes, progression } from "../theory.js";
+import { chordNotesInto, progression } from "../theory.js";
 import { Bed } from "./bed.js";
 import { Melody } from "./melody.js";
 import { Pad, markProcess, tableCounts } from "./pad.js";
@@ -52,7 +52,12 @@ class Layers extends AudioWorkletProcessor {
     // Changes to apply at a set time, for renders that must be repeatable.
     this.script = (Array.isArray(given.script) ? given.script : [])
       .filter((entry) => entry && Number.isFinite(entry.at_s))
-      .map((entry) => ({ ...entry, frame: Math.ceil(entry.at_s * sampleRate - 1e-6) }))
+      // Repaired here, at the start, so that applying one in the audio callback makes nothing.
+      .map((entry) => ({
+        frame: Math.ceil(entry.at_s * sampleRate - 1e-6),
+        settings: entry.settings === undefined ? undefined : normalise(entry.settings),
+        control: entry.control,
+      }))
       .sort((a, b) => a.frame - b.frame);
     // Test aids, off in the app: `solo` names the one layer to sound.
     this.solo = typeof given.solo === "string" ? given.solo : null;
@@ -75,7 +80,34 @@ class Layers extends AudioWorkletProcessor {
     this.chordIndex = 0;
     this.chordStarted = 0;
     this.nextChord = 0;
-    this.chord = [];
+    this.scriptAt = 0;
+    /** The sounding chord: `chordCount` MIDI notes. */
+    this.chord = new Float64Array(5);
+    this.chordCount = 0;
+    /** How often a chord could not start at once because every chord of the pad's pool was in use. */
+    this.chordsWaited = 0;
+    this.chordWaiting = false;
+    /** The state message: one object, filled in afresh each time (the port copies it). */
+    this.state = {
+      type: "state",
+      t: 0,
+      control: 0,
+      bright: 0,
+      density: 0,
+      width: 0,
+      beat: 0,
+      f0: 0,
+      chords: 0,
+      most_chords: 0,
+      chords_waited: 0,
+      notes_sounding: 0,
+      most_notes: 0,
+      notes_started: 0,
+      notes_skipped: 0,
+      notes: null,
+      tables_ready: 0,
+      tables_built_in_process: 0,
+    };
     this.harmonyChanged = false;
     this.mostChords = 0;
     this.stopped = false;
@@ -91,28 +123,42 @@ class Layers extends AudioWorkletProcessor {
   apply(next) {
     const old = this.settings;
     this.settings = next;
-    if (HARMONY_KEYS.some((key) => old[key] !== next[key])) this.harmonyChanged = true;
+    for (let i = 0; i < HARMONY_KEYS.length; i++) {
+      if (old[HARMONY_KEYS[i]] !== next[HARMONY_KEYS[i]]) this.harmonyChanged = true;
+    }
     if (old.chord_seconds !== next.chord_seconds) {
       this.nextChord = this.chordStarted + Math.round(next.chord_seconds * sampleRate);
     }
   }
 
   runScript() {
-    while (this.script.length && currentFrame >= this.script[0].frame) {
-      const entry = this.script.shift();
-      if (entry.settings !== undefined) this.apply(normalise(entry.settings));
+    while (this.scriptAt < this.script.length && currentFrame >= this.script[this.scriptAt].frame) {
+      const entry = this.script[this.scriptAt];
+      this.scriptAt += 1;
+      if (entry.settings !== undefined) this.apply(entry.settings);
       if (entry.control !== undefined) this.reading = asControl(entry.control);
     }
   }
 
+  /**
+   * Start the next chord, unless every chord of the pad's pool is in use: then nothing is
+   * started and the caller tries again in the next block. Returns whether it started.
+   */
   startChord(crossSeconds) {
+    if (this.pad.full) {
+      if (!this.chordWaiting) this.chordsWaited += 1;
+      this.chordWaiting = true;
+      return false;
+    }
+    this.chordWaiting = false;
     const s = this.settings;
     const order = progression(s.scale);
-    this.chord = chordNotes(s, order[this.chordIndex % order.length]);
-    this.pad.start(this.chord, s.palette, crossSeconds);
+    this.chordCount = chordNotesInto(this.chord, s, order[this.chordIndex % order.length]);
+    this.pad.start(this.chord, this.chordCount, s.palette, crossSeconds);
     this.chordIndex += 1;
     this.chordStarted = this.frames;
     this.nextChord = this.frames + Math.round(s.chord_seconds * sampleRate);
+    return true;
   }
 
   /** Buffers for blocks of `n` samples: only ever called if a block is not 128 long. */
@@ -157,8 +203,7 @@ class Layers extends AudioWorkletProcessor {
     // Chords: the first fades in; each later one crosses with the one before.
     const s = this.settings;
     if (this.harmonyChanged && this.frames >= this.chordStarted + CHANGE_GAP_S * sampleRate) {
-      this.harmonyChanged = false;
-      this.startChord(CHANGE_CROSS_S);
+      if (this.startChord(CHANGE_CROSS_S)) this.harmonyChanged = false;
     } else if (this.frames >= this.nextChord) {
       this.startChord(this.pad.count ? Math.min(0.45 * s.chord_seconds, 14) : FIRST_FADE_S);
     }
@@ -186,7 +231,7 @@ class Layers extends AudioWorkletProcessor {
     const melodyRight = this.melodyRight;
     melodyLeft.fill(0);
     melodyRight.fill(0);
-    this.melody.schedule(this.frames, n, s, p, this.chord);
+    this.melody.schedule(this.frames, n, s, p, this.chord, this.chordCount);
     this.melody.render(melodyLeft, melodyRight, n);
     if (this.sounds("melody")) {
       for (let i = 0; i < n; i++) {
@@ -206,24 +251,25 @@ class Layers extends AudioWorkletProcessor {
     this.frames += n;
     this.blocks += 1;
     if (this.blocks % this.postEvery === 0) {
-      this.port.postMessage({
-        type: "state",
-        t: (currentFrame + n) / sampleRate,
-        control: this.control,
-        bright: p.bright,
-        density: p.density,
-        width: p.width,
-        beat: p.beat,
-        f0: p.f0,
-        chords: this.pad.count,
-        most_chords: this.mostChords,
-        notes_sounding: this.melody.count,
-        most_notes: this.melody.most,
-        notes_started: this.melody.started,
-        notes: this.melody.takeKept(),
-        tables_ready: tableCounts.ready,
-        tables_built_in_process: tableCounts.built_in_process,
-      });
+      const state = this.state;
+      state.t = (currentFrame + n) / sampleRate;
+      state.control = this.control;
+      state.bright = p.bright;
+      state.density = p.density;
+      state.width = p.width;
+      state.beat = p.beat;
+      state.f0 = p.f0;
+      state.chords = this.pad.count;
+      state.most_chords = this.mostChords;
+      state.notes_sounding = this.melody.count;
+      state.most_notes = this.melody.most;
+      state.notes_started = this.melody.started;
+      state.notes = this.melody.takeKept();
+      state.tables_ready = tableCounts.ready;
+      state.tables_built_in_process = tableCounts.built_in_process;
+      state.chords_waited = this.chordsWaited;
+      state.notes_skipped = this.melody.skipped;
+      this.port.postMessage(state);
     }
     markProcess(false);
     return true;
