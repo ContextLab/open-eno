@@ -264,3 +264,47 @@ fn every_screen_is_reached_and_used_by_keyboard() {
         );
     }
 }
+
+/// Every file in `app/ui/assets/` but `VERSION` itself has its SHA-256 in `VERSION`.
+fn assert_asset_sums_match_version() {
+    use sha2::{Digest, Sha256};
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/assets");
+    let version = std::fs::read_to_string(assets.join("VERSION")).unwrap();
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&assets).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if name == "VERSION" {
+            continue;
+        }
+        let sum = Sha256::digest(std::fs::read(&path).unwrap());
+        let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(
+            version.contains(&format!("{hex}  {name}")),
+            "VERSION does not hold the sum of {name}: {hex}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 2, "{seen}");
+}
+
+#[test]
+fn the_glass_head_and_brain_are_drawn() {
+    let r = front().result("stage_head_brain");
+    if no_webgl_expected() {
+        assert_eq!(r["info"]["no_3d_sentence_shown"], true, "{r}");
+        return;
+    }
+    let i = &r["info"];
+    assert!(i["lit_fraction"].as_f64().unwrap() > 0.10, "{i:#}");
+    assert!(i["background_fraction"].as_f64().unwrap() > 0.30);
+    assert!(i["distinct_colours"].as_u64().unwrap() > 500);
+    assert_eq!(i["drawn_outside_an_animation_frame"], true);
+    assert_eq!(i["arrow_key_turned_the_view"], true);
+    assert_eq!(i["point_in_brain_is_inside"], true);
+    assert_eq!(i["point_at_scalp_is_inside"], false);
+    assert_eq!(i["frames_requested_while_still"], 0);
+    let png = std::fs::read(front().dir.join("stage_head_brain.png")).unwrap();
+    assert!(png.len() > 20_000);
+    assert_asset_sums_match_version();
+}

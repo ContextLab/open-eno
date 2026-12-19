@@ -1,0 +1,68 @@
+/* The 3D views: a canvas that fills its container, labels laid over it, and the sentence
+   shown in its place when this computer cannot draw 3D. */
+
+.scene3d {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-2);
+  background: var(--navy);
+}
+
+.scene-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.scene-canvas:active {
+  cursor: grabbing;
+}
+
+.scene-canvas:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+
+.scene-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  color: var(--text-2);
+  text-align: center;
+}
+
+.scene-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.scene-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px var(--space-2);
+  border: 1px solid var(--field-edge);
+  border-radius: 12px;
+  background: var(--navy);
+  color: var(--text);
+  font: 500 12px/1.4 var(--font-body);
+  white-space: nowrap;
+}
+
+.scene-label.is-behind {
+  color: var(--text-3);
+}
+
+.scene-hint {
+  position: absolute;
+  left: var(--space-3);
+  bottom: var(--space-2);
+  color: var(--text-3);
+  font-size: 12px;
+  pointer-events: none;
+}

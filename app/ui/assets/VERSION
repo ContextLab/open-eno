@@ -1,0 +1,13 @@
+Files of the 3D views. Written 2026-12-19.
+
+meshes.json: the `scale`, `head` and `brain` of the fit-view prototype's assets/meshes.json
+  (SHA-256 a621e722f59aa27c32b7538fae2e6139e4eee7909ba80d18d793005353924c90), which came from the
+  brain-mapper project's meshes.json. Head: "Infinite, 3D Head Scan" by Lee Perry-Smith, CC BY 3.0,
+  registered to fsaverage, inner surfaces removed, 9203 vertices. Brain: fsaverage pial surface at
+  fsaverage5 resolution, 20484 vertices. Nothing else of that file is kept.
+
+CREDITS.md: who made what, and under which terms.
+
+SHA-256 of each file here:
+4cc5e3fb26b6fd9af635118a8ef0eab5e69f2c373833b6a27cc821e42700e639  CREDITS.md
+8bc0a4fcf6251f933ffdb214d494f2da5ba91c3cd7acf8d393bf8f44e5a60f20  meshes.json

@@ -5,7 +5,7 @@ import { ROUTES, setApp } from "./drive.js";
 import { invoke, noteLoadFailure, run } from "./run.js";
 
 const GROUPS = {
-  front: ["./checks-screens-harness.js", "./checks-screens-shell.js", "./checks-screens-last.js"],
+  front: ["./checks-screens-harness.js", "./checks-screens-shell.js", "./checks-screens-3d.js", "./checks-screens-last.js"],
 };
 
 setApp(mountApp(document.getElementById("app"), { routes: ROUTES }));
