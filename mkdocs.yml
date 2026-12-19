@@ -14,6 +14,7 @@ nav:
   - macOS connection: macos-connection.md
   - "App: web-view proof": app/webview-proof.md
   - "App: sessions": app/sessions.md
+  - "App: sound": app/sound.md
 theme:
   name: material
 plugins:
