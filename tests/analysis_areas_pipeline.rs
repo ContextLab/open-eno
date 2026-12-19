@@ -177,6 +177,11 @@ fn poor_signal_gives_no_area_values() {
     }
 }
 
+/// Whether `v` has at most 4 significant figures.
+fn four_figures(v: f64) -> bool {
+    format!("{v:.3e}").parse::<f64>().unwrap() == v
+}
+
 #[test]
 fn the_line_holds_five_rows_of_four_rounded_numbers() {
     let w = AreaWeights::shipped();
@@ -184,6 +189,13 @@ fn the_line_holds_five_rows_of_four_rounded_numbers() {
     let line = &lines[11];
     assert_eq!(line.second, 12);
     let held = line.areas.unwrap();
+    // The values held are the rounded ones, in every line.
+    for line in &lines {
+        if let Some(areas) = &line.areas {
+            assert!(areas.0.iter().flatten().all(|&v| four_figures(v)));
+            assert_eq!(areas.rounded(), Some(*areas));
+        }
+    }
     let json = serde_json::to_value(line).unwrap();
     let rows = json["areas"].as_array().expect("areas is not an array");
     assert_eq!(rows.len(), 5);
@@ -191,42 +203,81 @@ fn the_line_holds_five_rows_of_four_rounded_numbers() {
         let values = row.as_array().expect("a row is not an array");
         assert_eq!(values.len(), 4, "row {a}");
         for (i, value) in values.iter().enumerate() {
-            let v = value.as_f64().expect("not a number");
-            let full = held.row(a)[i];
-            assert!(v.is_finite());
-            // Written to 4 significant figures: within half a unit of the
-            // fourth figure of the value held, and no longer than that.
-            assert!((v - full).abs() <= 5.0005e-4 * full.abs(), "{v} for {full}");
-            let figures = format!("{v:e}");
-            let digits = figures.split('e').next().unwrap().replace(['.', '-'], "");
-            assert!(digits.len() <= 4, "{v} has more than 4 figures");
+            // Written as held.
+            assert_eq!(value.as_f64(), Some(held.row(a)[i]));
         }
     }
-    // The alpha value of Left upper: its own pattern, 256.065 × G2, held in
-    // full and written as four figures.
+    // The alpha value of Left upper: its own pattern, 256.065 × G2 = 256.03
+    // without the noise, which moves it by less than 3 %.
     let alpha = held.row(0)[1];
     assert_within(alpha, 256.065 * G2, 0.03, "left upper alpha");
-    let written = rows[0][1].as_f64().unwrap();
-    assert_eq!(written, format!("{alpha:.3e}").parse::<f64>().unwrap());
-    assert_ne!(written, alpha, "the value held is not rounded");
     assert_eq!(held.area("left_upper"), Some(held.row(0)));
     assert_eq!(held.area("elsewhere"), None);
 
     // `areas` follows `band_power` in the line as it is written, as bare
-    // arrays; the line reads back equal, holding the rounded values.
+    // arrays of numbers of at most 4 figures; the line reads back equal.
     let text = serde_json::to_string(line).unwrap();
     let after = text.find("\"band_power\"").unwrap();
     let at = text[after..].find("\"areas\":[[").expect("no bare arrays");
     let end = text[after + at..].find("]]").unwrap();
     let block = &text[after + at..after + at + end + 2];
     assert!(block.len() <= 180, "{} bytes: {block}", block.len());
+    assert!(block.contains(&format!(",{alpha},")), "{alpha} in {block}");
     let back: Metrics = serde_json::from_str(&text).unwrap();
     assert_eq!(&back, line);
-    assert_eq!(back.areas.unwrap().0, held.written());
-    assert_ne!(back.areas.unwrap().0, held.0);
+    assert_eq!(back.areas.unwrap().0, held.0);
 
     // A line without a reading says null, not zeros.
     let early = serde_json::to_value(&lines[0]).unwrap();
     assert!(early["areas"].is_null());
     assert!(early.as_object().unwrap().contains_key("areas"));
+}
+
+#[test]
+fn a_total_too_large_for_a_number_gives_no_reading_and_lines_that_read_back() {
+    // Every limit of the contact classes off, so that segments holding a
+    // 2 Hz sine wave of 1e152 µV are used. The band powers of such a
+    // segment are finite (near 1e274: 2 Hz is outside the three bands), and
+    // an area's power from 1 to 45 Hz is beyond the largest f64.
+    let mut config = Config::new(SessionKind::RecordOnly);
+    let t = &mut config.thresholds;
+    t.amplitude_limit_uv = f64::INFINITY;
+    t.weak_level_uv = f64::INFINITY;
+    t.off_level_uv = f64::INFINITY;
+    t.flat_level_uv = 0.0;
+    t.weak_mains_uv = f64::INFINITY;
+    t.off_mains_uv = f64::INFINITY;
+    t.weak_drift_uv = f64::INFINITY;
+    t.off_drift_uv = f64::INFINITY;
+    let pattern = [1.0, -1.0, 2.0, -2.0];
+    let lines_at = |amplitude: f64| -> Vec<Metrics> {
+        let x = add(
+            &planted(&pattern, &[(2.0, amplitude)], 5000),
+            &noise(11, 5000),
+        );
+        let lines = Analyzer::new(config.clone()).push(0, &x).unwrap();
+        assert_eq!(lines.len(), 20);
+        for line in &lines {
+            let text = serde_json::to_string(line).unwrap();
+            let back: Metrics = serde_json::from_str(&text).unwrap();
+            assert_eq!(&back, line, "second {}", line.second);
+            assert_eq!(line.areas.is_some(), line.band_power.is_some());
+        }
+        lines
+    };
+
+    // A hundred times smaller, everything is a number and is in the line.
+    let large = lines_at(1e150);
+    let areas = large[15].areas.unwrap();
+    assert!(areas.total().iter().all(|&v| v.is_finite() && v > 1e290));
+    assert_eq!(areas.rounded(), Some(areas));
+
+    let huge = lines_at(1e152);
+    for line in &huge[9..] {
+        let n = line.second;
+        assert_eq!(line.usable_fraction, 1.0, "second {n}");
+        assert_eq!(line.areas, None, "second {n}");
+        assert_eq!(line.band_power, None, "second {n}");
+        assert_eq!(line.focus, None, "second {n}");
+    }
 }

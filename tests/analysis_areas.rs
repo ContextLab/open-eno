@@ -5,7 +5,7 @@ mod common;
 use common::signals::{add, planted, rows, tone};
 use open_eno::analysis::areas::{
     area_activity, area_segment, area_values, AreaBand, AreaSegment, AreaValues, AreaWeights,
-    AREA_COUNT, AREA_IDS, BROAD_BINS, MODEL, ROW_VALUES, SHIPPED_JSON,
+    AREA_COUNT, AREA_IDS, BROAD_BINS, LARGEST_ROUNDED, MODEL, ROW_VALUES, SHIPPED_JSON,
 };
 use open_eno::analysis::links::SegmentCoefficients;
 use open_eno::analysis::spectrum::SegmentFft;
@@ -369,7 +369,7 @@ fn the_values_of_a_line_are_the_means_with_the_total_in_place_of_the_shares() {
 }
 
 #[test]
-fn area_values_are_written_to_four_figures_and_read_back() {
+fn area_values_are_rounded_to_four_figures_and_written_as_held() {
     let values = AreaValues([
         [256.027_123, 0.012_345_678, 1234.567, 99_994.0],
         [0.0, 1.0, 1.234_4e-7, 0.5],
@@ -377,19 +377,136 @@ fn area_values_are_written_to_four_figures_and_read_back() {
         [7.0; 4],
         [123_456.789; 4],
     ]);
-    let text = serde_json::to_string(&values).unwrap();
-    let expected = [
+    let rounded = values.rounded().unwrap();
+    let expected = AreaValues([
+        [256.0, 0.01235, 1235.0, 99990.0],
+        [0.0, 1.0, 1.234e-7, 0.5],
+        [5.432, 8.765, 6.543, 10.0],
+        [7.0; 4],
+        [123500.0; 4],
+    ]);
+    assert_eq!(rounded.0, expected.0);
+    // Rounding again changes nothing, and equality is of the values held.
+    assert_eq!(rounded.rounded(), Some(rounded));
+    assert_ne!(rounded, values);
+    let mut other = values;
+    other.0[2][0] = 5.432_190_000_1;
+    assert_ne!(other, values);
+    assert_eq!(other.rounded(), values.rounded());
+
+    // Written as held, with nothing rounded on the way, and read back.
+    let text = serde_json::to_string(&rounded).unwrap();
+    let written = [
         "[[256.0,0.01235,1235.0,99990.0],[0.0,1.0,1.234e-7,0.5],",
         "[5.432,8.765,6.543,10.0],[7.0,7.0,7.0,7.0],",
         "[123500.0,123500.0,123500.0,123500.0]]",
     ];
-    assert_eq!(text, expected.concat());
+    assert_eq!(text, written.concat());
     let back: AreaValues = serde_json::from_str(&text).unwrap();
-    assert_eq!(back.0, values.written());
-    assert_eq!(back, values);
-    assert_eq!(values.0[0][0], 256.027_123);
-    // Values that are written differently are not equal.
-    let mut other = values;
-    other.0[2][0] = 5.4335;
-    assert_ne!(other, values);
+    assert_eq!(back.0, rounded.0);
+    let full = serde_json::to_string(&values).unwrap();
+    assert!(full.starts_with("[[256.027123,0.012345678,"), "{full}");
+    let back: AreaValues = serde_json::from_str(&full).unwrap();
+    assert_eq!(back.0, values.0);
 }
+
+/// `values` with its first number replaced by `v`.
+fn with_first(v: f64) -> AreaValues {
+    let mut values = AreaValues([[1.0; 4]; 5]);
+    values.0[0][0] = v;
+    values
+}
+
+#[test]
+fn rounding_at_the_ends_of_the_range() {
+    let first = |v: f64| with_first(v).rounded().map(|values| values.0[0][0]);
+
+    // The largest values round up past the largest f64: they stay finite.
+    assert_eq!(first(f64::MAX), Some(LARGEST_ROUNDED));
+    assert_eq!(first(1.7975e308), Some(LARGEST_ROUNDED));
+    assert_eq!(first(-f64::MAX), Some(-LARGEST_ROUNDED));
+    assert_eq!(LARGEST_ROUNDED, 1.797e308);
+    assert!(LARGEST_ROUNDED.is_finite() && "1.798e308".parse::<f64>().unwrap().is_infinite());
+    assert_eq!(first(1.7964e308), Some(1.796e308));
+    assert_eq!(first(LARGEST_ROUNDED), Some(LARGEST_ROUNDED));
+
+    // Zero stays zero and keeps its sign.
+    let zero = first(0.0).unwrap();
+    assert!(zero == 0.0 && zero.is_sign_positive());
+    let negative = first(-0.0).unwrap();
+    assert!(negative == 0.0 && negative.is_sign_negative());
+    assert_eq!(first(-256.027_123), Some(-256.0));
+
+    // Below the smallest normal f64 there are fewer than 4 figures to keep.
+    assert_eq!(first(5e-324), Some(5e-324));
+    assert_eq!(first(f64::MIN_POSITIVE), Some(2.225e-308));
+    assert_eq!(first(1.234_56e-310), Some(1.235e-310));
+
+    // Each of these reads back as it was written.
+    for v in [f64::MAX, -f64::MAX, 0.0, -0.0, 5e-324, 1.234_56e-310] {
+        let rounded = with_first(v).rounded().unwrap();
+        let text = serde_json::to_string(&rounded).unwrap();
+        let back: AreaValues = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.0, rounded.0, "{v}: {text}");
+        assert_eq!(
+            back.0[0][0].is_sign_negative(),
+            rounded.0[0][0].is_sign_negative()
+        );
+    }
+}
+
+#[test]
+fn values_that_are_not_finite_are_no_values() {
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let values = with_first(v);
+        assert_eq!(values.rounded(), None, "{v}");
+        // Written as they are, the row holds a null and does not read back.
+        let text = serde_json::to_string(&values).unwrap();
+        assert!(text.starts_with("[[null,"), "{text}");
+        assert!(serde_json::from_str::<AreaValues>(&text).is_err());
+        // What a line holds is the rounded values or nothing: null, which
+        // reads back as nothing.
+        let text = serde_json::to_string(&values.rounded()).unwrap();
+        assert_eq!(text, "null");
+        let back: Option<AreaValues> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, None);
+    }
+    // In any of the twenty places.
+    let mut last = AreaValues([[1.0; 4]; 5]);
+    last.0[4][3] = f64::NAN;
+    assert_eq!(last.rounded(), None);
+}
+
+#[test]
+fn shares_of_rounded_values_never_add_up_to_more_than_one() {
+    // Nothing to correct while the bands stay within the total: 100.04 +
+    // 100.04 = 300.12 within a total of 300.14.
+    let values = AreaValues([[100.04, 100.04, 100.04, 300.14]; 5]);
+    let rounded = values.rounded().unwrap();
+    assert_eq!(rounded.0[0], [100.0, 100.0, 100.0, 300.1]);
+    let before: f64 = BANDS.iter().map(|&b| values.share(b)[0]).sum();
+    assert!(before < 1.0);
+    // Each band rounds up and the total rounds down.
+    let values = AreaValues([[100.06, 100.06, 100.06, 300.24]; 5]);
+    let rounded = values.rounded().unwrap();
+    assert_eq!(rounded.0[0], [100.1, 100.1, 100.1, 300.2]);
+    let [theta, alpha, beta, total] = rounded.0[0];
+    assert!(theta + alpha + beta > total);
+    for a in 0..5 {
+        let shares = BANDS.map(|band| rounded.share(band)[a]);
+        for share in shares {
+            assert!((0.0..=1.0).contains(&share), "{shares:?}");
+            assert!((share - 1.0 / 3.0).abs() < 1e-12, "{shares:?}");
+        }
+        let sum: f64 = shares.iter().sum();
+        assert!(sum <= 1.0 + 1e-12, "{sum}");
+    }
+    // Where the bands are within the total, the share is band / total.
+    let plain = AreaValues([[1.0, 2.0, 3.0, 8.0]; 5]);
+    assert_eq!(plain.share(AreaBand::Theta), [0.125; 5]);
+    assert_eq!(plain.share(AreaBand::Alpha), [0.25; 5]);
+    assert_eq!(plain.share(AreaBand::Beta), [0.375; 5]);
+}
+
+/// The three bands.
+const BANDS: [AreaBand; 3] = [AreaBand::Theta, AreaBand::Alpha, AreaBand::Beta];

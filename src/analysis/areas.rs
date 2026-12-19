@@ -59,7 +59,7 @@ use super::links::SegmentCoefficients;
 use super::spectrum::{band_bins, bin_power, Complex, ALPHA, BETA, THETA};
 use super::BandValues;
 use crate::packet::CHANNELS;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 /// The number of areas.
@@ -275,60 +275,43 @@ pub fn area_segment(weights: &AreaWeights, coefficients: &SegmentCoefficients) -
     }
 }
 
-/// The values of the five areas over a run of segments.
+/// The values of the five areas over a run of segments, with each band's
+/// share worked out.
+///
+/// The per-second lines do not hold this: they hold [`AreaValues`], which is
+/// smaller and rounded. This is for a calculation on its own over any run
+/// of segments, a whole recording for instance, at full precision, and the
+/// tests compare the two.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct AreaActivity {
     /// For each band, the mean over the segments of each area's value, in
     /// µV².
     pub power: BandValues<[f64; 5]>,
     /// For each band, that mean as a part of the mean of the area's value
-    /// from 1 to 45 Hz: between 0 and 1.
+    /// from 1 to 45 Hz: between 0 and 1 ([`AreaValues::share`]).
     pub share: BandValues<[f64; 5]>,
 }
 
 /// The mean values of the five areas over `segments`, or `None` when there
 /// are none.
 ///
-/// `power` is the mean over the segments of [`AreaSegment::band`]. `share`
-/// is that mean divided by the mean of [`AreaSegment::broad`], and 0 where
-/// the mean of `broad` is not above 0, as it is for an area that has no
+/// These are the values of [`area_values`], not rounded: `power` is the
+/// mean over the segments of [`AreaSegment::band`], and `share` is
+/// [`AreaValues::share`] of those means, which is 0 for an area that has no
 /// signal at all.
 pub fn area_activity(segments: &[AreaSegment]) -> Option<AreaActivity> {
-    if segments.is_empty() {
-        return None;
-    }
-    let count = segments.len() as f64;
-    let mean = |value: &dyn Fn(&AreaSegment) -> [f64; 5]| -> [f64; 5] {
-        let mut sum = [0.0; 5];
-        for segment in segments {
-            for (total, v) in sum.iter_mut().zip(value(segment)) {
-                *total += v;
-            }
-        }
-        sum.map(|total| total / count)
-    };
-    let broad = mean(&|s| s.broad);
-    let share = |power: [f64; 5]| -> [f64; 5] {
-        std::array::from_fn(|a| {
-            if broad[a] > 0.0 {
-                power[a] / broad[a]
-            } else {
-                0.0
-            }
-        })
-    };
-    let power = BandValues {
-        theta: mean(&|s| s.band.theta),
-        alpha: mean(&|s| s.band.alpha),
-        beta: mean(&|s| s.band.beta),
-    };
+    let values = area_values(segments)?;
     Some(AreaActivity {
-        share: BandValues {
-            theta: share(power.theta),
-            alpha: share(power.alpha),
-            beta: share(power.beta),
+        power: BandValues {
+            theta: values.power(AreaBand::Theta),
+            alpha: values.power(AreaBand::Alpha),
+            beta: values.power(AreaBand::Beta),
         },
-        power,
+        share: BandValues {
+            theta: values.share(AreaBand::Theta),
+            alpha: values.share(AreaBand::Alpha),
+            beta: values.share(AreaBand::Beta),
+        },
     })
 }
 
@@ -337,8 +320,12 @@ pub fn area_activity(segments: &[AreaSegment]) -> Option<AreaActivity> {
 /// to 45 Hz ([`BROAD_BINS`]).
 pub const ROW_VALUES: [&str; 4] = ["theta", "alpha", "beta", "total"];
 
-/// Significant figures of an area value as it is written.
+/// Significant figures of an area value in a line ([`AreaValues::rounded`]).
 pub const WRITTEN_FIGURES: usize = 4;
+
+/// The largest value [`AreaValues::rounded`] gives: the largest `f64` that
+/// has [`WRITTEN_FIGURES`] significant figures.
+pub const LARGEST_ROUNDED: f64 = 1.797e308;
 
 /// One of the three bands an area has a value for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,29 +349,29 @@ impl AreaBand {
     }
 }
 
-/// The values of the five areas as a second's line holds them: one row for
-/// each area in the order of [`AREA_IDS`], and in each row the four numbers
-/// of [`ROW_VALUES`], in µV²: the mean over the segments of the area's
-/// power in theta, alpha and beta, and of its power from 1 to 45 Hz. A
-/// band's share is its power divided by that total ([`AreaValues::share`]).
+/// The values of the five areas: one row for each area in the order of
+/// [`AREA_IDS`], and in each row the four numbers of [`ROW_VALUES`], in
+/// µV²: the mean over the segments of the area's power in theta, alpha and
+/// beta, and of its power from 1 to 45 Hz. A band's share is worked out
+/// from them ([`AreaValues::share`]).
 ///
-/// It is written as five bare arrays of four numbers, with no names, and
-/// each number is written rounded to [`WRITTEN_FIGURES`] significant
-/// figures: the values are estimates from four sensors through a standard
-/// head, and more figures would say nothing. The values held here are not
-/// rounded. Two `AreaValues` are equal when they are written the same, so a
-/// line that is written and read back is equal to the line it was.
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// It is written as five bare arrays of four numbers, with no names, each
+/// number as it is held, and reads back the same.
+///
+/// The values in a second's line are rounded once, when the line is made
+/// ([`AreaValues::rounded`]), to [`WRITTEN_FIGURES`] significant figures:
+/// they are estimates from four sensors through a standard head, more
+/// figures would say nothing, and a line is kept small. What the line holds
+/// is then exactly what is written. [`area_values`] gives them not rounded.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AreaValues(pub [[f64; 4]; 5]);
 
-/// `v` rounded to [`WRITTEN_FIGURES`] significant figures; a value that is
-/// not finite is returned as it is.
-fn written(v: f64) -> f64 {
-    if !v.is_finite() {
-        return v;
-    }
+/// A finite `v` rounded to [`WRITTEN_FIGURES`] significant figures, and no
+/// further from zero than [`LARGEST_ROUNDED`].
+fn rounded(v: f64) -> f64 {
     let figures = WRITTEN_FIGURES - 1;
-    format!("{v:.figures$e}").parse().unwrap_or(v)
+    let r: f64 = format!("{v:.figures$e}").parse().unwrap_or(v);
+    r.clamp(-LARGEST_ROUNDED, LARGEST_ROUNDED)
 }
 
 impl AreaValues {
@@ -414,39 +401,47 @@ impl AreaValues {
     }
 
     /// For each area, its power in `band` as a part of its power from 1 to
-    /// 45 Hz: between 0 and 1, and 0 where that total is not above 0.
+    /// 45 Hz: between 0 and 1, and 0 for an area with no power at all.
+    ///
+    /// The three bands lie within 1 to 45 Hz, so their sum is at most the
+    /// total; but each of the four numbers of a line is rounded on its own,
+    /// and then the three can add up to as much as 0.1 % more than the
+    /// total. The share is therefore the band's power divided by the larger
+    /// of the total and the sum of the three bands, so that no share is
+    /// above 1 and the three shares of an area never add up to more than 1
+    /// (but for the last bit of the division).
     pub fn share(&self, band: AreaBand) -> [f64; 5] {
         self.0.map(|row| {
-            if row[3] > 0.0 {
-                row[band as usize] / row[3]
+            let whole = row[3].max(row[0] + row[1] + row[2]);
+            if whole > 0.0 {
+                row[band as usize] / whole
             } else {
                 0.0
             }
         })
     }
 
-    /// The numbers as they are written: each rounded to
-    /// [`WRITTEN_FIGURES`] significant figures.
-    pub fn written(&self) -> [[f64; 4]; 5] {
-        self.0.map(|row| row.map(written))
+    /// The values as a line holds them: each rounded to
+    /// [`WRITTEN_FIGURES`] significant figures, a half going away from
+    /// zero or to the nearer `f64`. `None` when any of the twenty is not
+    /// finite (NaN or infinite): a row with such a number in it would be
+    /// written with a `null` and could not be read back, so the second has
+    /// no area values at all.
+    ///
+    /// A value so large that it would round up past the largest `f64`
+    /// becomes [`LARGEST_ROUNDED`] and not infinity. Zero stays zero and
+    /// keeps its sign, and a value below the smallest normal `f64` is
+    /// rounded to the nearest value there is.
+    pub fn rounded(&self) -> Option<AreaValues> {
+        let finite = self.0.iter().flatten().all(|v| v.is_finite());
+        finite.then(|| AreaValues(self.0.map(|row| row.map(rounded))))
     }
 }
 
-impl PartialEq for AreaValues {
-    fn eq(&self, other: &AreaValues) -> bool {
-        self.written() == other.written()
-    }
-}
-
-impl Serialize for AreaValues {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.written().serialize(serializer)
-    }
-}
-
-/// The values of the five areas over `segments` as a line holds them, or
-/// `None` when there are none: the same means as [`area_activity`], with
-/// the mean of [`AreaSegment::broad`] kept in place of the shares.
+/// The mean values of the five areas over `segments`, not rounded, or
+/// `None` when there are none: for each area the mean over the segments of
+/// its value in each band ([`AreaSegment::band`]) and from 1 to 45 Hz
+/// ([`AreaSegment::broad`]).
 pub fn area_values(segments: &[AreaSegment]) -> Option<AreaValues> {
     if segments.is_empty() {
         return None;

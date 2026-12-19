@@ -176,7 +176,7 @@ At second `n` the window is the nine segments `n − 10` to `n − 2`, as many a
 |`usable_fraction`|usable segments in the window, divided by 9|
 |`contact`|the four classes of segment `n − 2`, in channel order; absent if that segment does not exist or holds a lost sample|
 |`band_power`|with at least 5 usable segments, and only if the indices have values: the mean over them of the theta, alpha and beta (13 to 30 Hz) power of the two central and the four average-reference signals, in µV²|
-|`areas`|present exactly when `band_power` is: five rows `[theta, alpha, beta, total]`, one for each area in the order of the weights file (`left_upper`, `right_upper`, `left_lower`, `right_lower`, `middle`), written to 4 significant figures. They are estimates from four sensors through a standard head. How they are computed is not described on this page.|
+|`areas`|present exactly when `band_power` is: five rows `[theta, alpha, beta, total]`, one for each area in the order of the weights file (`left_upper`, `right_upper`, `left_lower`, `right_lower`, `middle`), rounded to 4 significant figures when the line is made, so that the line holds what is written. They are estimates from four sensors through a standard head. How they are computed is not described on this page.|
 |`app`, `app_clean`, `app_state`|the [app-style values](#the-app-style-values)|
 |`focus`, `calm`, `muscle`|the two indices and the muscle level (below), when there are at least 5 usable segments|
 |`in_baseline`|whether the second is part of the baseline|

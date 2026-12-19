@@ -156,8 +156,10 @@ pub struct Metrics {
     /// for each area in the order of [`super::areas::AREA_IDS`], each
     /// holding the numbers of [`super::areas::ROW_VALUES`]. There exactly
     /// when `band_power` is. They are estimates from four sensors through a
-    /// standard head, not measurements of an area of the brain, and are
-    /// written to 4 significant figures.
+    /// standard head, not measurements of an area of the brain. They are
+    /// rounded to 4 significant figures when the line is made
+    /// ([`AreaValues::rounded`]), so the line holds what is written. A
+    /// second whose area values are not all finite has no reading.
     pub areas: Option<AreaValues>,
     /// The app-style values of the last 10 seconds of samples as they came:
     /// `None` before second 10, when a sample of those 10 seconds was lost,
@@ -682,7 +684,10 @@ impl Analyzer {
             };
             let indices = central_indices(&index(0)?, &index(1)?)?;
             let each: Vec<AreaSegment> = usable.iter().map(|u| u.areas).collect();
-            Some((power, area_values(&each)?, indices))
+            // Rounded once, here. Values that are not all finite cannot be
+            // written, and then the second has no reading.
+            let areas = area_values(&each)?.rounded()?;
+            Some((power, areas, indices))
         })();
         (count, reading)
     }
