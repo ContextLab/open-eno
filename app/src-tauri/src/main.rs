@@ -21,16 +21,16 @@ fn main() {
     let page = run.as_ref().map_or("index.html", |r| r.page);
     let selftest_run = run.is_some();
     let builder = tauri::Builder::default();
-    // The self-test commands exist only in a self-test run.
+    // The self-test commands exist only in a self-test run; the session commands in every run.
     let builder = if run.is_some() {
-        builder.invoke_handler(tauri::generate_handler![
+        builder.invoke_handler(open_eno_app::commands::beside(tauri::generate_handler![
             selftest::selftest_report,
             selftest::selftest_progress,
             selftest::selftest_save_png,
             selftest::selftest_burst
-        ])
+        ]))
     } else {
-        builder
+        builder.invoke_handler(open_eno_app::commands::alone())
     };
     builder
         .setup(move |app| {

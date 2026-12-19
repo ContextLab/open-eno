@@ -39,7 +39,7 @@ use crate::summary::{self, LongestBoth, TaskTotals};
 /// Samples a second.
 const RATE: f64 = 250.0;
 /// Chunks the engine's stream holds before the library drops any: ten minutes of signal.
-const STREAM_CHUNKS: usize = 6000;
+pub(crate) const STREAM_CHUNKS: usize = 6000;
 /// How long the thread waits for a chunk before it looks for commands again.
 const CHUNK_WAIT: Duration = Duration::from_millis(100);
 /// How long the thread waits between asking the source for the next link.
@@ -47,7 +47,7 @@ const LINK_WAIT: Duration = Duration::from_millis(250);
 /// The least time between two `link` events that say the session is waiting.
 const SAY_WAIT: Duration = Duration::from_secs(1);
 /// What a lost link of a replay source is called.
-const REPLAY_ENDED: &str = "The recording ended.";
+pub(crate) const REPLAY_ENDED: &str = "The recording ended.";
 /// Samples in one `trace` event, and in one of its points.
 const TRACE_SAMPLES: usize = 125;
 const TRACE_SAMPLES_PER_POINT: u32 = 5;
@@ -307,7 +307,7 @@ pub struct Engine {
 }
 
 /// The filters and the points of the `trace` event.
-struct Trace {
+pub(crate) struct Trace {
     chains: [Chain; 4],
     reset: [bool; 4],
     /// The session position the next sample is expected at.
@@ -320,7 +320,7 @@ struct Trace {
 }
 
 impl Trace {
-    fn new(mains: Mains, first_sample: u64) -> Trace {
+    pub(crate) fn new(mains: Mains, first_sample: u64) -> Trace {
         Trace {
             chains: std::array::from_fn(|_| Chain::eeg(mains)),
             reset: [true; 4],
@@ -344,7 +344,12 @@ impl Trace {
 
     /// Take the rows of one chunk that begins at session position `first_sample`; returns
     /// the events they complete.
-    fn feed(&mut self, first_sample: u64, lost: u64, rows: &[[f64; 4]]) -> Vec<TraceEvent> {
+    pub(crate) fn feed(
+        &mut self,
+        first_sample: u64,
+        lost: u64,
+        rows: &[[f64; 4]],
+    ) -> Vec<TraceEvent> {
         if lost > 0 || first_sample != self.next {
             self.restart(first_sample);
         }

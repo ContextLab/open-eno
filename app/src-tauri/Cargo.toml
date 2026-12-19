@@ -43,3 +43,8 @@ opt-level = 3
 
 [profile.dev.package.num-complex]
 opt-level = 3
+
+# The folder chooser is the system's own panel, reached through this crate, which is already
+# part of Tauri's dependencies on macOS.
+[dependencies.objc2]
+version = "0.6"

@@ -1,0 +1,177 @@
+// Session checks: the page drives the session commands as a screen would and reports what
+// it received. The backend plays recordings as the link; the scenario file names them.
+//
+// One check is registered, named after the scenario's `name`:
+// session, order, replay, crash or log.
+
+import { expect, invoke, listen, register } from "./run.js";
+
+const scenario = await invoke("selftest_scenario");
+const EVENTS = ["link", "contact", "trace", "metrics", "session"];
+/** Longest one of these checks may take. */
+const LIMIT_MS = 60000;
+
+/** The text a command was refused with, or null when it was not refused. */
+async function refusal(name, args) {
+  try {
+    await invoke(name, args);
+    return null;
+  } catch (error) {
+    return String(error);
+  }
+}
+
+/** Listen to the five events and keep what a test asks about. */
+async function watch() {
+  const seen = {
+    counts: Object.fromEntries(EVENTS.map((name) => [name, 0])),
+    links: [],
+    phases: [],
+    seconds: [],
+    contactsBefore: [],
+    contacts: [],
+    metricsBeforeStart: false,
+    lastSession: null,
+    asked: false,
+    onSecond: null,
+    errors: [],
+  };
+  let ended;
+  seen.ended = new Promise((done) => (ended = done));
+  let previewed;
+  seen.previewed = new Promise((done) => (previewed = done));
+  const handlers = {
+    link: (p) => seen.links.push({ state: p.state, part: p.part, reason: p.reason, source: p.source }),
+    contact: (p) => {
+      if (seen.asked) {
+        seen.contacts.push(p);
+      } else {
+        seen.contactsBefore.push(p);
+        if (seen.contactsBefore.length === 3) previewed();
+      }
+    },
+    trace: () => {},
+    metrics: (p) => {
+      if (!seen.asked) seen.metricsBeforeStart = true;
+      seen.seconds.push(p.second);
+      if (seen.onSecond) seen.onSecond(p.second);
+    },
+    session: (p) => {
+      if (seen.phases[seen.phases.length - 1] !== p.phase) seen.phases.push(p.phase);
+      seen.lastSession = p;
+      if (p.phase === "ended") ended();
+    },
+  };
+  for (const name of EVENTS) {
+    await listen(name, (event) => {
+      seen.counts[name] += 1;
+      handlers[name](event.payload);
+    });
+  }
+  return seen;
+}
+
+const source = () =>
+  invoke("selftest_source", { parts: scenario.parts, speed: scenario.speed, gapS: scenario.gap_s ?? 0 });
+
+async function session() {
+  const seen = await watch();
+  const opened = await source();
+  await seen.previewed;
+  if (scenario.switch_at) {
+    seen.onSecond = (second) => {
+      if (second === scenario.switch_at) {
+        invoke("switch_task", { label: "read" }).catch((e) => seen.errors.push(`switch_task: ${e}`));
+      }
+      if (second === scenario.switch_at + 10) {
+        invoke("add_marker", { text: "door" }).catch((e) => seen.errors.push(`add_marker: ${e}`));
+      }
+    };
+  }
+  seen.asked = true;
+  const started = await invoke("start_session", { args: scenario.args });
+  await seen.ended;
+  const list = await invoke("list_sessions");
+  const detail = list.sessions.length ? await invoke("read_session", { id: list.sessions[0].id }) : null;
+  const csv = await invoke("export_csv", {});
+  expect(seen.errors.length === 0, "a command during the session was refused", { errors: seen.errors });
+  return {
+    opened,
+    started,
+    contacts_before: seen.contactsBefore,
+    metrics_before_start: seen.metricsBeforeStart,
+    seconds: seen.seconds,
+    counts: seen.counts,
+    links: seen.links,
+    phases: seen.phases,
+    last_session: seen.lastSession,
+    contacts: seen.contacts,
+    visibility: document.visibilityState,
+    list,
+    detail_seconds: detail ? detail.entry.seconds : null,
+    detail_lines: detail ? detail.metrics.length : null,
+    csv: { file_name: csv.file_name, rows: csv.rows },
+  };
+}
+
+async function order() {
+  const info = {};
+  info.start_without_source = await refusal("start_session", { args: scenario.args });
+  info.end_without_session = await refusal("end_session");
+  info.switch_without_session = await refusal("switch_task", { label: "x" });
+  info.marker_without_session = await refusal("add_marker", { text: "x" });
+  await source();
+  const started = await invoke("start_session", { args: scenario.args });
+  info.started = started;
+  info.second_start = await refusal("start_session", { args: scenario.args });
+  info.source_while_running = await refusal("selftest_source", {
+    parts: scenario.parts,
+    speed: scenario.speed,
+    gapS: 0,
+  });
+  info.replay_while_running = await refusal("open_replay", { path: scenario.parts[0] });
+  const first = await invoke("end_session");
+  const second = await invoke("end_session");
+  info.ended_by = first.ended_by;
+  info.end_twice_same = JSON.stringify(first) === JSON.stringify(second);
+  info.switch_after_end = await refusal("switch_task", { label: "x" });
+  info.read_bad_id = await refusal("read_session", { id: "../x" });
+  info.reveal_bad_id = await refusal("reveal", { id: "../x" });
+  info.raw_file = await refusal("open_replay", { path: scenario.raw_file });
+  return info;
+}
+
+async function replay() {
+  const seen = await watch();
+  const opened = await invoke("open_replay", { path: scenario.path, speed: 20 });
+  seen.asked = true;
+  const started = await invoke("start_session", { args: scenario.args });
+  await seen.ended;
+  const list = await invoke("list_sessions");
+  return {
+    replay: opened,
+    saved: started.saved,
+    folder_name: started.folder_name,
+    seconds: seen.seconds,
+    links: seen.links,
+    last_session: seen.lastSession,
+    list,
+  };
+}
+
+async function crash() {
+  await source();
+  await invoke("start_session", { args: scenario.args });
+  // Never reports: the test ends the app from outside while the session runs.
+  await new Promise(() => {});
+}
+
+async function log() {
+  const list = await invoke("list_sessions");
+  const detail = list.sessions.length ? await invoke("read_session", { id: list.sessions[0].id }) : null;
+  return { list, detail };
+}
+
+const checks = { session, order, replay, crash, log };
+expect(scenario.name in checks, `no scenario named ${scenario.name}`);
+register(scenario.name, checks[scenario.name], LIMIT_MS);

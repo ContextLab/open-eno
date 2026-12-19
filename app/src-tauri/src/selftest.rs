@@ -84,6 +84,7 @@ impl Run {
             Err(_) => PAGES[0],
             Ok(asked) => PAGES
                 .iter()
+                .chain(open_eno_app::commands::SELFTEST_PAGES.iter())
                 .find(|p| **p == asked)
                 .copied()
                 .ok_or_else(|| format!("{asked:?} is not a self-test page"))?,
