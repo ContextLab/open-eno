@@ -33,6 +33,8 @@ async function press(key, count = 1) {
 /** Type a name and press the save button, as a person would. */
 function saveAs(root, name) {
   const input = root.querySelector('[data-role="preset-name"]');
+  // Saving is behind a quiet button: it shows the name field.
+  if (input.offsetParent === null) root.querySelector('[data-role="preset-save-open"]').click();
   input.focus();
   input.value = name;
   fire(input, "input");
@@ -175,6 +177,7 @@ const hexOf = (rgb) =>
     .join("")}`;
 
 const shown = (element) => element.offsetParent !== null;
+const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /** Overlaps and strays among the controls in view, with the window as it is. */
 function layoutOf(root) {
@@ -201,7 +204,9 @@ function layoutOf(root) {
 async function picture(info, name) {
   await sleep(120);
   try {
-    return await invoke("selftest_snapshot", { name });
+    const shot = await invoke("selftest_snapshot", { name });
+    info.pictures = { ...(info.pictures ?? {}), [name]: [shot.width, shot.height, shot.colours] };
+    return shot;
   } catch (error) {
     info.snapshot_errors = [...(info.snapshot_errors ?? []), `${name}: ${error?.message ?? error}`];
     return null;
@@ -214,7 +219,7 @@ const SIZES = [
 ];
 
 /** A control that does nothing while its parent is off is disabled and dimmed. */
-function dependents(info) {
+async function dependents(info) {
   const off = { ...allOn(), melody_on: false, pulse: "off", beat_mode: "off", bed: "none", follow: 0 };
   let settings = off;
   const panel = createSoundPanel(mount(), { kind: "focus", settings: off, onSettings: (next) => (settings = next) });
@@ -226,6 +231,22 @@ function dependents(info) {
   info.dependents_live_with_parent_off = found.filter(
     (c) => !c.disabled || c.getAttribute("aria-disabled") !== "true" || !dimmed(c),
   ).length;
+  // This panel was given no control value: its meter says that it is not running.
+  const idle = root.querySelector('[role="meter"]');
+  info.meter_not_running = [
+    shown(idle),
+    idle.getAttribute("aria-valuenow"),
+    idle.getAttribute("aria-valuetext") === W.meter.off,
+    root.querySelector(".sound-meter-text").textContent === W.meter.off,
+  ];
+  // These settings are no preset's: the list says that they are the person's own.
+  const list = root.querySelector('[data-role="preset"]');
+  info.own_settings_shown_in_the_list = list.value === "" && list.selectedOptions[0].textContent === W.labels.preset_none;
+  for (const button of root.querySelectorAll("[data-more]")) button.click();
+  await picture(info, "panel_parts_off");
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  await picture(info, "panel_parts_off_lower");
+  window.scrollTo(0, 0);
   // Switch each parent on through its own control.
   root.querySelector('[data-setting="melody_on"]').click();
   for (const [name, value] of [["pulse", "soft"], ["beat_mode", "isochronic"], ["bed", "rain"]]) {
@@ -245,7 +266,7 @@ function dependents(info) {
 
 /** Labels, the tab key, every choice, saving, deleting, layout and wording. */
 async function everyControl(info) {
-  dependents(info);
+  await dependents(info);
 
   let settings = allOn();
   let saved = [];
@@ -270,6 +291,17 @@ async function everyControl(info) {
   // The meter of the number being followed.
   const track = root.querySelector('[role="meter"]');
   info.meter_at_0_8 = [shown(track), track.getAttribute("aria-valuenow"), track.firstElementChild.style.left];
+  // It is a bar that is read, not a slider: flat, square-ended, with nothing to take hold of.
+  const bar = getComputedStyle(track);
+  info.meter_shape = {
+    height: parseFloat(bar.height),
+    corner: parseFloat(bar.borderTopLeftRadius),
+    said_at_0_8: track.getAttribute("aria-valuetext"),
+    is_an_input: track.tagName === "INPUT" || track.tabIndex >= 0,
+    widest_part_inside: Math.max(...[...track.children].map((c) => c.getBoundingClientRect().height)) <= parseFloat(bar.height) + 0.5,
+  };
+  panel.set({ control: 0.2 });
+  info.meter_said_at_0_2 = track.getAttribute("aria-valuetext");
   panel.set({ control: null });
   info.meter_with_no_reading = [track.getAttribute("aria-valuenow"), root.querySelector(".sound-meter-text").textContent];
   panel.set({ control: 0.8 });
@@ -291,12 +323,17 @@ async function everyControl(info) {
   }
   // One group's further settings open, then all of them.
   const more = [...root.querySelectorAll("[data-more]")];
+  info.more_button_names = { closed: more.map((b) => b.textContent), open: [] };
   more[0].click();
   info.more_button_after_click = [more[0].getAttribute("aria-expanded"), more[0].textContent];
   window.scrollTo(0, root.querySelector('[data-group="tone"]').getBoundingClientRect().top + window.scrollY - 16);
   await picture(info, "panel_1400_more_open");
   window.scrollTo(0, 0);
   for (const button of more.slice(1)) button.click();
+  info.more_button_names.open = more.map((b) => b.textContent);
+  info.more_buttons_named_for_their_group = more.every(
+    (b) => W.more[b.dataset.more].includes(b.textContent) && b.getAttribute("aria-expanded") === "true",
+  );
   for (const [width, height] of [...SIZES].reverse()) {
     await invoke("selftest_resize", { width, height });
     await sleep(350);
@@ -304,6 +341,66 @@ async function everyControl(info) {
   }
   await invoke("selftest_resize", { width: 1280, height: 800 });
   await sleep(350);
+
+  // Saving is a second step: a quiet button shows the name field, and a name enables Save.
+  const role = (name) => root.querySelector(`[data-role="${name}"]`);
+  info.save_form_hidden_at_first = !shown(role("preset-name")) && shown(role("preset-save-open"));
+  role("preset-save-open").click();
+  info.save_disabled_while_empty = shown(role("preset-name")) && role("preset-save").disabled;
+  info.save_looks_secondary_while_empty = hexOf(getComputedStyle(role("preset-save")).backgroundColor) !== token("--cobalt");
+  info.save_hint_tied_to_the_name =
+    document.getElementById(role("preset-name").getAttribute("aria-describedby"))?.textContent === W.save_hint;
+  role("preset-name").value = "My eve";
+  fire(role("preset-name"), "input");
+  info.save_enabled_with_a_name = !role("preset-save").disabled && hexOf(getComputedStyle(role("preset-save")).backgroundColor) === token("--cobalt");
+  const fontOf = (element) => getComputedStyle(element).font;
+  const deskLabels = [...root.querySelectorAll(".sound-desk label")].filter(shown).filter((l) => !l.closest(".sound-field-switch"));
+  info.desk_labels = deskLabels.map((l) => l.textContent);
+  info.desk_labels_in_one_style = deskLabels.length === 3 && deskLabels.every((l) => fontOf(l) === fontOf(deskLabels[0]));
+  await picture(info, "panel_save_as");
+  role("preset-save-cancel").click();
+  info.save_form_hidden_after_cancel = !shown(role("preset-name")) && role("preset-name").value === "";
+
+  // The volume's caution sits directly under its slider and is tied to it; mute is a row like
+  // every other switch: its label at the left edge, its switch at the right edge.
+  const volumeSlider = root.querySelector('[data-setting="volume"]');
+  const caution = document.getElementById(volumeSlider.getAttribute("aria-describedby"));
+  info.volume_note_tied_and_under_the_slider =
+    caution?.textContent === W.volume_note && volumeSlider.nextElementSibling === caution;
+  const edges = (name) => {
+    const input = root.querySelector(`[data-setting="${name}"]`);
+    const row = input.closest(".sound-field-switch").getBoundingClientRect();
+    const label = root.querySelector(`label[for="${input.id}"]`).getBoundingClientRect();
+    const box = input.getBoundingClientRect();
+    return [Math.round(label.left - row.left), Math.round(row.right - box.right)];
+  };
+  info.switch_rows_label_left_switch_right = { muted: edges("muted"), melody_on: edges("melody_on") };
+
+  // One rule for sliders: a value with its unit, or the names of the two ends, never neither;
+  // and the two ends are in what a screen reader says.
+  const sliders = controlsOf(root).filter((c) => c.type === "range");
+  const rowOf = (c) => c.closest(".sound-field");
+  info.sliders = sliders.length;
+  info.sliders_with_neither_value_nor_ends = sliders.filter((c) => !rowOf(c).querySelector("output") && !rowOf(c).querySelector(".sound-ends")).length;
+  info.sliders_with_both = sliders.filter((c) => rowOf(c).querySelector("output") && rowOf(c).querySelector(".sound-ends")).length;
+  const withEnds = sliders.filter((c) => rowOf(c).querySelector(".sound-ends"));
+  info.sliders_with_ends = withEnds.length;
+  info.sliders_whose_ends_are_not_spoken = withEnds.filter((c) => {
+    const said = c.getAttribute("aria-valuetext") ?? "";
+    return [...rowOf(c).querySelectorAll(".sound-ends span")].some((span) => !said.includes(span.textContent));
+  }).length;
+  info.tone_said = root.querySelector('[data-setting="tone"]').getAttribute("aria-valuetext");
+
+  // The unfilled part of a slider's track against the two grounds, from the tokens.
+  info.slider_track_contrast = {
+    track: token("--slider-track"),
+    on_navy: contrast(token("--slider-track"), token("--navy")),
+    on_navy_2: contrast(token("--slider-track"), token("--navy-2")),
+  };
+  // Rules for high-contrast mode exist (the mode itself cannot be switched on in this web view).
+  const sheet = [...document.styleSheets].find((s) => s.href?.endsWith("sound-panel.css"));
+  const forced = [...sheet.cssRules].filter((r) => r.media?.mediaText.includes("forced-colors"));
+  info.forced_colors_rules = forced.reduce((n, r) => n + r.cssRules.length, 0);
 
   // Saving, and the two refusals, through the name box and the button.
   info.status_after_save = saveAs(root, "  My evening  ");
@@ -319,14 +416,23 @@ async function everyControl(info) {
   }
   info.shipped_name_refused =
     info.status_after_shipped_name === W.shipped_name_taken && threw === W.shipped_name_taken && savedCalls === callsBefore;
-  info.status_after_empty_name = saveAs(root, "   ");
-  info.empty_name_refused = info.status_after_empty_name === W.name_length && savedCalls === callsBefore;
+  // An empty name cannot be sent at all: Save is disabled, and the function behind it refuses.
+  saveAs(root, "   ");
+  info.save_disabled_for_a_name_of_spaces = role("preset-save").disabled;
+  let emptyThrew = "";
+  try {
+    savePreset(saved, "   ", settings);
+  } catch (error) {
+    emptyThrew = error.message;
+  }
+  info.status_after_empty_name = emptyThrew;
+  info.empty_name_refused = info.save_disabled_for_a_name_of_spaces && emptyThrew === W.name_length && savedCalls === callsBefore;
 
   // Deleting asks first: the button only opens the question.
-  const role = (name) => root.querySelector(`[data-role="${name}"]`);
   saveAs(root, "To delete");
   const before = saved.length;
   role("preset-delete").click();
+  await picture(info, "panel_delete_confirm");
   info.delete_asked_first = saved.length === before && shown(role("preset-delete-confirm")) && !shown(role("preset-delete"));
   role("preset-delete-cancel").click();
   info.delete_cancel_kept = saved.length === before && !shown(role("preset-delete-confirm")) && shown(role("preset-delete"));
@@ -380,7 +486,6 @@ async function everyControl(info) {
   info.controls_with_their_own_tab_order = controls.filter((c) => c.hasAttribute("tabindex")).length;
 
   // The edges of the fields against what they stand on, from the tokens.
-  const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   info.field_edge_contrast = {
     edge: token("--field-edge"),
     on_navy: contrast(token("--field-edge"), token("--navy")),

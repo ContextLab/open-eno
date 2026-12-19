@@ -61,7 +61,7 @@ native form control for each, with a visible label.
 |Group|Choices|
 |-|-|
 |Head|Session kind (focus or meditation)|
-|Desk, always in view|A preset, saving the settings under a name, deleting one of your own (asked twice); volume (0 to 1, gain `v^1.5`, default 0.4) and mute|
+|Desk, always in view|A preset, a "Save as…" button that shows a name field, deleting one of your own (asked twice); volume (0 to 1, gain `v^1.5`, default 0.4) with its caution under it, and mute on a row of its own|
 |Tone|Palette (warm, glass, organ, bowls, and `pulse`, shown as Reed), tone, reverb; behind the button: key, scale (seven), pad register, time between chords (8 to 60 s), width|
 |Melody|Melody on or off, density; behind the button: register|
 |Pulse|Off or soft, tempo (50 to 120); behind the button: level|
@@ -69,14 +69,29 @@ native form control for each, with a visible label.
 |Background|None, white, pink, brown, rain, ocean; level|
 |Following|How strongly the sound follows (0 to 1), a meter of the number being followed; behind the button: five tick boxes (brightness, melody density, width, beat frequency, background level)|
 
-Each group shows its main controls; a button ("More settings") opens the rest. A control that
-does nothing at the moment is disabled and dimmed: the melody's density and register with the
-melody off, tempo and level with the pulse off, frequency and level with the beat off, the
-level with no background, the five boxes with following at zero. Sliders with a unit show it
-(seconds, beats a minute, Hz, and per cent for the volume); the others name their two ends
-(darker and brighter, dry and spacious). The meter appears once the panel is given the control
-value (`set({ control })`): an amber point between "below baseline" and "above baseline", or
-the words "No reading yet".
+Each group shows its main controls; a button named for the group ("More tone settings",
+then "Fewer tone settings") opens the rest. A control that does nothing at the moment is
+disabled and dimmed: the melody's density and register with the melody off, tempo and level
+with the pulse off, frequency and level with the beat off, the level with no background, the
+five boxes with following at zero.
+
+One rule for sliders: one with a physical unit shows its value (seconds, beats a minute, Hz,
+and per cent for the volume); one without names its two ends (darker and brighter, dry and
+spacious) and says them to a screen reader in its value text ("60 % from Darker to Brighter").
+No slider has both, and none has neither.
+
+Saving is a second step. "Save as…" shows the name field with a hint; Save is disabled, and
+not drawn as the main button, until a name is typed; Cancel puts the field away. When the
+settings are no preset's, the list reads "Your own settings, not saved".
+
+The meter of the number being followed is read, not moved: a flat bar with a mark in the
+middle for the baseline, filled in amber from that mark to the value, with `role="meter"` and
+the words "Below baseline", "At baseline" or "Above baseline" as its value text. Before the
+panel is given a control value (`set({ control })`) it reads "Not running. It shows while a
+session plays."; with a value of `null`, "No reading yet".
+
+In high-contrast mode (`forced-colors`) the switches, the sliders and the meter are drawn with
+the system's colours.
 
 A binaural beat gives each ear a slightly different tone and needs headphones. An isochronic
 beat makes the level of one tone rise and fall and also works on speakers.
@@ -262,17 +277,20 @@ Twenty minutes rendered in about 15 s: at most 2 chords and 10 notes sounding at
 ### The panel and the presets
 
 The real panel was mounted on the page with a real engine behind it. With everything switched
-on and every group open it has 37 controls in view (23 as it opens, 14 behind the buttons).
+on and every group open it has 36 controls in view (22 as it opens; the name field, Save and
+Cancel show only after "Save as…").
 None lacked a visible label, none had a tab order of its own, none overlapped another or left
-the panel. The Tab key, pressed 37 times, visited the 37 controls in their order on the page,
+the panel. The Tab key, pressed 36 times, visited the 36 controls in their order on the page,
 and Shift-Tab went back one. Each of the 20 settings, the five follow boxes, the session kind,
 the volume and the mute switch reported a new value when its control was moved. The right-arrow
 key on the tone slider gave a rendered brightness of 0.60982 against 0.6 untouched. Choosing
 Glass study set the palette to glass, left the volume at 0.4 and called the volume callback 0
 times. A saved preset read back equal; a shipped name and an empty name were refused; seven
 kinds of unreadable file gave an empty list; three damaged presets rendered finite, with peaks
-of 0.150 to 0.202. All 122 texts shown were strings of `WORDS.sound`, numbers with one of its
-units, or the name typed.
+of 0.150 to 0.202. All 125 texts shown were strings of `WORDS.sound`, numbers with one of its
+units, or the name typed. Of the 12 sliders, 4 show a value and 8 name their ends, and each
+of the 8 says its ends in its value text. The unfilled track of a slider (`--slider-track`) has
+a contrast of 5.91 against `--navy` and 4.94 against `--navy-2`.
 
 With every parent off, all 12 dependent controls were disabled, marked `aria-disabled` and
 dimmed; switched on through their own controls, none was. The delete button only opened a
@@ -334,6 +352,9 @@ The peaks of those files were between 0.074 and 0.109.
 ## Not shown
 
 - Nobody has listened yet. Every statement here comes from measured samples, not from an ear.
+- The `forced-colors` rules were written and counted, not seen: the mode could not be switched
+  on in the test's web view. No screen reader was run; the names and value texts were read from
+  the page.
 - The owner has not seen the redesigned panel; its pictures were looked at by the builder
   only. The panel was not tried with a screen reader.
 - Other Macs, Intel Macs, other macOS versions and other output devices (sample rates other

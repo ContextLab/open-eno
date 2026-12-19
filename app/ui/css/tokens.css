@@ -29,6 +29,8 @@
   --amber: #f2b33d;
   /* The edge of a field: at least 3 to 1 against --navy and --navy-2. */
   --field-edge: #6876a0;
+  /* The unfilled part of a slider's track: at least 3 to 1 against --navy, --navy-2 and --navy-3. */
+  --slider-track: #8794bd;
   /* Spacing and corner radii. */
   --space-1: 4px;
   --space-2: 8px;

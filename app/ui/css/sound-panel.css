@@ -120,8 +120,8 @@
     to right,
     var(--cobalt-light) 0,
     var(--cobalt-light) var(--fill, 50%),
-    var(--field-edge) var(--fill, 50%),
-    var(--field-edge) 100%
+    var(--slider-track) var(--fill, 50%),
+    var(--slider-track) 100%
   );
 }
 
@@ -265,29 +265,42 @@
   margin-top: 0;
 }
 
-.sound-preset {
-  grid-template-columns: auto minmax(0, 1fr);
-}
-
-.sound-preset label,
-.sound-volume label {
+.sound-desk-label {
+  display: block;
   color: var(--text);
   font: 600 17px/1.2 var(--font-display);
 }
 
+.sound-preset-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.sound-preset-row select {
+  flex: 1;
+}
+
 .sound-save {
   margin-top: var(--space-4);
-  font-size: 14px;
 }
 
 .sound-save-row {
   display: flex;
   gap: var(--space-2);
-  margin-top: var(--space-1);
+  margin-top: var(--space-2);
 }
 
 .sound-save-row input {
   flex: 1;
+}
+
+.sound-save .sound-note {
+  margin-top: var(--space-3);
+}
+
+.sound-meter-text:empty {
+  display: none;
 }
 
 .sound-confirm {
@@ -312,8 +325,9 @@
 }
 
 .sound-desk-level .sound-field-switch {
-  justify-content: flex-start;
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--navy-3);
 }
 
 .sound-note {
@@ -378,7 +392,8 @@
   accent-color: var(--cobalt-light);
 }
 
-/* The meter: where the number being followed stands between its two ends. */
+/* The meter: read, not moved. A flat bar with a mark in the middle for the baseline, filled
+   in amber from that mark to where the number stands. No thumb, no rounded track. */
 
 .sound-meter {
   margin-top: var(--space-4);
@@ -390,10 +405,10 @@
 
 .sound-meter-track {
   position: relative;
-  height: 4px;
-  margin: var(--space-3) 7px var(--space-2);
-  border-radius: 2px;
-  background: var(--field-edge);
+  height: 10px;
+  margin: var(--space-2) 0 var(--space-1);
+  border-radius: 1px;
+  background: var(--navy-3);
 }
 
 .sound-meter-track::before {
@@ -401,28 +416,43 @@
   content: "";
   position: absolute;
   left: 50%;
-  top: -4px;
+  top: -3px;
   width: 1px;
-  height: 12px;
-  background: var(--text-3);
+  height: 16px;
+  background: var(--text);
 }
 
-.sound-meter-dot {
+.sound-meter-fill {
   position: absolute;
-  top: 50%;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
+  top: 0;
+  height: 100%;
   background: var(--amber);
-  transform: translate(-50%, -50%);
+  opacity: 0.55;
+  transition: left 0.9s linear, width 0.9s linear;
+}
+
+.sound-meter-mark {
+  position: absolute;
+  top: 0;
+  width: 3px;
+  height: 100%;
+  margin-left: -1px;
+  background: var(--amber);
   transition: left 0.9s linear;
 }
 
-.sound-meter.is-empty .sound-meter-dot {
+.sound-meter.is-empty .sound-meter-mark,
+.sound-meter.is-empty .sound-meter-fill {
   display: none;
 }
 
+.sound-meter.is-off .sound-meter-track,
+.sound-meter.is-off .sound-ends {
+  opacity: 0.45;
+}
+
 .sound-meter-text {
+  margin-top: var(--space-1);
   color: var(--text-3);
   font-size: 13px;
 }
@@ -430,8 +460,79 @@
 @media (prefers-reduced-motion: reduce) {
   .sound-switch,
   .sound-switch::after,
-  .sound-meter-dot {
+  .sound-meter-mark,
+  .sound-meter-fill {
     transition: none;
+  }
+}
+
+/* High-contrast mode replaces backgrounds with the system's colours, which would leave the
+   switch, the sliders and the meter with nothing to see. They are drawn with system colours. */
+
+@media (forced-colors: active) {
+  .sound-switch {
+    border-color: ButtonText;
+    background: ButtonFace;
+    forced-color-adjust: none;
+  }
+
+  .sound-switch::after {
+    background: ButtonText;
+  }
+
+  .sound-switch:checked {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  .sound-switch:checked::after {
+    background: HighlightText;
+  }
+
+  .sound-panel input[type="range"] {
+    forced-color-adjust: none;
+  }
+
+  .sound-panel input[type="range"]::-webkit-slider-runnable-track {
+    background: linear-gradient(to right, Highlight 0, Highlight var(--fill, 50%), ButtonText var(--fill, 50%), ButtonText 100%);
+  }
+
+  .sound-panel input[type="range"]::-webkit-slider-thumb {
+    border: 2px solid ButtonText;
+    background: ButtonFace;
+  }
+
+  .sound-meter-track {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+
+  .sound-meter-track::before {
+    background: CanvasText;
+  }
+
+  .sound-meter-fill,
+  .sound-meter-mark {
+    background: Highlight;
+    opacity: 1;
+  }
+
+  .sound-panel button,
+  .sound-panel select,
+  .sound-panel input[type="text"] {
+    border-color: ButtonText;
+  }
+
+  .sound-panel :disabled,
+  .is-off {
+    opacity: 1;
+    color: GrayText;
+  }
+
+  .sound-desk,
+  .sound-group {
+    border: 1px solid CanvasText;
   }
 }
 

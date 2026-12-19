@@ -732,3 +732,66 @@ fn a_full_pool_of_chords_makes_the_next_chord_wait_without_a_click() {
     );
     assert!(p["peak"].as_f64().unwrap() > 0.01);
 }
+
+/// The refinements of the panel: the buttons say which group they open, saving is a second
+/// step, the caution sits with the volume, every slider shows a value or its two ends, and the
+/// meter is a bar that is read.
+#[test]
+fn the_panel_names_its_buttons_keeps_saving_quiet_and_shows_a_meter_that_is_read() {
+    let p = &front().result("sound_panel")["info"];
+    let names = &p["more_button_names"];
+    assert_eq!(
+        names["closed"],
+        serde_json::json!([
+            "More tone settings",
+            "More melody settings",
+            "More pulse settings",
+            "More beat settings",
+            "More following settings"
+        ]),
+        "{names}"
+    );
+    assert_eq!(names["open"][0], "Fewer tone settings", "{names}");
+    assert_eq!(p["more_buttons_named_for_their_group"], true);
+    // The volume's caution and the mute row.
+    assert_eq!(p["volume_note_tied_and_under_the_slider"], true);
+    let rows = &p["switch_rows_label_left_switch_right"];
+    assert_eq!(rows["muted"], rows["melody_on"], "{rows}");
+    assert_eq!(rows["muted"], serde_json::json!([0, 0]), "{rows}");
+    // Saving.
+    assert_eq!(p["save_form_hidden_at_first"], true);
+    assert_eq!(p["save_disabled_while_empty"], true);
+    assert_eq!(p["save_looks_secondary_while_empty"], true);
+    assert_eq!(p["save_hint_tied_to_the_name"], true);
+    assert_eq!(p["save_enabled_with_a_name"], true);
+    assert_eq!(p["save_form_hidden_after_cancel"], true);
+    assert_eq!(p["save_disabled_for_a_name_of_spaces"], true);
+    assert_eq!(p["desk_labels_in_one_style"], true, "{}", p["desk_labels"]);
+    assert_eq!(p["own_settings_shown_in_the_list"], true);
+    // Sliders: a value or two named ends, never neither and never both; the ends are spoken.
+    assert!(p["sliders"].as_u64().unwrap() >= 10, "{}", p["sliders"]);
+    assert_eq!(p["sliders_with_neither_value_nor_ends"], 0);
+    assert_eq!(p["sliders_with_both"], 0);
+    assert!(p["sliders_with_ends"].as_u64().unwrap() >= 3);
+    assert_eq!(p["sliders_whose_ends_are_not_spoken"], 0);
+    // The unfilled track of a slider against both grounds.
+    let track = &p["slider_track_contrast"];
+    assert!(track["on_navy"].as_f64().unwrap() >= 3.0, "{track}");
+    assert!(track["on_navy_2"].as_f64().unwrap() >= 3.0, "{track}");
+    assert!(p["forced_colors_rules"].as_u64().unwrap() >= 8);
+    // The meter: a flat bar, not a control, that says where the number stands or that it is off.
+    let shape = &p["meter_shape"];
+    assert_eq!(shape["is_an_input"], false, "{shape}");
+    assert!(shape["corner"].as_f64().unwrap() <= 1.0, "{shape}");
+    assert_eq!(shape["widest_part_inside"], true, "{shape}");
+    assert_eq!(shape["said_at_0_8"], "Above baseline");
+    assert_eq!(p["meter_said_at_0_2"], "Below baseline");
+    assert_eq!(
+        p["meter_not_running"],
+        serde_json::json!([true, null, true, true])
+    );
+    let pictures = p["pictures"].as_object().unwrap();
+    for name in ["panel_parts_off", "panel_save_as", "panel_delete_confirm"] {
+        assert!(pictures.contains_key(name), "{name}");
+    }
+}

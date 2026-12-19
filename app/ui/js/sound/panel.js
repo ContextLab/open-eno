@@ -165,18 +165,27 @@ export function createSoundPanel(
     input.addEventListener("input", () => {
       current = normalise({ ...current, [name]: Number(input.value) }, kind);
       fill(input);
+      describe();
       if (output) output.textContent = format(current[name]);
       changed();
     });
+    const ends = W.ends[name];
+    // One rule: a slider with a physical unit shows its value; one without names its two
+    // ends, and says so to a screen reader through its value text.
+    const describe = () => {
+      if (!ends) return;
+      const share = (current[name] - range.min) / (range.max - range.min);
+      input.setAttribute("aria-valuetext", `${percent(share)} ${W.scale_from} ${ends[0]} ${W.scale_to} ${ends[1]}`);
+    };
     writers.push(() => {
       input.value = String(current[name]);
       fill(input);
+      describe();
       if (output) output.textContent = format(current[name]);
     });
     const head = el("div", { class: "sound-field-head" }, [el("label", { for: id, text: W.labels[name] })]);
     if (output) head.append(output);
     const children = [head, input];
-    const ends = W.ends[name];
     if (ends) {
       children.push(
         el("div", { class: "sound-ends", "aria-hidden": "true" }, [el("span", { text: ends[0] }), el("span", { text: ends[1] })]),
@@ -238,7 +247,38 @@ export function createSoundPanel(
   const nameId = `${prefix}-preset-name`;
   const nameInput = el("input", { id: nameId, type: "text", maxLength: 40, autocomplete: "off" });
   nameInput.setAttribute("data-role", "preset-name");
-  const saveButton = el("button", { type: "button", text: W.labels.save, "data-role": "preset-save" });
+  const hintId = `${prefix}-preset-hint`;
+  nameInput.setAttribute("aria-describedby", hintId);
+  const saveButton = el("button", { type: "button", text: W.labels.save, "data-role": "preset-save", disabled: true });
+  const openButton = el("button", { type: "button", class: "sound-quiet", text: W.labels.save_open, "data-role": "preset-save-open" });
+  openButton.setAttribute("aria-expanded", "false");
+  const cancelButton = el("button", { type: "button", class: "sound-quiet", text: W.labels.save_cancel, "data-role": "preset-save-cancel" });
+  const saveForm = el("div", { class: "sound-save", hidden: true }, [
+    el("label", { class: "sound-desk-label", for: nameId, text: W.labels.save_name }),
+    el("div", { class: "sound-save-row" }, [nameInput, saveButton, cancelButton]),
+    el("p", { class: "sound-note", id: hintId, text: W.save_hint }),
+  ]);
+  /** Saving is a second step: the quiet button shows the name field, and a name enables Save. */
+  const showSave = (open) => {
+    saveForm.hidden = !open;
+    openButton.hidden = open;
+    openButton.setAttribute("aria-expanded", String(open));
+    if (!open) nameInput.value = "";
+    saveButton.disabled = nameInput.value.trim() === "";
+  };
+  openButton.addEventListener("click", () => {
+    presetStatus.textContent = "";
+    showSave(true);
+    nameInput.focus();
+  });
+  cancelButton.addEventListener("click", () => {
+    showSave(false);
+    openButton.focus();
+  });
+  nameInput.addEventListener("input", () => (saveButton.disabled = nameInput.value.trim() === ""));
+  nameInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !saveButton.disabled) saveButton.click();
+  });
   const deleteButton = el("button", { type: "button", class: "sound-quiet", text: W.labels.delete, "data-role": "preset-delete" });
   const confirmButton = el("button", { type: "button", class: "sound-danger", text: W.labels.delete_confirm, "data-role": "preset-delete-confirm" });
   const keepButton = el("button", { type: "button", class: "sound-quiet", text: W.labels.delete_cancel, "data-role": "preset-delete-cancel" });
@@ -281,7 +321,7 @@ export function createSoundPanel(
       return;
     }
     const kept = own.at(-1);
-    nameInput.value = "";
+    showSave(false);
     fillPresets(kept.id);
     presetStatus.textContent = W.preset_saved;
     onSaved?.(own);
@@ -290,6 +330,7 @@ export function createSoundPanel(
   deleteButton.addEventListener("click", () => {
     if (!isOwn(presetSelect.value)) return;
     presetStatus.textContent = "";
+    showSave(false);
     deleteButton.hidden = true;
     confirmRow.hidden = false;
     keepButton.focus();
@@ -311,6 +352,8 @@ export function createSoundPanel(
   const volumeInput = el("input", { id: volumeId, type: "range", min: 0, max: 1, step: 0.01 });
   volumeInput.setAttribute("data-setting", "volume");
   const volumeOutput = el("output", { for: volumeId });
+  const volumeNoteId = `${prefix}-volume-note`;
+  volumeInput.setAttribute("aria-describedby", volumeNoteId);
   const showVolume = (v) => {
     volumeInput.value = String(v);
     fill(volumeInput);
@@ -326,50 +369,55 @@ export function createSoundPanel(
 
   const desk = el("div", { class: "sound-desk" }, [
     el("div", { class: "sound-desk-preset" }, [
-      el("div", { class: "sound-field sound-field-list sound-preset" }, [
-        el("label", { for: presetId, text: W.labels.preset }),
-        presetSelect,
-      ]),
-      el("div", { class: "sound-save" }, [
-        el("label", { for: nameId, text: W.labels.save_name }),
-        el("div", { class: "sound-save-row" }, [nameInput, saveButton, deleteButton]),
-      ]),
+      el("label", { class: "sound-desk-label", for: presetId, text: W.labels.preset }),
+      el("div", { class: "sound-preset-row" }, [presetSelect, openButton, deleteButton]),
+      saveForm,
       confirmRow,
       presetStatus,
     ]),
     el("div", { class: "sound-desk-level" }, [
       el("div", { class: "sound-field sound-field-slider sound-volume" }, [
-        el("div", { class: "sound-field-head" }, [el("label", { for: volumeId, text: W.labels.volume }), volumeOutput]),
+        el("div", { class: "sound-field-head" }, [
+          el("label", { class: "sound-desk-label", for: volumeId, text: W.labels.volume }),
+          volumeOutput,
+        ]),
         volumeInput,
+        el("p", { class: "sound-note", id: volumeNoteId, text: W.volume_note }),
       ]),
       mute.row,
-      el("p", { class: "sound-note", text: W.volume_note }),
     ]),
   ]);
 
-  // The meter: the value the sound is following, shown once the engine reports one.
-  const meterDot = el("span", { class: "sound-meter-dot" });
-  const meterTrack = el("div", { class: "sound-meter-track", role: "meter", "aria-label": W.meter.label }, [meterDot]);
+  // The meter: the value the sound is following. It is read, not moved: a bar with a mark in
+  // the middle for the baseline, filled from that mark to the value. Before the engine reports
+  // anything it says that it is not running.
+  const meterMark = el("span", { class: "sound-meter-mark" });
+  const meterFill = el("span", { class: "sound-meter-fill" });
+  const meterTrack = el("div", { class: "sound-meter-track", role: "meter", "aria-label": W.meter.label }, [meterMark, meterFill]);
   meterTrack.setAttribute("aria-valuemin", "0");
   meterTrack.setAttribute("aria-valuemax", "1");
   const meterText = el("p", { class: "sound-meter-text" });
-  const meter = el("div", { class: "sound-meter", hidden: true }, [
+  const meter = el("div", { class: "sound-meter is-off" }, [
     el("p", { class: "sound-meter-label", text: W.meter.label }),
     meterTrack,
     el("div", { class: "sound-ends", "aria-hidden": "true" }, [el("span", { text: W.meter.ends[0] }), el("span", { text: W.meter.ends[1] })]),
     meterText,
   ]);
   const showControl = (value) => {
-    if (value === undefined) return;
-    meter.hidden = false;
+    const running = value !== undefined;
     const reading = typeof value === "number" && Number.isFinite(value);
     const held = reading ? Math.max(0, Math.min(1, value)) : 0.5;
+    meter.classList.toggle("is-off", !running);
     meter.classList.toggle("is-empty", !reading);
-    meterDot.style.left = `${held * 100}%`;
+    meterMark.style.left = `${held * 100}%`;
+    meterFill.style.left = `${Math.min(held, 0.5) * 100}%`;
+    meterFill.style.width = `${Math.abs(held - 0.5) * 100}%`;
     if (reading) meterTrack.setAttribute("aria-valuenow", held.toFixed(2));
     else meterTrack.removeAttribute("aria-valuenow");
-    meterTrack.setAttribute("aria-valuetext", reading ? percent(held) : W.meter.none);
-    meterText.textContent = reading ? "" : W.meter.none;
+    const words = !running ? W.meter.off : !reading ? W.meter.none : held > 0.52 ? W.meter.above : held < 0.48 ? W.meter.below : W.meter.at;
+    meterTrack.setAttribute("aria-valuetext", words);
+    // The two ends are written under the bar; the words below it are for when there is no value.
+    meterText.textContent = reading ? "" : words;
   };
 
   // The groups.
@@ -385,14 +433,14 @@ export function createSoundPanel(
     if (extra.length) {
       const extraId = `${prefix}-more-${name}`;
       const box = el("div", { class: "sound-more", id: extraId, hidden: true }, extra);
-      const button = el("button", { type: "button", class: "sound-more-button", text: W.more_show, "data-more": name });
+      const button = el("button", { type: "button", class: "sound-more-button", text: W.more[name][0], "data-more": name });
       button.setAttribute("aria-expanded", "false");
       button.setAttribute("aria-controls", extraId);
       button.addEventListener("click", () => {
         const open = box.hidden;
         box.hidden = !open;
         button.setAttribute("aria-expanded", String(open));
-        button.textContent = open ? W.more_hide : W.more_show;
+        button.textContent = W.more[name][open ? 1 : 0];
       });
       children.push(button, box);
     }
