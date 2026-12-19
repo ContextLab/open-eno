@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use open_eno::analysis::pipeline::Metrics;
 use open_eno::analysis::state::SessionKind;
 use open_eno::record::{Marker, Meta};
 use serde::{Deserialize, Serialize};
@@ -48,13 +49,19 @@ pub const MAX_MARKERS: usize = 100_000;
 /// The largest `session.json`, `meta.json` or `markers.jsonl` the Log reads: 4 MiB. The
 /// app's own are a few kilobytes.
 const MAX_SMALL_FILE: u64 = 4 * 1024 * 1024;
-/// The largest `metrics.jsonl` the Log reads: 256 MiB. The app writes about 4.4 MB an hour.
+/// The largest `metrics.jsonl` the Log reads: 256 MiB. [`MAX_LINES`] lines of 1.9 kB, the
+/// longest the engine wrote in this crate's tests, are 164 MB; the limit is that and a
+/// margin of a half.
 const MAX_METRICS_FILE: u64 = 256 * 1024 * 1024;
-/// The longest line of `metrics.jsonl` the Log reads: 64 KiB. The app's lines are about
-/// 1.2 kB.
-pub const MAX_LINE_BYTES: usize = 64 * 1024;
-/// The most lines of `metrics.jsonl` the Log reads: one for each second of [`MAX_SESSION_S`].
-const MAX_LINES: usize = 7 * 86_400;
+/// The longest line of `metrics.jsonl` the Log reads: 8 KiB. The longest line the engine
+/// wrote in this crate's tests is 1860 bytes (a line with band powers, area values, the
+/// baseline and sensor links has the most in it); the limit is about four times that.
+pub const MAX_LINE_BYTES: usize = 8 * 1024;
+/// The most lines of `metrics.jsonl` the Log reads: 86 400, one for each second of 24 hours
+/// of signal. (A session may be longer than that on its timeline, by its gaps, which have no
+/// lines.) This bounds what is held of one session: each line kept is exactly a line of the
+/// analysis, so at most this many of at most [`MAX_LINE_BYTES`] each.
+pub const MAX_LINES: usize = 86_400;
 /// The latest start the Log reads: the year 3000, in seconds since 1970.
 const MAX_STARTED_UNIX: f64 = 32_503_680_000.0;
 
@@ -262,8 +269,13 @@ fn check_session(folder: &Path, name: &str, session: &SessionFile) -> Result<(),
 ///
 /// The file is read one line at a time and each line is checked as it is read, so what is
 /// held at once is one line of text (at most [`MAX_LINE_BYTES`]) and the lines accepted so
-/// far (at most [`MAX_LINES`]); reading stops at the first line that cannot be used. A last
-/// line that is not JSON (cut short by a crash) is left out; any other is refused.
+/// far (at most [`MAX_LINES`]); reading stops at the first line that cannot be used.
+///
+/// A line is accepted only if it reads as the library's own line of the analysis
+/// ([`Metrics`]) and holds nothing else: written out again, the line read must be the same
+/// JSON, so a key the analysis does not write, at any depth, refuses the line. What is kept
+/// of a line is therefore what the analysis itself could have written. A last line that is
+/// not JSON at all (cut short by a crash) is left out; any other is refused.
 fn checked_lines(folder: &Path, name: &str) -> Result<Vec<Value>, String> {
     let what = format!("The file {METRICS_FILE}");
     let file = open_plain(&folder.join(METRICS_FILE), &what, name, MAX_METRICS_FILE)?
@@ -309,22 +321,27 @@ fn checked_lines(folder: &Path, name: &str) -> Result<Vec<Value>, String> {
             continue;
         };
         if lines.len() == MAX_LINES {
-            return Err(refused(
-                "it has more lines than a session of 7 days has seconds".to_string(),
-            ));
+            return Err(refused(format!(
+                "it has more lines than the Log reads ({MAX_LINES}, the seconds of 24 hours)"
+            )));
         }
-        let second = line
-            .as_object()
-            .and_then(|object| object.get("second"))
-            .and_then(Value::as_u64);
-        match second {
-            Some(second) if second > last && second as f64 <= MAX_SESSION_S => last = second,
-            _ => {
-                return Err(refused(format!(
-                    "the second of line {number} is not in order or is out of range"
-                )))
-            }
+        // Read from the text, so that a key given twice is refused too.
+        let Ok(typed) = serde_json::from_slice::<Metrics>(&row) else {
+            return Err(refused(format!(
+                "line {number} is not a line of the analysis"
+            )));
+        };
+        if serde_json::to_value(&typed).ok().as_ref() != Some(&line) {
+            return Err(refused(format!(
+                "line {number} holds something that is not part of a line of the analysis"
+            )));
         }
+        if typed.second <= last || typed.second as f64 > MAX_SESSION_S {
+            return Err(refused(format!(
+                "the second of line {number} is not in order or is out of range"
+            )));
+        }
+        last = typed.second;
         lines.push(line);
     }
     Ok(lines)
@@ -583,32 +600,29 @@ const FORMULA_STARTS: [char; 8] = [
 /// A CSV field of text a person typed or a file supplied (a task label, a session's name).
 ///
 /// A spreadsheet may take a cell that begins with `=`, `+`, `-` or `@` as a formula to run,
-/// and some split a field again at commas, semicolons or tabs. So:
+/// and some split a field again at commas, semicolons or tabs. The rule, in one sentence:
+/// every control character (tab, carriage return and line feed among them) becomes a space;
+/// then a single quote is put before any of `=`, `+`, `-`, `@` and their full-width forms
+/// that is the first character of the field or of a piece after a comma or a semicolon,
+/// not counting white space and double quotes in front of it; then the field is put in
+/// quotes with the quotes inside it doubled.
 ///
-/// 1. Tabs, carriage returns and line feeds become single spaces.
-/// 2. A single quote, which a spreadsheet shows as text, is put in front of `=`, `+`, `-`,
-///    `@` or a full-width form of one, wherever it is the first character that is not a
-///    space of the text, or of a piece of the text after a comma or a semicolon. A hyphen
-///    inside a word (`deep-work`) is none of these and stays as typed.
-/// 3. The field is always put in quotes, with quotes inside it doubled.
-///
-/// Numbers the app formats itself are not text and do not pass through here: a negative
-/// number stays a number.
+/// A spreadsheet shows a cell that begins with a single quote as text. An ordinary label
+/// such as `deep-work` is unchanged; in `a, -b` the piece after the comma gets the quote:
+/// `a, '-b`. Numbers the app formats itself are not text and do not pass through here: a
+/// negative number stays a number.
 pub fn csv_text(text: &str) -> String {
     let mut field = String::with_capacity(text.len() + 2);
     field.push('"');
-    // Whether nothing but spaces has come since the start or the last comma or semicolon.
+    // Whether only white space and double quotes have come since the start of the field
+    // or the last comma or semicolon.
     let mut at_start = true;
     for c in text.chars() {
-        let c = if matches!(c, '\t' | '\r' | '\n') {
-            ' '
-        } else {
-            c
-        };
+        let c = if c.is_control() { ' ' } else { c };
         if at_start && FORMULA_STARTS.contains(&c) {
             field.push('\'');
         }
-        at_start = matches!(c, ',' | ';') || (at_start && c == ' ');
+        at_start = matches!(c, ',' | ';') || (at_start && (c.is_whitespace() || c == '"'));
         if c == '"' {
             field.push('"');
         }

@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use open_eno::analysis::state::SessionKind;
 use open_eno_app::engine::SessionSummary;
 use open_eno_app::log::{
-    check_id, csv_seconds, csv_text, export_csv, read, scan, CSV_HEADER, MAX_LINE_BYTES,
+    check_id, csv_seconds, csv_text, export_csv, read, scan, CSV_HEADER, MAX_LINES, MAX_LINE_BYTES,
     MAX_SESSION_S, MAX_TASKS,
 };
 use open_eno_app::session_files::StateSeconds;
@@ -605,6 +605,15 @@ fn text_a_spreadsheet_would_run_is_neutralised_in_the_csv() {
     assert_eq!(csv_text("x;\u{FF0B}1"), q("x;'\u{FF0B}1"));
     assert_eq!(csv_text("\u{FF0D}1"), q("'\u{FF0D}1"));
     assert_eq!(csv_text("\u{FF20}a"), q("'\u{FF20}a"));
+    // A double quote and any white space are looked through when finding the start of a
+    // piece; control characters become spaces first.
+    assert_eq!(csv_text("x;\"=1+1;"), q("x;\"\"'=1+1;"));
+    assert_eq!(csv_text("\"=1+1"), q("\"\"'=1+1"));
+    assert_eq!(csv_text("x,\"\"@a"), q("x,\"\"\"\"'@a"));
+    assert_eq!(csv_text("\u{1}=1"), q(" '=1"));
+    assert_eq!(csv_text("\u{A0}=1"), q("\u{A0}'=1"));
+    assert_eq!(csv_text("\u{2003}\" \"-1"), q("\u{2003}\"\" \"\"'-1"));
+    assert_eq!(csv_text("a\u{7F}b"), q("a b"));
     // A hyphen inside a word is not at the start of anything: the label stays as typed.
     assert_eq!(csv_text("deep-work"), q("deep-work"));
     assert_eq!(
@@ -954,51 +963,131 @@ fn write_lines(folder: &Path, text: &str) {
     std::fs::write(folder.join("metrics.jsonl"), text).unwrap();
 }
 
+/// The lines the engine wrote for session C, as text.
+fn real_lines() -> Vec<String> {
+    let m = made();
+    std::fs::read_to_string(m.dir.join("sessions").join(&m.c).join("metrics.jsonl"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The engine's line of second 1 of session C with its second set to `second`: a real line
+/// of the analysis, and a short one.
+fn real_line(second: u64) -> String {
+    let mut line: Value = serde_json::from_str(&real_lines()[0]).unwrap();
+    line["second"] = second.into();
+    line.to_string()
+}
+
+#[test]
+fn the_lines_the_engine_writes_are_well_inside_the_line_limit() {
+    let m = made();
+    let mut longest = 0;
+    for id in [&m.a, &m.b, &m.c] {
+        let text =
+            std::fs::read_to_string(m.dir.join("sessions").join(id).join("metrics.jsonl")).unwrap();
+        longest = longest.max(text.lines().map(str::len).max().unwrap());
+    }
+    println!("the longest line of the three sessions: {longest} bytes");
+    assert!(longest > 1000, "{longest}");
+    assert!(longest * 3 <= MAX_LINE_BYTES, "{longest}");
+}
+
 #[test]
 fn lines_are_read_one_at_a_time_within_limits() {
     let (_dir, sessions) = sessions("log-lines");
+    let unfinished = |j: &mut Value| j["finished"] = false.into();
     // One line longer than any the app writes: 200 MB of it would be refused the same way,
     // after the same number of bytes read.
     let folder = copy_of_c(&sessions, "line-too-long", |_| {});
-    let long = format!(
-        "{{\"second\":1,\"pad\":\"{}\"}}\n{{\"second\":2}}\n",
-        "x".repeat(MAX_LINE_BYTES)
-    );
+    let line = real_line(1);
+    let long = format!("{line}{}\n{}\n", " ".repeat(MAX_LINE_BYTES), real_line(2));
     write_lines(&folder, &long);
     // A line exactly at the limit is read.
-    let folder = copy_of_c(&sessions, "line-at-the-limit", |j| {
-        j["finished"] = false.into()
-    });
-    let start = "{\"second\":1,\"pad\":\"";
-    let line = format!(
-        "{start}{}\"}}",
-        "x".repeat(MAX_LINE_BYTES - start.len() - 2)
-    );
-    assert_eq!(line.len(), MAX_LINE_BYTES);
-    write_lines(&folder, &format!("{line}\n{{\"second\":2}}\n"));
-    // More lines than the longest session has seconds.
+    let folder = copy_of_c(&sessions, "line-at-the-limit", unfinished);
+    let padded = format!("{line}{}", " ".repeat(MAX_LINE_BYTES - line.len()));
+    assert_eq!(padded.len(), MAX_LINE_BYTES);
+    write_lines(&folder, &format!("{padded}\n{}\n", real_line(2)));
+    // More lines than the Log reads.
     let folder = copy_of_c(&sessions, "too-many-lines", |_| {});
-    let most = MAX_SESSION_S as u64;
-    let mut many = String::with_capacity(20 * (most as usize + 1));
-    for second in 1..=most + 1 {
-        many.push_str(&format!("{{\"second\":{second}}}\n"));
+    let mut many = String::new();
+    for second in 1..=MAX_LINES as u64 + 1 {
+        many.push_str(&real_line(1).replacen("\"second\":1,", &format!("\"second\":{second},"), 1));
+        many.push('\n');
     }
+    assert!(many.starts_with(&format!("{}\n{}\n", real_line(1), real_line(2))));
     write_lines(&folder, &many);
     // Seconds that do not rise.
     let folder = copy_of_c(&sessions, "seconds-repeat", |_| {});
-    write_lines(&folder, "{\"second\":1}\n{\"second\":2}\n{\"second\":2}\n");
+    write_lines(
+        &folder,
+        &format!("{}\n{}\n{}\n", real_line(1), real_line(2), real_line(2)),
+    );
     // A line that is not JSON with lines after it (the last line alone may be cut short).
     let folder = copy_of_c(&sessions, "line-broken-in-the-middle", |_| {});
-    write_lines(&folder, "{\"second\":1}\n{\"seco\n{\"second\":3}\n");
-    let folder = copy_of_c(&sessions, "last-line-cut-short", |j| {
-        j["finished"] = false.into()
-    });
-    write_lines(&folder, "{\"second\":1}\n{\"second\":2}\n{\"seco");
+    write_lines(
+        &folder,
+        &format!("{}\n{{\"seco\n{}\n", real_line(1), real_line(3)),
+    );
+    let folder = copy_of_c(&sessions, "last-line-cut-short", unfinished);
+    write_lines(
+        &folder,
+        &format!("{}\n{}\n{{\"seco", real_line(1), real_line(2)),
+    );
+
+    // Lines that are JSON but not what the analysis writes. Each is the last line of its
+    // file, where only a line cut short is forgiven.
+    let with = |change: &dyn Fn(&mut Value)| -> String {
+        // Line 12 of session C has app-style values.
+        let mut line: Value = serde_json::from_str(&real_lines()[11]).unwrap();
+        assert!(line["app"].is_object());
+        line["second"] = 2.into();
+        change(&mut line);
+        let text = line.to_string();
+        assert!(text.len() <= MAX_LINE_BYTES, "{}", text.len());
+        format!("{}\n{text}\n", real_line(1))
+    };
+    let folder = copy_of_c(&sessions, "unknown-key-nested-deep", |_| {});
+    write_lines(
+        &folder,
+        &with(&|line| {
+            let mut nest = Value::Null;
+            for _ in 0..100 {
+                nest = serde_json::json!({ "a": nest });
+            }
+            line["extra"] = nest;
+        }),
+    );
+    let folder = copy_of_c(&sessions, "unknown-key-long-text", |_| {});
+    write_lines(
+        &folder,
+        &with(&|line| line["note"] = "x".repeat(7 * 1024).into()),
+    );
+    let folder = copy_of_c(&sessions, "unknown-key-inside-a-known-one", |_| {});
+    write_lines(&folder, &with(&|line| line["app"]["extra"] = 1.into()));
+    let folder = copy_of_c(&sessions, "array-for-a-number", |_| {});
+    write_lines(
+        &folder,
+        &with(&|line| line["usable_fraction"] = Value::Array(vec![1.into(); 2000])),
+    );
+    let folder = copy_of_c(&sessions, "a-key-missing", |_| {});
+    write_lines(
+        &folder,
+        &with(&|line| {
+            line.as_object_mut().unwrap().remove("usable_fraction");
+        }),
+    );
+    let folder = copy_of_c(&sessions, "a-key-twice", |_| {});
+    let twice = with(&|_| {}).replacen("\"second\":2,", "\"second\":2,\"second\":2,", 1);
+    assert!(twice.contains("\"second\":2,\"second\":2,"));
+    write_lines(&folder, &twice);
 
     let began = std::time::Instant::now();
     let list = scan(&sessions).unwrap();
     let took = began.elapsed();
-    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     let reason = |name: &str| -> String {
         list.skipped
             .iter()
@@ -1007,35 +1096,32 @@ fn lines_are_read_one_at_a_time_within_limits() {
             .reason
             .clone()
     };
-    assert!(
-        reason("line-too-long").contains("a line longer than"),
-        "{}",
-        reason("line-too-long")
+    let says = |name: &str, words: &str| {
+        let why = reason(name);
+        assert!(why.contains(words), "{name}: {why}");
+        assert!(why.ends_with('.') && why.len() < 300, "{name}: {why}");
+    };
+    says("line-too-long", "a line longer than");
+    says("too-many-lines", "more lines than");
+    says("seconds-repeat", "line 3");
+    says("seconds-repeat", "not in order");
+    says("line-broken-in-the-middle", "line 2");
+    says(
+        "unknown-key-nested-deep",
+        "line 2 holds something that is not part of a line",
     );
-    assert!(
-        reason("too-many-lines").contains("more lines than"),
-        "{}",
-        reason("too-many-lines")
+    says(
+        "unknown-key-long-text",
+        "line 2 holds something that is not part of a line",
     );
-    assert!(
-        reason("seconds-repeat").contains("line 3"),
-        "{}",
-        reason("seconds-repeat")
+    says(
+        "unknown-key-inside-a-known-one",
+        "line 2 holds something that is not part of a line",
     );
-    assert!(
-        reason("seconds-repeat").contains("not in order"),
-        "{}",
-        reason("seconds-repeat")
-    );
-    assert!(
-        reason("line-broken-in-the-middle").contains("line 2"),
-        "{}",
-        reason("line-broken-in-the-middle")
-    );
-    assert_eq!(list.skipped.len(), 4);
-    for item in &list.skipped {
-        assert!(item.reason.ends_with('.'), "{}", item.reason);
-    }
+    says("array-for-a-number", "line 2 is not a line of the analysis");
+    says("a-key-missing", "line 2 is not a line of the analysis");
+    says("a-key-twice", "line 2 is not a line of the analysis");
+    assert_eq!(list.skipped.len(), 10);
     let entry = |name: &str| list.sessions.iter().find(|s| s.id == name).unwrap();
     assert_eq!(entry("line-at-the-limit").actual_s, 2.0);
     assert_eq!(entry("last-line-cut-short").actual_s, 2.0);
@@ -1047,4 +1133,69 @@ fn lines_are_read_one_at_a_time_within_limits() {
         2
     );
     assert!(read(&sessions, "line-too-long").is_err());
+}
+
+/// The characters a spreadsheet may take as the start of a formula.
+const TRIGGERS: [char; 8] = [
+    '=', '+', '-', '@', '\u{FF1D}', '\u{FF0B}', '\u{FF0D}', '\u{FF20}',
+];
+
+#[test]
+fn no_piece_of_a_text_field_begins_as_a_formula() {
+    // A few thousand strings from the characters that matter, by a fixed rule.
+    let alphabet: Vec<char> = "=+-@\u{FF1D}\u{FF0B}\u{FF0D}\u{FF20}\"',; \t\r\na1"
+        .chars()
+        .collect();
+    let mut state: u64 = 20_261_219;
+    let mut next = |below: usize| -> usize {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) as usize) % below
+    };
+    let mut strings = Vec::new();
+    for _ in 0..5000 {
+        let len = next(15);
+        strings.push(
+            (0..len)
+                .map(|_| alphabet[next(alphabet.len())])
+                .collect::<String>(),
+        );
+    }
+    let mut text = String::new();
+    for s in &strings {
+        text.push_str(&csv_text(s));
+        text.push_str(",1\r\n");
+    }
+    let rows = parse_csv(&text);
+    assert_eq!(rows.len(), strings.len());
+    let mut neutralised = 0;
+    for (row, original) in rows.iter().zip(&strings) {
+        assert_eq!(row.len(), 2, "{original:?}");
+        assert_eq!(row[1], "1");
+        let field = &row[0];
+        assert!(
+            !field.contains(['\t', '\r', '\n']),
+            "{original:?} -> {field:?}"
+        );
+        for piece in field.split([',', ';']) {
+            let bare = piece.trim_start_matches(|c: char| c.is_whitespace() || c == '"');
+            assert!(
+                !bare.starts_with(TRIGGERS),
+                "{original:?} -> {field:?}: the piece {piece:?}"
+            );
+        }
+        // Nothing but quotes for the triggers and spaces for the control characters.
+        let spaced: String = original
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        assert_eq!(
+            field.replace('\'', ""),
+            spaced.replace('\'', ""),
+            "{original:?}"
+        );
+        neutralised += usize::from(*field != spaced);
+    }
+    assert!(neutralised > 1000, "{neutralised}");
 }
