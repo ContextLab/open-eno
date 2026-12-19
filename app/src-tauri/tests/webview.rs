@@ -70,6 +70,47 @@ fn core_checks_pass_in_the_system_web_view() {
     run.done();
 }
 
+/// Every file under `ui/` is held whole in the program: none missing, none damaged, and each
+/// file that is not a page has the length it has on disk. (A page is given its
+/// Content-Security-Policy additions when it is embedded, so its length differs.)
+#[test]
+fn the_program_holds_every_ui_file_whole() {
+    let run = run_app("ui-files", &[]);
+    let held = &run.result("ui_files_whole")["info"];
+    assert_eq!(held["damaged"], serde_json::json!([]), "{held:#}");
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
+    let mut on_disk = Vec::new();
+    let mut folders = vec![ui.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path
+                    .strip_prefix(&ui)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                on_disk.push((name, std::fs::metadata(&path).unwrap().len()));
+            }
+        }
+    }
+    on_disk.sort();
+    let files = held["files"].as_array().unwrap();
+    let names: Vec<&str> = files.iter().map(|f| f[0].as_str().unwrap()).collect();
+    let wanted: Vec<&str> = on_disk.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, wanted);
+    assert!(on_disk.len() > 40);
+    for (file, (name, length)) in files.iter().zip(&on_disk) {
+        if !name.ends_with(".html") {
+            assert_eq!(file[1].as_u64().unwrap(), *length, "{name}");
+        }
+    }
+    run.done();
+}
+
 #[test]
 fn a_page_that_never_reports_ends_the_run_with_code_2() {
     let run = run_app(

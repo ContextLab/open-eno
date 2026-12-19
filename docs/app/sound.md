@@ -46,9 +46,19 @@ closure or a string once the processors exist:
   made at the start. A scripted change of settings is repaired at the start, not when applied.
 - The state and level messages, posted four times a second, each reuse one object.
 
-What is left: a settings message from the page is copied by the runtime when it arrives and
-repaired (`normalise`) in the message handler, which runs on the audio thread between blocks,
-once for each change a person makes. Posting a message makes the runtime copy it.
+What is left is the message port. A message is handled on the audio thread between blocks,
+and the runtime builds the object it hands over; that copy is made by the web view and cannot
+be avoided while the page speaks to the processor through its port (memory shared between the
+two would need a cross-origin-isolated page, which this app's pages are not).
+
+- A control message carries one number. A session sends one a second. Its handling makes no
+  counted allocation.
+- A settings message carries the 20 settings. The panel sends one for each `input` event of a
+  control, so a slider being dragged sends several a second and a still panel sends none. The
+  handler repairs the settings again (`normalise`), which makes 5 counted calls
+  (`Object.entries` once, `map` and `Object.fromEntries` twice each) and the new settings
+  object.
+- Posting the state and level messages makes the runtime copy them, four times a second each.
 
 The layers pass through a delay and a generated reverb, a 35 Hz high-pass filter, the limiter,
 then the fade, mute and volume gains.
@@ -161,7 +171,9 @@ cargo test --test sound -- --test-threads=1
 The tests start the app three times with the page `app/ui/selftest-sound.html` (window in
 front, then hidden) and `app/ui/selftest-listen.html`. The pages render the real processors and
 the real graph in an `OfflineAudioContext`, measure the samples (`js/selftest/measure.js`), and
-report. One check plays through the real output for 8 s. No stand-in objects are used.
+report. One check plays through the real output for 8 s, at a gain of one millionth. No
+stand-in objects are used. A fourth page, `app/ui/selftest-live.html`, holds that live check
+alone, for running it many times over; no test starts it.
 
 The values below are from one Mac with an Apple silicon chip, macOS 27.2.1, between 2026-12-17
 and 2026-12-19, at 48 kHz unless said otherwise.
@@ -244,6 +256,21 @@ filled, 4 chords waited). With the pad's pool filled by a change of key every 0.
 largest click measure anywhere in 24 s was 1.021. The level with no script, 0.258, is above a
 third of the ceiling, so a fade gain of 3 that was not held would pass the ceiling.
 
+The pools of the melody and the pulse cannot be filled by any settings, so a processor of the
+self-test (`pool-driver-worklet.js`) drives the engine's own classes harder. Melody: a bowl
+note of 18 s every quarter second for 12 s, and 12 more in one block at 9 s. 60 were asked for,
+55 started, 5 were left out with all 32 places in use. Where the oldest faded for a new one the
+largest click measure was 0.899, against 0.841 where a note starts and none is taken, and 0.294
+at the block of 12. Pulse: a hit every 12.5 ms (2400 beats a minute; the settings stop at 120)
+for 4 s: 301 asked for, 78 started, 223 left out, never more than 16 in use. Every sample of
+both was finite and neither made a counted allocation after start-up.
+
+The two-minute render itself took 4.4 s with the window in front: 0.10 ms for a block of 128
+samples, 3.7 % of the 2.67 ms a block lasts (a test requires less than half).
+
+Beside a live engine, where messages do arrive while it runs: 2.7 s with no message made 0
+counted calls, 40 control messages made 0, and 20 settings messages made 100 (5 each).
+
 The counter cannot see array and object literals, closures, strings, or what the JavaScript
 runtime allocates for itself (boxed numbers, the copies of posted messages, compiled code). A
 second test reads the source of `process` and of the 24 other methods and functions it
@@ -260,16 +287,52 @@ most 0.944. Mute left an RMS of 0 after 300 ms. After the last number arrives, t
 
 |Property|Window in front|Window hidden|
 |-|-|-|
-|Audio clock after 8 s|8.021 s|8.272 s|
-|Quietest quarter-second, RMS|0.0262|0.0262|
-|Peak|0.337|0.334|
+|Audio seconds in 8 s of wall clock, by the context's clock|7.999 s|8.001 s|
+|Context clock behind the wall clock at any step|−1 to 2 ms|−3 to 0 ms|
+|Quietest quarter-second, RMS|0.0262|0.0182|
+|Peak|0.337|0.318|
 |Ticks received of 40|40|40|
-|Control value at the end|0.992|0.995|
+|Control value at the end|0.992|1.000|
 
 In both, the status went running, paused, running, blocked (the context was suspended behind
 the engine's back), running, off. Nothing in the sound code waits for an animation frame; a
 test reads the source for that. Offline renders ran about five times slower with the window
 hidden.
+
+#### A hidden window on a busy Mac
+
+On 2026-12-19 the hidden run failed once: the audio clock had advanced 7.27 s in 8 s while the
+Mac was busy (load average 10 to 14). The check now reads the context's own clock beside the
+wall clock at every step, and the loss was real, not a fault of the measuring.
+
+|Window|Output|Load average|Runs|Context clock behind the wall clock after 8 s|
+|-|-|-|-|-|
+|In front|silent (volume 0)|35 to 57|3|0, 0 and 12 ms|
+|Hidden|silent (volume 0)|16 to 51|10|2 and 110 ms in 2; 1.0 to 13.5 s in 8|
+|Hidden, the live check alone|silent (volume 0)|24 to 52|4|−1 to 1 ms|
+|Hidden|one millionth (volume 1e-4)|29 to 46|5|−1 to 2 ms|
+|Hidden, the live check alone|one millionth (volume 1e-4)|23 to 65|10|−1 to 10 ms|
+
+- The cost of the engine is not the cause. With the load average at 35, two minutes of the
+  engine at its busiest rendered in 5.5 s: 0.12 ms for a block that lasts 2.67 ms.
+- A hidden page's timers come about once a second. When the loss came, the page and its audio
+  stopped together (in one run for 13 s): the web view holds back the whole process of a hidden
+  page when the Mac is busy.
+- It does not do so, in these runs, to a hidden page whose output is not exactly silent: with
+  the volume at 1e-4 (a gain of one millionth, 120 dB down) the context clock stayed within
+  10 ms of the wall clock in every run.
+- Tauri's `backgroundThrottling: disabled` (the web view's inactive scheduling policy) was
+  tried and made no difference (2.3 s behind in 8 s); it was taken out again.
+
+So the live check now plays at volume 1e-4 instead of 0, because a session sounds, and reports
+the audio seconds by the context's clock (the state messages it used before are each up to a
+quarter of a second old when read). Its bound is unchanged. Before the change the hidden run
+passed in 6 of 14 runs made under load; after it, in 10 of 10.
+
+What follows for a session: with the window hidden and the Mac very busy, a session that is
+muted or at volume 0 can have its sound engine held back for seconds at a time. Nothing is
+heard, since it is silent, but the engine's time stops, and the page's timers stop with it.
+Whether the per-second numbers from the headset are also held back then was not tested.
 
 Twenty minutes rendered in about 15 s: at most 2 chords and 10 notes sounding at once, RMS
 −22.88 dB in the first minute and −22.95 dB in the last, peak 0.430, no non-finite sample.
@@ -359,16 +422,12 @@ The peaks of those files were between 0.074 and 0.109.
   only. The panel was not tried with a screen reader.
 - Other Macs, Intel Macs, other macOS versions and other output devices (sample rates other
   than 48 kHz and 44.1 kHz, Bluetooth headphones) were not tried.
-- The tests were run once as an Intel build under Rosetta on an Apple-silicon Mac
-  (`cargo test --target x86_64-apple-darwin -- --test-threads=1`): all 22 sound tests passed,
-  the real key presses and the web view's pictures among them. Three web-view tests failed
-  there: the page's 3D check did not load its module (`Unexpected token '<'`); the cause was
-  not found. No Mac with an Intel processor was used.
+- No Mac with an Intel processor was used. The Intel build was run under Rosetta on an
+  Apple-silicon Mac; see `webview-proof.md` for that run and for the fault it found.
 - Allocations by the JavaScript runtime itself in the audio callback cannot be counted from
-  script and were not measured; no profiler was attached. Only the scripted path of a settings
-  change was counted, not a live message.
-- A melody or pulse pool that is full was not produced in a test (the code leaves the note or
-  hit out); the pad's full pool was.
+  script and were not measured; no profiler was attached.
+- A full pool of the melody or the pulse was produced only by the self-test's own processor,
+  not by the engine as a session runs it, where it cannot happen.
 - The tests were not run on a hosted runner, and the page is not yet in the site's navigation
   (`mkdocs.yml`).
 - How loud the sound is in the ear was not measured and cannot be by the app.

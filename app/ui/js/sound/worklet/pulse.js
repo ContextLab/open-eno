@@ -21,6 +21,10 @@ export class Pulse {
     this.hits = [];
     for (let i = 0; i < MOST_HITS; i++) this.hits.push({ age: 0, onBeat: false, phase: 0, hz: 0, before: 0 });
     this.hitCount = 0;
+    /** Hits started, hits left out because the pool was full, and the most in use at once. */
+    this.started = 0;
+    this.skipped = 0;
+    this.most = 0;
     this.nextHalf = 0.25 * sampleRate;
     this.halves = 0;
     this.gain = null;
@@ -35,7 +39,10 @@ export class Pulse {
       this.nextHalf += half;
       this.halves += 1;
       if (settings.pulse !== "soft") continue;
-      if (this.hitCount >= MOST_HITS) continue;
+      if (this.hitCount >= MOST_HITS) {
+        this.skipped += 1;
+        continue;
+      }
       const hit = this.hits[this.hitCount];
       hit.age = -offset;
       hit.onBeat = onBeat;
@@ -43,6 +50,8 @@ export class Pulse {
       hit.hz = f0 / 2;
       hit.before = 0;
       this.hitCount += 1;
+      this.started += 1;
+      if (this.hitCount > this.most) this.most = this.hitCount;
     }
   }
 

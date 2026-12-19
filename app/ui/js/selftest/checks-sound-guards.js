@@ -145,7 +145,11 @@ register(
     reader.connect(ctx.destination);
     const reports = collect(reader.port, "allocations");
     const states = collect(engine.nodes.layers.port, "state");
+    // How long the render itself takes: the cost of a block of 128 samples, whose share of the
+    // 2.67 ms a block lasts is the share of one processor core the engine needs to keep up.
+    const renderStarted = performance.now();
     const buffer = await ctx.startRendering();
+    const renderMs = performance.now() - renderStarted;
     const posts = postsToExpect(frames, SR);
     const seen = await reports.settled(posts);
     const state = (await states.settled(posts)).at(-1);
@@ -153,6 +157,9 @@ register(
     const left = buffer.getChannelData(0);
     return {
       seconds,
+      render_ms: renderMs,
+      ms_for_a_block: renderMs / (frames / 128),
+      share_of_real_time: renderMs / (seconds * 1000),
       changes_of_settings: script.length,
       counted_before_the_first_block: last.at_start,
       counted_at_the_end: last.total,
@@ -169,6 +176,77 @@ register(
     };
   },
   120000,
+);
+
+/** Render the pool driver offline with the allocation counter beside it. */
+async function drivePool(seconds, options) {
+  const frames = framesToRender(seconds, SR);
+  const ctx = new OfflineAudioContext(2, frames, SR);
+  await ctx.audioWorklet.addModule(new URL("./pool-driver-worklet.js", import.meta.url));
+  await ctx.audioWorklet.addModule(new URL("./alloc-count-worklet.js", import.meta.url));
+  const driver = new AudioWorkletNode(ctx, "selftest-pool-driver", {
+    numberOfInputs: 0,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+    processorOptions: options,
+  });
+  driver.connect(ctx.destination);
+  const reader = new AudioWorkletNode(ctx, "selftest-alloc-reader", { numberOfInputs: 0, numberOfOutputs: 1 });
+  reader.connect(ctx.destination);
+  const counts = collect(reader.port, "allocations");
+  const pools = collect(driver.port, "pool");
+  const buffer = await ctx.startRendering();
+  const posts = postsToExpect(frames, SR);
+  const count = (await counts.settled(posts)).at(-1);
+  const pool = (await pools.settled(posts)).at(-1);
+  const left = buffer.getChannelData(0);
+  const right = buffer.getChannelData(1);
+  return {
+    left,
+    right,
+    info: {
+      asked: pool.asked,
+      started: pool.started,
+      skipped_for_a_full_pool: pool.skipped,
+      most_sounding: pool.most,
+      most_of_the_pool_in_use: pool.in_use,
+      counted_after_start_up: count.total - count.at_start,
+      counted_by_kind: count.counts,
+      peak: Math.max(stats(left).peak, stats(right).peak),
+      finite: left.every(Number.isFinite) && right.every(Number.isFinite),
+    },
+  };
+}
+
+/**
+ * The pools of the melody and the pulse filled, which no settings can do: the engine's own
+ * classes driven by a processor of the self-test (pool-driver-worklet.js).
+ */
+register(
+  "pool_full_paths",
+  async () => {
+    const info = {};
+    const clickAt = (r, t) => Math.max(clickRatio(r.left, SR, t), clickRatio(r.right, SR, t));
+
+    // Melody: a bowl note of 18 s every quarter second. From 6 s on, 24 sound and each new note
+    // makes the oldest fade over 10 ms. At 9 s twelve more are asked for in one block.
+    const melody = await drivePool(12, { what: "melody", every_s: 0.25, burst_at_s: 9, burst: 12 });
+    info.melody = melody.info;
+    let steal = 0;
+    for (let t = 6.25; t < 8.9; t += 0.25) steal = Math.max(steal, clickAt(melody, t), clickAt(melody, t + 0.01));
+    // For comparison: the same measure where a note starts and none is taken, before 6 s.
+    let plain = 0;
+    for (let t = 3; t < 5.9; t += 0.25) plain = Math.max(plain, clickAt(melody, t));
+    info.melody.largest_click_ratio_where_the_oldest_fades = steal;
+    info.melody.largest_click_ratio_at_a_plain_note_start = plain;
+    info.melody.click_ratio_at_the_burst = Math.max(clickAt(melody, 9), clickAt(melody, 9.01));
+
+    // Pulse: a hit every 12.5 ms, twenty times the fastest the settings allow.
+    const pulse = await drivePool(4, { what: "pulse" });
+    info.pulse = pulse.info;
+    return info;
+  },
+  60000,
 );
 
 /** Record what passes `node` on `ctx`; `samples()` gives everything recorded so far. */
@@ -270,4 +348,67 @@ register(
     return info;
   },
   40000,
+);
+
+/**
+ * The counter beside a live engine, where messages do reach the processor while it runs: how
+ * many counted calls two seconds of sound make with no message, and how many each control
+ * message (one a second in a session) and each settings message (one for each move of a
+ * control in the panel) makes.
+ */
+register(
+  "live_message_allocations",
+  async () => {
+    const info = {};
+    const settings = defaultsFor("focus");
+    const sound = createSound();
+    await sound.start({ kind: "focus", settings, volume: 0, seed: 7 });
+    if (!(await until(() => sound.status() === "running" && sound.state() !== null, 3000))) {
+      info.no_audio_device = true;
+      await sound.stop();
+      return info;
+    }
+    const ctx = sound.context();
+    await ctx.audioWorklet.addModule(new URL("./alloc-count-worklet.js", import.meta.url));
+    const reader = new AudioWorkletNode(ctx, "selftest-alloc-reader", { numberOfInputs: 0, numberOfOutputs: 1 });
+    reader.connect(ctx.destination); // it puts out silence; connected so that it is run
+    let last = null;
+    reader.port.onmessage = (event) => (last = event.data);
+    // A report is posted four times a second: after 700 ms the last one covers what came before.
+    const counted = async () => {
+      await sleep(700);
+      return { total: last.total, counts: last.counts };
+    };
+    const since = (a, b) => {
+      const kinds = {};
+      for (const [name, n] of Object.entries(b.counts)) if (n !== (a.counts[name] ?? 0)) kinds[name] = n - (a.counts[name] ?? 0);
+      return { calls: b.total - a.total, kinds };
+    };
+    await until(() => last !== null, 3000);
+    const start = await counted();
+    await sleep(2000);
+    const idle = await counted();
+    for (let i = 0; i < 40; i++) {
+      sound.onMetrics({ in_baseline: false, state: "neither", focus_z: (i % 7) - 3, calm_z: 0 });
+      // Few waits: a hidden window's timers come about once a second.
+      if (i % 10 === 9) await sleep(40);
+    }
+    const afterControl = await counted();
+    for (let i = 0; i < 20; i++) {
+      sound.apply({ ...settings, tone: 0.3 + i / 50, key: i % 5 === 4 ? (i % 12) : settings.key });
+      if (i % 5 === 4) await sleep(80);
+    }
+    const afterSettings = await counted();
+    info.seconds_with_no_message = 2.7;
+    info.counted_with_no_message = since(start, idle);
+    info.control_messages = 40;
+    info.counted_for_the_control_messages = since(idle, afterControl);
+    info.settings_messages = 20;
+    info.counted_for_the_settings_messages = since(afterControl, afterSettings);
+    info.counted_per_settings_message = info.counted_for_the_settings_messages.calls / 20;
+    info.notes_started = sound.state().notes_started;
+    await sound.stop();
+    return info;
+  },
+  90000,
 );

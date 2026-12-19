@@ -9,6 +9,11 @@ publish = false
 [[bin]]
 name = "open-eno-app"
 path = "src/main.rs"
+# No unit-test build of the program. `cargo test` would compile main.rs twice at the same time,
+# and each compile writes the compressed UI files into the same folder, skipping any file that
+# is already there: one compile then embeds a file the other has only half written, and the
+# program answers a request for it with the start page. See docs/app/webview-proof.md.
+test = false
 
 [dependencies]
 tauri = { version = "2.13.1", features = [] }

@@ -19,11 +19,12 @@ pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_NO_REPORT: i32 = 2;
 
 /// Pages a self-test run may load.
-const PAGES: [&str; 4] = [
+const PAGES: [&str; 5] = [
     "selftest.html",
     "selftest-silent.html",
     "selftest-sound.html",
     "selftest-listen.html",
+    "selftest-live.html",
 ];
 const DEFAULT_TIMEOUT_S: u64 = 60;
 const PNG_PREFIX: &str = "data:image/png;base64,";
@@ -504,6 +505,29 @@ pub fn selftest_resize(
     window
         .set_size(tauri::LogicalSize::new(width, height))
         .map_err(|e| e.to_string())
+}
+
+/// Every file of the UI held in the program, read back the way the web view is given it:
+/// its name and its length, and the names of those that cannot be read back. A file whose
+/// held copy is damaged is answered with the start page instead, which is how it is found.
+#[tauri::command]
+pub fn selftest_assets(app: AppHandle) -> serde_json::Value {
+    let resolver = app.asset_resolver();
+    let start_page = resolver.get("index.html".into()).map(|asset| asset.bytes);
+    let mut files = Vec::new();
+    let mut damaged = Vec::new();
+    for (key, _) in resolver.iter() {
+        let name = key.trim_start_matches('/').to_string();
+        match resolver.get(name.clone()) {
+            Some(asset) if name == "index.html" || Some(&asset.bytes) != start_page.as_ref() => {
+                files.push((name, asset.bytes.len()));
+            }
+            _ => damaged.push(name),
+        }
+    }
+    files.sort();
+    damaged.sort();
+    serde_json::json!({ "files": files, "damaged": damaged })
 }
 
 /// Send `count` `selftest-tick` events from a thread of the backend, `per_second` a second.

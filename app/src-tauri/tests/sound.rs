@@ -712,6 +712,8 @@ fn two_minutes_of_sound_make_no_counted_allocation_after_start_up() {
     // And the render was a busy one.
     assert!(a["notes_started"].as_u64().unwrap() > 100, "{a:#}");
     assert_eq!(a["changes_of_settings"], 86);
+    // The whole engine at its busiest takes a small part of the time a block lasts.
+    assert!(a["share_of_real_time"].as_f64().unwrap() < 0.5, "{a:#}");
     assert_eq!(a["most_chords"], 8);
     assert!(a["chord_starts_that_waited"].as_u64().unwrap() > 0, "{a:#}");
     assert_eq!(a["notes_skipped_for_a_full_pool"], 0);
@@ -794,4 +796,59 @@ fn the_panel_names_its_buttons_keeps_saving_quiet_and_shows_a_meter_that_is_read
     for name in ["panel_parts_off", "panel_save_as", "panel_delete_confirm"] {
         assert!(pictures.contains_key(name), "{name}");
     }
+}
+
+/// The pools of the melody and the pulse filled by a processor of the self-test that asks for
+/// more than any settings can: the oldest note fades without a click, what does not fit is left
+/// out and counted, every sample is finite, and nothing counted is allocated.
+#[test]
+fn full_pools_of_notes_and_hits_make_no_click_and_no_counted_allocation() {
+    let p = &front().result("pool_full_paths")["info"];
+    let m = &p["melody"];
+    assert_eq!(m["most_of_the_pool_in_use"], 32, "{m:#}");
+    assert!(m["skipped_for_a_full_pool"].as_u64().unwrap() > 0, "{m:#}");
+    assert_eq!(
+        m["started"].as_u64().unwrap() + m["skipped_for_a_full_pool"].as_u64().unwrap(),
+        m["asked"].as_u64().unwrap()
+    );
+    // More than 24 were asked to sound: the oldest faded each time.
+    assert!(m["started"].as_u64().unwrap() > 40, "{m:#}");
+    let fades = m["largest_click_ratio_where_the_oldest_fades"]
+        .as_f64()
+        .unwrap();
+    assert!(fades <= 2.0, "{m:#}");
+    assert!(
+        m["click_ratio_at_the_burst"].as_f64().unwrap() <= 2.0,
+        "{m:#}"
+    );
+    assert_eq!(m["finite"], true);
+    assert_eq!(m["counted_after_start_up"], 0, "{m:#}");
+    assert!(m["peak"].as_f64().unwrap() > 0.05);
+    let h = &p["pulse"];
+    assert_eq!(h["most_of_the_pool_in_use"], 16, "{h:#}");
+    assert!(h["skipped_for_a_full_pool"].as_u64().unwrap() > 0, "{h:#}");
+    assert!(h["started"].as_u64().unwrap() > 16, "{h:#}");
+    assert_eq!(h["finite"], true);
+    assert_eq!(h["counted_after_start_up"], 0, "{h:#}");
+    assert!(h["peak"].as_f64().unwrap() > 0.05);
+}
+
+/// Beside a live engine: no counted allocation while it plays with no message, none for the
+/// control message a session sends once a second, and a known few for a settings message.
+#[test]
+fn a_live_engine_allocates_nothing_counted_except_for_a_settings_message() {
+    let a = &front().result("live_message_allocations")["info"];
+    if no_audio_device_expected() {
+        assert_eq!(a["no_audio_device"], true, "{a}");
+        return;
+    }
+    assert_eq!(a["counted_with_no_message"]["calls"], 0, "{a:#}");
+    assert_eq!(a["counted_for_the_control_messages"]["calls"], 0, "{a:#}");
+    assert_eq!(a["control_messages"], 40);
+    // What a settings message costs is written in docs/app/sound.md: the repair of the settings.
+    assert_eq!(
+        a["counted_per_settings_message"].as_f64().unwrap(),
+        5.0,
+        "{a:#}"
+    );
 }

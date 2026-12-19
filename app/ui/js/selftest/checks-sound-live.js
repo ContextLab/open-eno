@@ -35,6 +35,15 @@ async function until(test, ms) {
   return test();
 }
 
+/**
+ * The volume the live check plays at: a gain of one millionth (`volumeGain(1e-4)`), 120 dB below
+ * the engine's level, which no ear and no 16-bit output can tell from silence. It is not 0
+ * because the web view treats a page whose output is exactly silent differently: hidden, on a
+ * busy Mac, it lets that page's audio clock fall behind (measured; see docs/app/sound.md),
+ * which it does not do to a page that sounds. A session sounds, so the check does too.
+ */
+const QUIET = 1e-4;
+
 register(
   "live_sound",
   async () => {
@@ -50,7 +59,7 @@ register(
     const statuses = [];
     sound.onStatus((s) => statuses.push(s));
     info.status_before_start = sound.status();
-    await sound.start({ kind: "focus", settings: defaultsFor("focus"), volume: 0, muted: false, seed: 7 });
+    await sound.start({ kind: "focus", settings: defaultsFor("focus"), volume: QUIET, muted: false, seed: 7 });
     if (!(await until(() => sound.status() === "running" && sound.state() !== null, 3000))) {
       info.no_audio_device = true;
       info.context_state = sound.context()?.state ?? null;
@@ -71,13 +80,49 @@ register(
     // 8 s by the clock: the audio clock and every level message in that time.
     const startedAt = performance.now();
     const audioAt = sound.state().t;
+    // The context's own clock, read in the same turn as the wall clock. A state message is up
+    // to a quarter of a second old when it is read, and older when the page is slow to be given
+    // its messages; the context's clock is not.
+    const contextAt = sound.context().currentTime;
     const levels = new Map();
+    let longestStep = 0;
+    let stepAt = startedAt;
+    // The two clocks read together at every step, to tell a clock that runs slow (sound lost)
+    // from one that is only read a little late.
+    const pairs = [[0, 0, 0]];
     while (performance.now() - startedAt < 8000) {
       const level = sound.level();
       if (level) levels.set(level.t, level);
       await sleep(40);
+      longestStep = Math.max(longestStep, performance.now() - stepAt);
+      stepAt = performance.now();
+      pairs.push([
+        Math.round(stepAt - startedAt),
+        Math.round((sound.context().currentTime - contextAt) * 1000),
+        Math.round((sound.state().t - audioAt) * 1000),
+      ]);
     }
-    info.audio_seconds_in_8s = sound.state().t - audioAt;
+    const wallMs = performance.now() - startedAt;
+    const contextSeconds = sound.context().currentTime - contextAt;
+    info.clock = {
+      wall_ms: wallMs,
+      context_seconds: contextSeconds,
+      context_seconds_per_8s_of_wall: (contextSeconds * 8000) / wallMs,
+      state_message_seconds: sound.state().t - audioAt,
+      age_of_the_state_message_at_the_start_s: contextAt - audioAt,
+      age_of_the_state_message_at_the_end_s: sound.context().currentTime - sound.state().t,
+      longest_step_of_the_page_ms: longestStep,
+      // At each step: milliseconds of wall clock, of the context's clock, of the state messages.
+      steps: pairs.length > 60 ? pairs.filter((_, i) => i % Math.ceil(pairs.length / 60) === 0) : pairs,
+      context_behind_the_wall_clock_ms: {
+        least: Math.min(...pairs.slice(1).map((p) => p[0] - p[1])),
+        most: Math.max(...pairs.slice(1).map((p) => p[0] - p[1])),
+        at_the_end: pairs.at(-1)[0] - pairs.at(-1)[1],
+      },
+    };
+    // By the context's own clock, read with the wall clock at both ends. The state messages
+    // would do, but each is up to a quarter of a second old when read (`state_message_seconds`).
+    info.audio_seconds_in_8s = (contextSeconds * 8000) / wallMs;
     info.level_messages_in_8s = levels.size;
     info.quietest_quarter_second_rms = Math.min(...[...levels.values()].map((l) => l.rms));
     info.peak = Math.max(...[...levels.values()].map((l) => l.peak));

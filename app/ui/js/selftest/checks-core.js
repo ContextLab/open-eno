@@ -26,6 +26,15 @@ register("invoke_round_trip", async () => {
   return { bytes, bad_name_refused: refused };
 });
 
+register("ui_files_whole", async () => {
+  // Every file of the UI held in the program, read back by the backend as the web view would be
+  // given it. A damaged one is named; the test compares the lengths with the files on disk.
+  const held = await invoke("selftest_assets");
+  expect(held.damaged.length === 0, "the program holds a damaged copy of a UI file", held);
+  expect(held.files.length > 20, "too few files are held", { files: held.files.length });
+  return held;
+});
+
 register("events_arrive", async () => {
   const seen = [];
   const times = [];
