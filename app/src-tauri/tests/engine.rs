@@ -959,7 +959,7 @@ fn the_task_and_the_marker_past_the_most_are_refused_with_a_sentence() {
     let dir = TempDir::new("engine-most-tasks");
     let limits = Limits {
         tasks: 3,
-        markers: 6,
+        markers: 7,
         ..Limits::default()
     };
     let mut s = run_within(
@@ -975,19 +975,166 @@ fn the_task_and_the_marker_past_the_most_are_refused_with_a_sentence() {
         s.engine.switch_task(Some("four".into())).unwrap_err(),
         "A session can hold at most 3 tasks."
     );
-    // Markers so far: session start and three task markers. Two more fit.
+    // Markers so far: session start and three task markers. Two more fit: the seventh
+    // place is kept for `session end`.
     s.engine.add_marker("a".into()).unwrap();
     s.engine.add_marker("b".into()).unwrap();
     assert_eq!(
         s.engine.add_marker("c".into()).unwrap_err(),
-        "A session can hold at most 6 markers."
+        "A session can hold at most 7 markers."
     );
     let summary = s.engine.end().unwrap();
     s.events.rest();
-    // The markers the engine places itself are placed all the same.
-    assert!(s.marker_labels(1).contains(&"session end".to_string()));
+    // Every marker counts, the engine's own too: the file holds exactly the most, and
+    // `session end` is among them.
+    let labels = s.marker_labels(1);
+    assert_eq!(labels.len(), 7, "{labels:?}");
+    assert_eq!(labels.last().map(String::as_str), Some("session end"));
+    let whole = open_eno_app::log::read(&dir.join("sessions"), &summary.id).unwrap();
+    assert_eq!(whole.markers.len(), 7);
+    assert_eq!(whole.cut, None);
     assert_eq!(s.session_file().tasks.len(), 3);
     assert!(summary.save_error.is_none());
     let found = scan(&dir.join("sessions")).unwrap();
     assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+}
+
+/// Copy the folder `from` to `to`, files and folders.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_folder_that_cannot_be_looked_at_for_a_while_goes_on_being_saved() {
+    let dir = TempDir::new("engine-folder-unreadable");
+    let mut s = run(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for_second(20);
+    // Nothing in the folder can be looked at: that is no answer, not the answer "gone".
+    set_mode(&s.folder(), 0o000);
+    assert!(std::fs::metadata(s.folder().join("metrics.jsonl")).is_err());
+    s.events.wait_for_second(45);
+    set_mode(&s.folder(), 0o755);
+    let summary = s.engine.wait();
+    s.events.rest();
+    assert_eq!(summary.save_error, None);
+    assert!(s.events.sessions().iter().all(|e| e.save_error.is_none()));
+    assert_eq!(s.lines().len(), 160);
+    assert_stepped_states(&s.lines());
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.sessions[0].save_error, None);
+}
+
+#[test]
+fn a_folder_replaced_by_another_of_the_same_name_is_said() {
+    let dir = TempDir::new("engine-folder-replaced");
+    let mut s = run(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for_second(20);
+    // Another session's folder takes the name: its own lines file, its own id.
+    let other = dir.join("other");
+    copy_tree(&s.folder(), &other);
+    let mut file: Value =
+        serde_json::from_str(&std::fs::read_to_string(other.join("session.json")).unwrap())
+            .unwrap();
+    file["id"] = "2001-01-01T00-00-00Z-focus".into();
+    std::fs::write(other.join("session.json"), file.to_string()).unwrap();
+    let lines_before = std::fs::read(other.join("metrics.jsonl")).unwrap();
+    std::fs::rename(s.folder(), dir.join("moved-away")).unwrap();
+    std::fs::rename(&other, s.folder()).unwrap();
+    let summary = s.engine.wait();
+    s.events.rest();
+    let why = summary.save_error.clone().expect("a save error");
+    assert!(why.contains("no longer where it was made"), "{why}");
+    let first_said = s
+        .events
+        .sessions()
+        .iter()
+        .find(|e| e.save_error.is_some())
+        .map(|e| e.second)
+        .unwrap();
+    assert!((20..=30).contains(&first_said), "{first_said}");
+    // No line was added to the other session's file.
+    assert_eq!(
+        std::fs::read(s.folder().join("metrics.jsonl")).unwrap(),
+        lines_before
+    );
+}
+
+#[test]
+fn the_sessions_own_folder_back_under_another_identity_is_carried_on_in() {
+    let dir = TempDir::new("engine-folder-remounted");
+    let mut s = run(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for_second(20);
+    // As after a drive was mounted again: the same session (its session.json holds its
+    // id) is at the same path, but its files are other files than the ones that are open.
+    let copy = dir.join("copy");
+    copy_tree(&s.folder(), &copy);
+    std::fs::rename(s.folder(), dir.join("old")).unwrap();
+    std::fs::rename(&copy, s.folder()).unwrap();
+    let summary = s.engine.wait();
+    s.events.rest();
+    // The folder is not taken for gone. What cannot be carried over is the open part's
+    // recording, whose files are the old ones: that is said when the part is closed.
+    let why = summary
+        .save_error
+        .clone()
+        .expect("the recording is not whole");
+    assert!(why.contains("part-01"), "{why}");
+    assert!(!why.contains("no longer where it was made"), "{why}");
+    let said_from = s
+        .events
+        .sessions()
+        .iter()
+        .find(|e| e.save_error.is_some())
+        .map(|e| e.second)
+        .unwrap();
+    assert_eq!(said_from, 160);
+    // The lines go on in the file that is there now: whole lines, rising, to the end. (A
+    // line or two written while the folders changed places went to the old file.)
+    let seconds: Vec<u64> = s
+        .lines()
+        .iter()
+        .map(|l| l["second"].as_u64().unwrap())
+        .collect();
+    assert!(seconds.windows(2).all(|w| w[0] < w[1]), "{seconds:?}");
+    assert_eq!(seconds.last(), Some(&160));
+    assert!(seconds.len() >= 155, "{}", seconds.len());
+    assert!(s.session_file().finished);
+}
+
+#[test]
+fn the_sentence_without_a_link_follows_the_source() {
+    use open_eno_app::engine::{no_link_sentence, NOT_CONNECTED, NOT_PLAYING};
+    assert_eq!(no_link_sentence("headset"), NOT_CONNECTED);
+    assert_eq!(
+        NOT_CONNECTED,
+        "The headset is not connected. Try again when the signal is back."
+    );
+    assert_eq!(no_link_sentence("replay"), NOT_PLAYING);
 }

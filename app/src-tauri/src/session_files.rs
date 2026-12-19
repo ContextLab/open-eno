@@ -415,7 +415,7 @@ impl MetricsLog {
     }
 
     /// Add one line. The line and its line break go to the file in one write, with nothing
-    /// kept back in memory; every [`SYNC_EVERY_LINES`] lines the file is put on the disk.
+    /// kept back in memory.
     /// When the write fails, what it wrote of the line is taken off again, so that the file
     /// ends with its last whole line; the caller then writes no more.
     pub fn append(&mut self, line: &Metrics) -> io::Result<()> {
@@ -429,6 +429,12 @@ impl MetricsLog {
         }
         self.good += text.len() as u64;
         self.unsynced += 1;
+        Ok(())
+    }
+
+    /// Put the file on the disk if [`SYNC_EVERY_LINES`] lines were written since it last
+    /// was. A failure here comes after whole lines: nothing is taken off the file.
+    pub fn sync_if_due(&mut self) -> io::Result<()> {
         if self.unsynced >= SYNC_EVERY_LINES {
             self.sync()?;
         }
@@ -441,18 +447,44 @@ impl MetricsLog {
         self.file.sync_all()
     }
 
-    /// Whether the file the lines go to is still the file named `metrics.jsonl` in `folder`:
-    /// not once the folder was removed, moved away or replaced.
-    pub fn is_in(&self, folder: &Path) -> bool {
+    /// Where the file the lines go to is, seen from `folder`.
+    pub fn place(&self, folder: &Path) -> Place {
         use std::os::unix::fs::MetadataExt;
         match (
             self.file.metadata(),
             fs::metadata(folder.join(METRICS_FILE)),
         ) {
-            (Ok(open), Ok(named)) => open.dev() == named.dev() && open.ino() == named.ino(),
-            _ => false,
+            (Ok(open), Ok(named)) if open.dev() == named.dev() && open.ino() == named.ino() => {
+                Place::Here
+            }
+            (Ok(_), Ok(_)) => Place::Gone,
+            (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => Place::Gone,
+            _ => Place::Unknown,
         }
     }
+
+    /// Carry on in the file named `metrics.jsonl` in `folder` as it is now, after its last
+    /// byte: for a folder that came back under another identity (a disk mounted again).
+    pub fn reopen(&mut self, folder: &Path) -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(folder.join(METRICS_FILE))?;
+        self.good = file.seek(io::SeekFrom::End(0))?;
+        self.file = file;
+        self.unsynced = 0;
+        Ok(())
+    }
+}
+
+/// What [`MetricsLog::place`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The name in the folder is the file the lines go to.
+    Here,
+    /// The name is not there, or is another file.
+    Gone,
+    /// It could not be looked at (the folder cannot be read just now): nothing is known.
+    Unknown,
 }
 
 /// The lines of `metrics.jsonl` in `folder`. A last line that does not parse (cut short by a

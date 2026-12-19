@@ -94,6 +94,24 @@ def replay_session(
     return folder
 
 
+def session_sample(part: dict, sample: int) -> int:
+    """Where a part's sample lies on the session timeline (as in the docs)."""
+    for jump in reversed(part.get("jumps", [])):
+        if jump["sample"] <= sample:
+            return jump["session_sample"] + sample - jump["sample"]
+    return part["first_session_sample"] + sample
+
+
+def read_parts(folder: Path, session: dict) -> list:
+    """The recording of each part, ``None`` for a part without one (as in the docs)."""
+    return [
+        open_eno.read_recording(folder / part["dir"])
+        if part.get("recorded", True)
+        else None
+        for part in session["parts"]
+    ]
+
+
 def read_lines(folder: Path) -> list[dict]:
     return [
         json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()
@@ -254,3 +272,68 @@ def test_no_piece_of_a_text_field_of_the_csv_begins_as_a_formula(worn, tmp_path)
     assert changed > 600
     for row in rows:
         assert len(row) == 25
+
+
+def test_a_part_without_a_recording_is_skipped_by_a_reader(worn, tmp_path):
+    """The engine could not start part 2's recording: the session still reads."""
+    folder = Path(
+        app_example(
+            "replay_session",
+            "--no-recording-for-part",
+            2,
+            tmp_path / "sessions",
+            "focus",
+            50,
+            100,
+            worn,
+            worn,
+        )
+    )
+    session = json.loads((folder / "session.json").read_text())
+    assert [p["recorded"] for p in session["parts"]] == [True, False]
+    assert "part-02" in session["save_error"]
+    assert not (folder / "part-02").is_dir()
+    first, second = read_parts(folder, session)
+    assert first.data.shape == (9996, 4)
+    assert second is None
+    # The lines of both links are there all the same.
+    lines = read_lines(folder)
+    part = session["parts"][1]
+    last = session_sample(part, part["samples"]) // 250
+    assert lines[-1]["second"] == last
+    assert session["actual_s"] * 250 == session_sample(part, part["samples"])
+
+
+def test_a_jump_inside_a_part_places_its_samples(worn, tmp_path):
+    """A link that went silent for 300 s and carried on: one part with a jump."""
+    raw = (worn / "raw.bin").read_bytes()
+    silent = tmp_path / "silent"
+    silent.mkdir()
+    cut = 100_000
+    (silent / "raw.bin").write_bytes(raw[:cut] + bytes(1_500_000) + raw[cut:])
+    # As a recording that was never closed: its counts are those its bytes decode to.
+    meta = json.loads((worn / "meta.json").read_text())
+    meta.update(finished=False, samples=0, lost=0)
+    (silent / "meta.json").write_text(json.dumps(meta))
+
+    folder = replay_session(tmp_path / "sessions", "focus", 50, 0, silent)
+    session = json.loads((folder / "session.json").read_text())
+    (part,) = session["parts"]
+    (jump,) = part["jumps"]
+    (recording,) = read_parts(folder, session)
+    assert recording.data.shape[0] == part["samples"] - part["lost"]
+    # Before the jump the samples lie where they are; from it on, further on by what
+    # the clock measured (about 300 s), from a whole second.
+    assert session_sample(part, jump["sample"] - 1) == jump["sample"] - 1
+    assert session_sample(part, jump["sample"]) == jump["session_sample"]
+    assert jump["session_sample"] % 250 == 0
+    moved_s = (jump["session_sample"] - jump["sample"]) / 250
+    assert 295 <= moved_s <= 305, moved_s
+    assert session["actual_s"] * 250 == session_sample(part, part["samples"])
+    # Every line after the jump holds a second its samples map to.
+    lines = read_lines(folder)
+    late = [
+        line["second"] for line in lines if line["second"] * 250 > jump["sample"] + 250
+    ]
+    assert late and late[0] == jump["session_sample"] // 250 + 1
+    assert late[-1] <= session_sample(part, part["samples"]) // 250

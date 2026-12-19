@@ -29,8 +29,8 @@ use crate::gaps::{align_up, between_links, inside_link, unexplained_is_long, Gap
 use crate::say::{say, say_replay};
 use crate::session_files::{
     folder_name, new_folder, part_dir, session_id, sync_dir, sync_files, write_session, EndedBy,
-    Jump, Limits, Measure, MetricsLog, Part, SampleRef, Scores, Seconds, SessionFile, TaskStretch,
-    FORMAT, METRICS_FILE, SESSION_FILE, VERSION,
+    Jump, Limits, Measure, MetricsLog, Part, Place, SampleRef, Scores, Seconds, SessionFile,
+    TaskStretch, FORMAT, METRICS_FILE, SESSION_FILE, VERSION,
 };
 use crate::settings::Settings;
 use crate::source::{Link, Next, Source, RECORDING_ENDED};
@@ -59,7 +59,19 @@ pub const NO_SESSION: &str = "No session is running.";
 /// What a command that needs the link says while it is lost.
 pub const NOT_CONNECTED: &str = "The headset is not connected. Try again when the signal is back.";
 /// The same while a replay is between two of its parts.
+/// The label of the marker at the end of a session.
+const SESSION_END: &str = "session end";
 pub const NOT_PLAYING: &str = "The replay is between two parts. Try again when it goes on.";
+/// What is said when something needs the link and there is none, for a source of `kind`
+/// (`replay` or `headset`).
+pub fn no_link_sentence(kind: &str) -> &'static str {
+    if kind == "replay" {
+        NOT_PLAYING
+    } else {
+        NOT_CONNECTED
+    }
+}
+
 /// How long the engine goes on taking chunks that come at once after a silence, to see
 /// whether they account for it.
 const BACKLOG_WAIT: Duration = Duration::from_millis(50);
@@ -471,6 +483,8 @@ struct Worker {
     /// The source's clock when the link was lost.
     lost_at_s: Option<f64>,
     limits: Limits,
+    /// Lines in a row before which the session's folder was found gone.
+    gone_checks: u8,
     /// Task switches asked for a session second that has not come yet.
     switches: Vec<(u64, Option<String>)>,
     /// Lines given so far.
@@ -701,6 +715,7 @@ impl Engine {
             said_at: None,
             lost_at_s: None,
             limits,
+            gone_checks: 0,
             switches: Vec::new(),
             line_count: 0,
             // `session start` and the first task's marker.
@@ -919,11 +934,7 @@ impl Worker {
 
     /// What is said when something needs the link and there is none.
     fn no_link(&self) -> String {
-        if self.session.source == "replay" {
-            NOT_PLAYING.to_string()
-        } else {
-            NOT_CONNECTED.to_string()
-        }
+        no_link_sentence(&self.session.source).to_string()
     }
 
     /// Rewrite `session.json`, when the session is saved.
@@ -942,6 +953,18 @@ impl Worker {
         let Some(live) = self.live.as_ref() else {
             return Err(no_link);
         };
+        // The last marker a session can hold is kept for `session end`.
+        let most = if label == SESSION_END {
+            self.limits.markers
+        } else {
+            self.limits.markers.saturating_sub(1)
+        };
+        if self.markers >= most {
+            return Err(format!(
+                "A session can hold at most {} markers.",
+                self.limits.markers
+            ));
+        }
         let sample = match (&live.recording, &live.headset) {
             // The recording closes when the link drops: the marker has no sample to sit on.
             (Some(recording), _) => recording.mark(label).map_err(|_| no_link)?,
@@ -1003,12 +1026,6 @@ impl Worker {
         let text = clean(text, "marker")?;
         if text.is_empty() {
             return Err("A marker needs a text.".to_string());
-        }
-        if self.markers >= self.limits.markers {
-            return Err(format!(
-                "A session can hold at most {} markers.",
-                self.limits.markers
-            ));
         }
         let sample = self.mark(&format!("marker: {text}"))?;
         Ok(MarkerPlaced {
@@ -1072,7 +1089,7 @@ impl Worker {
             Err(e) => {
                 self.note(format!(
                     "The analysis stopped at a stretch of the signal it could not take ({e}); \
-                     it started again with the next link."
+                     it starts again only if the link comes back."
                 ));
                 self.analysis_stopped = true;
                 self.refused = Some(format!(
@@ -1096,22 +1113,25 @@ impl Worker {
                 links.window_end_s += self.offset_s;
             }
         }
-        if let (Some(log), Some(folder)) = (self.metrics.as_mut(), self.folder.as_ref()) {
-            if !log.is_in(folder) {
-                // Lines added to a file that was removed do not fail: look.
-                self.metrics = None;
-                self.note_not_saved(
-                    "The session's folder is no longer where it was made. The session is no \
-                     longer being saved whole."
-                        .to_string(),
-                );
-            } else if let Err(e) = log.append(&line) {
+        self.look_for_the_folder();
+        if let Some(log) = self.metrics.as_mut() {
+            if let Err(e) = log.append(&line) {
                 // What was written of the line is taken off again, and no line follows a
                 // line that is missing.
                 self.metrics = None;
                 self.note_save_error(
                     &format!(
                         "{METRICS_FILE} could not be written from second {} on",
+                        line.second
+                    ),
+                    &e,
+                );
+            } else if let Err(e) = log.sync_if_due() {
+                // The line itself was written whole; the lines after it are not written.
+                self.metrics = None;
+                self.note_save_error(
+                    &format!(
+                        "{METRICS_FILE} could not be put on the disk after second {}",
                         line.second
                     ),
                     &e,
@@ -1180,10 +1200,47 @@ impl Worker {
         }
     }
 
-    /// End the session because it reached one of its limits.
+    /// End the session because it reached one of its limits. The analysis takes no more.
     fn end_at_limit(&mut self, why: String) {
         self.note(format!("The session was ended: {why}."));
         self.ending = Some(EndedBy::Limit);
+        self.analysis_stopped = true;
+    }
+
+    /// Before each line: is the file the lines go to still `metrics.jsonl` of the session's
+    /// folder? Lines added to a file that was removed do not fail, so this is looked at.
+    ///
+    /// Only a definite answer counts, and only twice in a row: the name is not there, or is
+    /// another file, at two lines one after the other. A folder that cannot be looked at
+    /// just now (a drive that answers with an error) says nothing either way, and saving
+    /// goes on. A folder that is there again under another identity, as after a drive was
+    /// mounted again, is the session's own if its `session.json` holds this session's id:
+    /// the lines then go on after the last byte of the file that is there.
+    fn look_for_the_folder(&mut self) {
+        let (Some(log), Some(folder)) = (self.metrics.as_mut(), self.folder.as_ref()) else {
+            return;
+        };
+        match log.place(folder) {
+            Place::Here => self.gone_checks = 0,
+            Place::Unknown => {}
+            Place::Gone => {
+                let own = crate::session_files::read_session_file(folder)
+                    .is_ok_and(|file| file.id == self.session.id);
+                if own && log.reopen(folder).is_ok() {
+                    self.gone_checks = 0;
+                    return;
+                }
+                self.gone_checks += 1;
+                if self.gone_checks >= 2 {
+                    self.metrics = None;
+                    self.note_not_saved(
+                        "The session's folder is no longer where it was made. The session \
+                         is no longer being saved whole."
+                            .to_string(),
+                    );
+                }
+            }
+        }
     }
 
     /// The time since the chunk before, on the source's clock, when it can be trusted: only
@@ -1227,6 +1284,14 @@ impl Worker {
             live.read_end = chunk.first_sample + chunk.data.len() as u64 + inside;
             live.lost += chunk.lost;
             advance = std::mem::take(&mut live.advance_pending);
+        }
+        if restart_at.is_some_and(|first| first as f64 / RATE >= self.limits.session_s) {
+            // The silence took the session past the longest it can last: it ends here, and
+            // no jump is written.
+            restart_at = None;
+            if self.ending.is_none() {
+                self.end_at_limit("it had reached the longest a session can last".to_string());
+            }
         }
         if let Some(first) = restart_at {
             // The recording carries on with its own sample numbers; the session timeline
@@ -1272,7 +1337,7 @@ impl Worker {
             return;
         }
         if mark_end {
-            let _ = self.mark("session end");
+            let _ = self.mark(SESSION_END);
         }
         if let Some(headset) = self.live.as_mut().and_then(|live| live.headset.take()) {
             // Stops the reader: the rows not yet cut come as a last chunk, the recording
@@ -1428,8 +1493,15 @@ impl Worker {
                 .headset
                 .record(&folder.join(&dir), None)
                 .and_then(|handle| {
-                    let label = task_marker(self.current_task().and_then(|t| t.label.as_deref()));
-                    handle.mark_at_start(&label).map(|()| handle)
+                    // Counted like every marker; left out when only the place of
+                    // `session end` is left.
+                    if self.markers + 1 < self.limits.markers {
+                        let label =
+                            task_marker(self.current_task().and_then(|t| t.label.as_deref()));
+                        handle.mark_at_start(&label)?;
+                        self.markers += 1;
+                    }
+                    Ok(handle)
                 });
             match started {
                 Ok(handle) => recording = Some(handle),

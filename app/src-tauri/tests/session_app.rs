@@ -598,3 +598,129 @@ fn a_quit_or_a_closed_window_ends_the_session_and_leaves_it_whole() {
         assert_eq!(found.sessions[0].ended_by, Some(EndedBy::Quit), "{how}");
     }
 }
+
+/// Start the app on a quit scenario and wait for it to end by itself.
+fn run_to_quit(dir: &TempDir, scenario: &Value, more: &[(&str, &str)]) -> PathBuf {
+    let (run_dir, file) = environment(dir, scenario);
+    let mut env = vec![
+        ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-session.html"),
+        ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "120"),
+        ("OPEN_ENO_APP_SELFTEST_SCENARIO", file.to_str().unwrap()),
+    ];
+    env.extend_from_slice(more);
+    let mut child = spawn_app_in(BIN, &run_dir, &env);
+    let began = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if began.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the app had not quit after 60 s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    run_dir
+}
+
+/// A quit asked for while the session is still being started: the start is refused and
+/// nothing is made, or the session it made is ended whole. Never a session left running.
+#[test]
+fn a_quit_during_the_start_leaves_no_session_or_a_whole_one() {
+    for round in 0..3 {
+        let dir = TempDir::new("app-quit-at-start");
+        let scenario = json!({
+            "name": "quit",
+            "how": "exit",
+            "quit_at": 0,
+            "parts": [text(&stepped_dir(&dir))],
+            "speed": 8,
+            "args": { "kind": "focus", "save": true },
+        });
+        let run_dir = run_to_quit(&dir, &scenario, &[]);
+        let found = scan(&run_dir.join("sessions")).unwrap();
+        assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+        println!(
+            "round {round}: a quit during the start left {} session(s)",
+            found.sessions.len()
+        );
+        for session in &found.sessions {
+            assert!(session.finished, "round {round}: {session:?}");
+            assert_eq!(session.ended_by, Some(EndedBy::Quit));
+        }
+    }
+}
+
+/// The wait at a quit runs out before the session has ended (here 1 ms): the app quits all
+/// the same, and what is on the disk is a session the Log reads.
+#[test]
+fn a_quit_that_cannot_wait_leaves_a_session_the_log_reads() {
+    let dir = TempDir::new("app-quit-no-wait");
+    let scenario = json!({
+        "name": "quit",
+        "how": "exit",
+        "quit_at": 30,
+        "parts": [text(&stepped_dir(&dir))],
+        "speed": 8,
+        "args": { "kind": "focus", "save": true },
+    });
+    let began = Instant::now();
+    let run_dir = run_to_quit(
+        &dir,
+        &scenario,
+        &[("OPEN_ENO_APP_SELFTEST_QUIT_WAIT_MS", "1")],
+    );
+    // 30 s of signal at speed 8 and the start of the app: not the 10 s of a full wait more.
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+    let found = scan(&run_dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.sessions.len(), 1);
+    let session = &found.sessions[0];
+    println!(
+        "a quit with 1 ms to wait left the session finished: {}",
+        session.finished
+    );
+    assert!(session.actual_s >= 29.0, "{}", session.actual_s);
+    let whole = open_eno_app::log::read(&run_dir.join("sessions"), &session.id).unwrap();
+    assert!(whole.metrics.len() >= 29);
+    let part = read_recording(&session_folder(&run_dir).join("part-01")).unwrap();
+    assert!(part.data.len() >= 7000, "{}", part.data.len());
+    if !session.finished {
+        assert_eq!(session.ended_by, None);
+        assert!(
+            !read_session_file(&session_folder(&run_dir))
+                .unwrap()
+                .finished
+        );
+    }
+}
+
+#[test]
+fn a_start_that_is_refused_leaves_the_recording_open_as_before() {
+    let dir = TempDir::new("app-failed-start");
+    let scenario = json!({
+        "name": "failed_start",
+        "parts": [text(&stepped_dir(&dir))],
+        "speed": 16,
+        "args": { "kind": "focus", "save": true },
+    });
+    let run = run_scenario(&dir, &scenario, &[]);
+    let info = run.info("failed_start");
+    assert_eq!(
+        info["refused"],
+        "The planned length must be at least one second."
+    );
+    // The preview goes on after the refusal: seconds of contact keep coming.
+    let (before, after) = (
+        info["contact_before"].as_u64().unwrap(),
+        info["contact_after"].as_u64().unwrap(),
+    );
+    assert!(after >= before + 10, "{before} then {after}");
+    // And a session can be started on it without opening it again.
+    assert_eq!(info["saved"], true);
+    let found = scan(&run.dir.join("sessions")).unwrap();
+    assert_eq!(found.sessions.len(), 1);
+    assert!(found.sessions[0].finished);
+}

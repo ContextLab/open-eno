@@ -681,3 +681,36 @@ fn a_session_stops_at_the_most_parts_and_the_log_lists_it() {
     assert!(found.skipped.is_empty(), "{:?}", found.skipped);
     assert_eq!(found.sessions[0].note, summary.note);
 }
+
+#[test]
+fn a_silence_inside_a_link_that_passes_the_longest_timeline_ends_the_session() {
+    let dir = TempDir::new("reconnect-clock-limit");
+    let rows = signals::stepped();
+    let mut bytes = packets(&rows[..30000], 0);
+    bytes.extend(std::iter::repeat_n(0u8, 1_500_000));
+    bytes.extend(packets(&rows[30000..], 30000));
+    let silent = dir.join("silent");
+    recording(&silent, &bytes);
+    // 120 s, then 300 s of silence: past a longest timeline of 200 s.
+    let limits = Limits {
+        session_s: 200.0,
+        ..Limits::default()
+    };
+    let mut s = run_within(
+        link(vec![silent], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+        limits,
+    );
+    let summary = s.engine.wait();
+    s.events.rest();
+    assert_eq!(summary.ended_by, EndedBy::Limit);
+    assert!(summary.note.unwrap().contains("longest"));
+    // No jump was written and no line placed past the limit.
+    let file = s.session_file();
+    assert!(file.parts[0].jumps.is_empty());
+    assert_eq!(s.lines().len(), 120);
+    assert!(summary.actual_s <= 200.0, "{}", summary.actual_s);
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+}

@@ -142,6 +142,9 @@ pub struct SessionDetail {
     pub tasks: Vec<TaskTotals>,
     /// The markers of every part, in the order of the parts.
     pub markers: Vec<PartMarker>,
+    /// A sentence when not everything of the session is given here (it holds more markers
+    /// than are read); `None` when all of it is.
+    pub cut: Option<String>,
 }
 
 /// What [`export_csv`] wrote.
@@ -664,10 +667,11 @@ pub fn read(sessions_dir: &Path, id: &str) -> Result<SessionDetail, String> {
     let mut markers: Vec<PartMarker> = Vec::new();
     let mut budget = Budget::new();
     for (n, part) in session.parts.iter().enumerate() {
-        if !part.recorded || markers.len() >= MAX_MARKERS {
+        if !part.recorded || markers.len() > MAX_MARKERS {
             continue;
         }
-        let most = MAX_MARKERS - markers.len();
+        // One more than is given, to know whether there are more.
+        let most = MAX_MARKERS + 1 - markers.len();
         markers.extend(part_markers(
             &folder,
             &entry.id,
@@ -677,7 +681,16 @@ pub fn read(sessions_dir: &Path, id: &str) -> Result<SessionDetail, String> {
             most,
         )?);
     }
+    let cut = (markers.len() > MAX_MARKERS).then(|| {
+        markers.truncate(MAX_MARKERS);
+        format!(
+            "The session {} holds more than {MAX_MARKERS} markers: only the first \
+             {MAX_MARKERS} are given.",
+            entry.id
+        )
+    });
     Ok(SessionDetail {
+        cut,
         longest_s: summary::longest(&lines),
         tasks: summary::by_task(&entry.tasks, &lines, entry.actual_s),
         markers,

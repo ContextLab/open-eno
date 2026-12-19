@@ -31,7 +31,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use open_eno::analysis::filter::Mains;
 use open_eno::analysis::pipeline::{Analyzer, Config};
@@ -151,6 +151,21 @@ impl Preview {
             let _ = thread.join();
         }
     }
+
+    /// End the preview and wait at most `within` for its link to close; after that it is
+    /// left to end by itself.
+    fn end_within(mut self, within: Duration) {
+        self.stop.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + within;
+        if let Some(thread) = self.thread.take() {
+            while !thread.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
+    }
 }
 
 /// The source that was opened, its preview, and the engine of the running or last session.
@@ -180,21 +195,44 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 /// recording writes its BDF file, which takes seconds.
 pub const QUIT_WAIT: Duration = Duration::from_secs(10);
 
+/// What `start_session` says once the app is quitting.
+pub const QUITTING_NOW: &str = "The app is quitting.";
+/// In a self-test run: milliseconds to wait at a quit instead of [`QUIT_WAIT`].
+const QUIT_WAIT_MS: &str = "OPEN_ENO_APP_SELFTEST_QUIT_WAIT_MS";
+
+fn quit_wait() -> Duration {
+    selftest_dir()
+        .and_then(|_| std::env::var(QUIT_WAIT_MS).ok())
+        .and_then(|ms| ms.parse().ok())
+        .map_or(QUIT_WAIT, Duration::from_millis)
+}
+
 /// End the running session because the app is quitting or its window was closed, waiting
 /// at most [`QUIT_WAIT`] for its files. A session that has not ended by then is left as it
 /// is on the disk, which the Log reads as an unfinished session.
+///
+/// A quit and a start exclude each other: from the first line here no session is started
+/// any more, and a start that was already under way is waited for (within the same time)
+/// and its session ended. Called again (the app asks to exit, then exits), it tries once
+/// more to end a session that had not ended the first time.
 pub fn end_for_quit() {
     QUITTING.store(true, Ordering::SeqCst);
-    let (engine, preview) = {
-        let mut hub = hub();
-        hub.source = None;
-        (hub.engine.take(), hub.preview.take())
+    let deadline = Instant::now() + quit_wait();
+    let (engine, preview) = loop {
+        {
+            let mut hub = hub();
+            if !hub.starting || Instant::now() >= deadline {
+                hub.source = None;
+                break (hub.engine.clone(), hub.preview.take());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
     };
     if let Some(engine) = engine {
-        let _ = engine.quit(QUIT_WAIT);
+        let _ = engine.quit(deadline.saturating_duration_since(Instant::now()));
     }
     if let Some(preview) = preview {
-        preview.end();
+        preview.end_within(Duration::from_secs(1));
     }
 }
 
@@ -452,6 +490,10 @@ pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, 
     // counts as running, so nothing is opened or started in between.
     let (source, preview) = {
         let mut hub = hub();
+        // Looked at under the lock a quit takes before it looks for a start under way.
+        if QUITTING.load(Ordering::SeqCst) {
+            return Err(QUITTING_NOW.to_string());
+        }
         if hub.running() {
             return Err(ALREADY_RUNNING.to_string());
         }
@@ -470,11 +512,39 @@ pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, 
         let (settings, sessions) = in_use(&app)?;
         Engine::start(source, args, &settings, &sessions, sink(&app))
     })();
-    let mut hub = hub();
-    hub.starting = false;
-    let (engine, started) = started?;
-    hub.engine = Some(Arc::new(engine));
-    Ok(started)
+    match started {
+        Ok((engine, started)) => {
+            let mut hub = hub();
+            hub.engine = Some(Arc::new(engine));
+            hub.starting = false;
+            Ok(started)
+        }
+        Err(why) => {
+            // The source is still the one that was opened: it is shown again as before
+            // the start was asked for.
+            let again = hub().source.as_ref().map(Source::again);
+            let preview = again.and_then(|mut source| {
+                let settings = in_use(&app).ok()?.0;
+                match source.next() {
+                    Next::Link(link) => Some(Preview::start(
+                        link,
+                        source.kind(),
+                        mains(&settings),
+                        sink(&app),
+                    )),
+                    _ => None,
+                }
+            });
+            let mut hub = hub();
+            hub.starting = false;
+            match preview {
+                Some(preview) if hub.source.is_some() => hub.preview = Some(preview),
+                // No preview could be started: nothing is left open.
+                _ => hub.source = None,
+            }
+            Err(why)
+        }
+    }
 }
 
 /// Close the current task stretch and begin one with `label`.

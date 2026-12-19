@@ -1337,8 +1337,41 @@ fn the_parts_of_one_session_share_one_budget() {
     edit(&folder, |j| {
         j["parts"].as_array_mut().unwrap().truncate(2);
     });
+    let whole = read(&sessions, "many-markers").unwrap();
+    assert_eq!(whole.markers.len(), 100_000);
+    // And it says that there were more.
+    let cut = whole.cut.expect("a sentence");
+    assert!(cut.contains("100000") && cut.ends_with('.'), "{cut}");
+    // With exactly the most, nothing is cut and nothing is said.
+    std::fs::write(folder.join("part-02/markers.jsonl"), line.repeat(40_000)).unwrap();
+    let whole = read(&sessions, "many-markers").unwrap();
+    assert_eq!((whole.markers.len(), whole.cut), (100_000, None));
+}
+
+#[test]
+fn a_session_file_from_before_jumps_and_unrecorded_parts_still_reads() {
+    let (_dir, sessions) = sessions("log-older-file");
+    // As the app wrote it before these fields existed.
+    let folder = copy_of_c(&sessions, "older", |j| {
+        let file = j.as_object_mut().unwrap();
+        assert!(file.remove("save_error").is_some());
+        assert!(file.remove("note").is_some());
+        for part in j["parts"].as_array_mut().unwrap() {
+            let part = part.as_object_mut().unwrap();
+            assert!(part.remove("jumps").is_some());
+            assert!(part.remove("recorded").is_some());
+        }
+    });
+    assert!(skipped_names(&sessions).is_empty());
+    let whole = read(&sessions, "older").unwrap();
+    assert!(whole.session.parts[0].recorded);
+    assert!(whole.session.parts[0].jumps.is_empty());
+    assert_eq!((whole.entry.save_error, whole.entry.note), (None, None));
     assert_eq!(
-        read(&sessions, "many-markers").unwrap().markers.len(),
-        100_000
+        open_eno_app::session_files::read_session_file(&folder)
+            .unwrap()
+            .parts[0]
+            .session_sample(250),
+        250
     );
 }

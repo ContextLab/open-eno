@@ -150,7 +150,7 @@ A planned length also ends a session that is waiting for its link.
 
 ## What a session can hold
 
-The app ends a session, with `ended_by` `limit` and a sentence in `note`, when it has 86,400 lines (the seconds of 24 hours of signal) or its timeline reaches 7 days less one hour. A session holds at most 1000 parts (the link that would begin part 1001 ends the session) and at most 1000 task stretches and 100,000 markers (one more is refused with a sentence). These are the limits within which the Log reads a session, so the app writes no session its own Log refuses.
+The app ends a session, with `ended_by` `limit` and a sentence in `note`, when it has 86,400 lines (the seconds of 24 hours of signal) or its timeline reaches 7 days less one hour. A session holds at most 1000 parts (the link that would begin part 1001 ends the session) and at most 1000 task stretches and 100,000 markers, counting every marker of every part and the app's own among them (one more is refused with a sentence; the last place is kept for `session end`). A silence inside a link that would take the timeline past its limit ends the session too. These are the limits within which the Log reads a session, so the app writes no session its own Log refuses.
 
 ## Quitting, crashes and power loss
 
@@ -175,7 +175,7 @@ What the app asks the system to put on the disk, and so what is there after the 
 The first thing that goes wrong while saving is said in the `session` event at once (`save_error`), written into `session.json`, and shown in the Log. The session itself goes on.
 
 - A line that cannot be written whole (a full disk) is taken off the file again, and no more lines are written: `metrics.jsonl` ends with its last whole line.
-- If the session folder is removed, moved or replaced during the session, this is noticed at the next line.
+- If the session folder is removed, moved away or replaced by another folder during the session, this is said once it was found so before two lines one after the other (within about two seconds). A folder that cannot be looked at for a while (a drive that answers with an error) is not taken for gone: saving goes on and nothing is said. A folder that is back under another identity, as after a drive was mounted again, is the session's own if its `session.json` holds the session's id: the lines then go on at the end of the `metrics.jsonl` that is there. The recording of the part that was open cannot be carried over like this, and that is said when the part closes.
 
 ## The Log and the CSV
 
@@ -223,7 +223,7 @@ Session folders are passed from person to person, so the Log treats a session fo
 - the seconds of the lines must rise from line to line;
 - `session.json`, a part's `meta.json` and its `markers.jsonl` are at most 4 MB each;
 - at most 1000 tasks and 1000 parts, at most 1000 jumps in a part, and every jump in order and within 7 days;
-- of the recordings of one session, all parts together, at most 16 MB of `meta.json` and `markers.jsonl` files and at most 100,000 markers are read;
+- of the recordings of one session, all parts together, at most 16 MB of `meta.json` and `markers.jsonl` files and at most 100,000 markers are read; when a session holds more markers, reading it says so;
 - a part's folder must be named as the app names it (`part-01` for the first, and so on); for a part with `recorded` false nothing is looked for under that name;
 - the session folder, its part folders and the files read in them must be real folders and files, not links.
 
@@ -293,7 +293,7 @@ The events the page receives are `link`, `contact`, `trace`, `metrics` and `sess
 
 ## Reading a session folder
 
-Each part reads with the Python package, and the other two files are JSON:
+Each part reads with the Python package, and the other two files are JSON. A part with `recorded` false has no folder, and a part with jumps places its samples by them:
 
 ```text
 import json
@@ -304,7 +304,22 @@ import open_eno
 folder = Path("2026-12-17T19-02-21Z-focus")
 session = json.loads((folder / "session.json").read_text())
 lines = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
+
+
+def session_sample(part, sample):
+    """Where a part's sample lies on the session timeline."""
+    for jump in reversed(part.get("jumps", [])):
+        if jump["sample"] <= sample:
+            return jump["session_sample"] + sample - jump["sample"]
+    return part["first_session_sample"] + sample
+
+
 for part in session["parts"]:
+    if not part.get("recorded", True):
+        print(part["dir"], "has no recording")
+        continue
     recording = open_eno.read_recording(folder / part["dir"])
-    print(part["dir"], recording.data.shape, part["first_session_sample"])
+    print(part["dir"], recording.data.shape, session_sample(part, 0))
 ```
+
+A session file written before `recorded` and `jumps` existed has neither; it reads as recorded and without jumps.

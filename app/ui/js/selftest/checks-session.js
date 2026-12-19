@@ -2,7 +2,7 @@
 // it received. The backend plays recordings as the link; the scenario file names them.
 //
 // One check is registered, named after the scenario's `name`:
-// session, order, replay, crash, quit or log.
+// session, order, replay, crash, quit, failed_start or log.
 
 import { expect, invoke, listen, register } from "./run.js";
 
@@ -195,6 +195,13 @@ async function crash() {
 async function quit() {
   const seen = await watch();
   await source();
+  if (scenario.quit_at === 0) {
+    // The quit is asked for while the start is still under way.
+    const starting = invoke("start_session", { args: scenario.args }).catch(() => {});
+    invoke("selftest_quit", { how: scenario.how });
+    await starting;
+    await new Promise(() => {});
+  }
   seen.onSecond = (second) => {
     if (second === scenario.quit_at) invoke("selftest_quit", { how: scenario.how });
   };
@@ -203,12 +210,26 @@ async function quit() {
   await new Promise(() => {});
 }
 
+async function failed_start() {
+  const seen = await watch();
+  await source();
+  await seen.previewed;
+  const refused = await refusal("start_session", { args: { ...scenario.args, planned_s: 0 } });
+  // The recording is shown again as before the start was asked for.
+  const before = seen.counts.contact;
+  await new Promise((done) => setTimeout(done, 1500));
+  const after = seen.counts.contact;
+  const started = await invoke("start_session", { args: scenario.args });
+  await seen.ended;
+  return { refused, contact_before: before, contact_after: after, saved: started.saved, links: seen.links };
+}
+
 async function log() {
   const list = await invoke("list_sessions");
   const detail = list.sessions.length ? await invoke("read_session", { id: list.sessions[0].id }) : null;
   return { list, detail };
 }
 
-const checks = { session, order, replay, crash, quit, log };
+const checks = { session, order, replay, crash, quit, failed_start, log };
 expect(scenario.name in checks, `no scenario named ${scenario.name}`);
 register(scenario.name, checks[scenario.name], LIMIT_MS);
