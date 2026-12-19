@@ -80,6 +80,10 @@ fn an_hour_of_noise_is_labelled_in_under_5_percent_of_its_seconds() {
         let calm = count(&lines, 61, State::Calm);
         assert!(focused <= MOST, "{what}: {focused} seconds are Focused");
         assert!(calm <= MOST, "{what}: {calm} seconds are Calm");
+        // The bound is the requirement. What these two fixed signals gave
+        // when the rule was written is none at all; it is pinned so that a
+        // drift is seen.
+        assert_eq!((focused, calm), (0, 0), "{what}");
 
         if (seed, kind) != (1, SessionKind::Focus) {
             continue;

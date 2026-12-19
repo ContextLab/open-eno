@@ -68,6 +68,41 @@ fn two_channels_are_averaged_after_the_division() {
     assert!((indices.focus + 0.336472).abs() > 0.1, "{indices:?}");
 }
 
+// The two indices share all three band powers. More theta lowers both;
+// more alpha raises calm and lowers focus; more 13 to 20 Hz power raises
+// focus and lowers calm.
+#[allow(clippy::approx_constant)]
+#[test]
+fn the_indices_can_move_together_and_apart() {
+    let bands = |theta: f64, alpha: f64, beta_low: f64| IndexBands {
+        theta,
+        alpha,
+        beta_low,
+        muscle: 1.0,
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 1e-6, "{actual} for {expected}");
+    };
+    let start = bands(50.0, 50.0, 50.0);
+    near(focus_index(&start).unwrap(), -0.693147);
+    near(calm_index(&start).unwrap(), -0.693147);
+
+    // Together: theta falls from 50 to 10 and both indices rise.
+    let less_theta = bands(10.0, 50.0, 50.0);
+    near(focus_index(&less_theta).unwrap(), -0.182322);
+    near(calm_index(&less_theta).unwrap(), -0.182322);
+
+    // Apart: alpha rises from 50 to 200; calm rises and focus falls.
+    let more_alpha = bands(50.0, 200.0, 50.0);
+    near(focus_index(&more_alpha).unwrap(), -1.609438);
+    near(calm_index(&more_alpha).unwrap(), 0.693147);
+
+    // Apart the other way: 13 to 20 Hz rises from 50 to 200.
+    let more_beta = bands(50.0, 50.0, 200.0);
+    near(focus_index(&more_beta).unwrap(), 0.693147);
+    near(calm_index(&more_beta).unwrap(), -1.609438);
+}
+
 #[test]
 fn no_power_gives_no_index() {
     let zero = IndexBands {

@@ -42,12 +42,16 @@ pub struct StateNumbers {
     /// The level, in baseline standard deviations, at or above which an
     /// index counts towards turning on.
     pub enter_sd: f64,
-    /// Seconds in a row at or above `enter_sd` that turn an index on.
+    /// Seconds at or above `enter_sd`, with no second below it between
+    /// them, that turn an index on. Seconds without a z do not count and do
+    /// not break the run.
     pub enter_hold_s: u32,
     /// The level, in baseline standard deviations, below which an index
     /// counts towards turning off.
     pub leave_sd: f64,
-    /// Seconds in a row below `leave_sd` that turn an index off.
+    /// Seconds below `leave_sd`, with no second at or above it between
+    /// them, that turn an index off. Seconds without a z do not count and
+    /// do not break the run.
     pub leave_hold_s: u32,
     /// The most seconds in a row without a z that a latch is kept through.
     pub max_gap_s: u32,
@@ -82,8 +86,9 @@ impl Default for StateNumbers {
 pub struct Latch {
     /// Whether the index currently counts as above its level.
     pub on: bool,
-    /// Seconds in a row the index has been on the other side of the level
-    /// that would change `on`.
+    /// Seconds the index has been on the other side of the level that
+    /// would change `on`, with no second on this side between them. Seconds
+    /// without a z are not counted and do not end the run.
     pub run_s: u32,
     /// Seconds in a row without a z.
     pub quiet_s: u32,
@@ -93,21 +98,27 @@ pub struct Latch {
 /// the baseline has ended.
 ///
 /// `latch.on` says whether the index currently counts as "above its level".
-/// `latch.run_s` is how many seconds in a row the index has been on the
-/// other side of the level that would change that, and `latch.quiet_s` how
-/// many seconds in a row had no z. `z` is this second's index as a distance
+/// `latch.run_s` is how many seconds the index has been on the other side
+/// of the level that would change that, and `latch.quiet_s` how many
+/// seconds in a row had no z. `z` is this second's index as a distance
 /// from the session's baseline median, in baseline standard deviations;
 /// `None` means this second had none. Returns the latch after this second.
 ///
 /// With a z: turn on once `z` has been at or above `enter_sd` (3.5) for
-/// `enter_hold_s` (10) seconds in a row; turn off once `z` has been below
-/// `leave_sd` (2.0) for `leave_hold_s` (5) seconds in a row. The count
-/// starts again at any second that is not counting. Between the two levels
+/// `enter_hold_s` (10) seconds; turn off once `z` has been below
+/// `leave_sd` (2.0) for `leave_hold_s` (5) seconds. The count starts again
+/// at any second with a z that is not counting. Between the two levels
 /// nothing changes, which is what stops the state flickering.
 ///
-/// Without a z: the latch stays as it was, so a short loss of signal does
-/// not end a state, but only for `max_gap_s` (30) seconds in a row. One
-/// more and the latch starts again from off.
+/// Without a z: the whole latch stays as it was, the count included, so a
+/// short loss of signal does not end a state, but only for `max_gap_s`
+/// (30) seconds in a row. One more and the latch starts again from off
+/// with a count of zero.
+///
+/// So the seconds that count need not follow one another on the clock.
+/// Five seconds at or above 3.5, then up to 30 seconds without a z, then
+/// five more at or above 3.5 turn the index on. With 31 seconds without a
+/// z in between, the first five are dropped and ten more are needed.
 ///
 /// The numbers (`StateNumbers::default()`) were chosen by simulation on
 /// noise: of 300 simulated hours each of white noise and of 1/f noise, no

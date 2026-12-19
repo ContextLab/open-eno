@@ -126,6 +126,87 @@ fn a_latch_is_dropped_after_more_than_thirty_quiet_seconds() {
 }
 
 #[test]
+fn the_count_is_kept_through_seconds_with_no_reading() {
+    // The seconds that count need not follow one another: 5 at the level,
+    // 30 without a reading and 5 more at the level turn the latch on.
+    let d = StateNumbers::default();
+    let five = run(Latch::default(), &[Some(3.5); 5], &d);
+    assert_eq!(
+        five,
+        Latch {
+            on: false,
+            run_s: 5,
+            quiet_s: 0
+        }
+    );
+    let kept = run(five, &[None; 30], &d);
+    assert_eq!(
+        kept,
+        Latch {
+            on: false,
+            run_s: 5,
+            quiet_s: 30
+        }
+    );
+    assert!(!run(kept, &[Some(3.5); 4], &d).on);
+    assert!(run(kept, &[Some(3.5); 5], &d).on);
+
+    // One more second without a reading, 31, and the count is dropped: 5
+    // more at the level are then only 5 of the 10.
+    let dropped = step_latch(kept, None, &d);
+    assert_eq!(dropped, Latch::default());
+    let after = run(dropped, &[Some(3.5); 5], &d);
+    assert_eq!(
+        after,
+        Latch {
+            on: false,
+            run_s: 5,
+            quiet_s: 0
+        }
+    );
+}
+
+#[test]
+fn a_second_that_counts_ends_the_quiet() {
+    // 20 seconds without a reading on each side of one second with a z are
+    // two stretches of 20, not one of 40, whichever way that second counts.
+    let d = StateNumbers::default();
+    let mut zs = vec![None; 20];
+    zs.push(Some(3.5));
+    zs.extend([None; 20]);
+    assert_eq!(
+        run(Latch::default(), &zs, &d),
+        Latch {
+            on: false,
+            run_s: 1,
+            quiet_s: 20
+        }
+    );
+    zs[20] = Some(1.0);
+    assert_eq!(
+        run(ON, &zs, &d),
+        Latch {
+            on: true,
+            run_s: 1,
+            quiet_s: 20
+        }
+    );
+    // The second at which the latch changes ends the quiet as well.
+    let mut zs = vec![Some(3.5); 9];
+    zs.extend([None; 20]);
+    zs.push(Some(3.5));
+    zs.extend([None; 20]);
+    assert_eq!(
+        run(Latch::default(), &zs, &d),
+        Latch {
+            on: true,
+            run_s: 0,
+            quiet_s: 20
+        }
+    );
+}
+
+#[test]
 fn the_numbers_come_from_the_argument() {
     let n = StateNumbers {
         enter_sd: 2.0,

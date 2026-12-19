@@ -5,9 +5,16 @@
 //! logarithm of a ratio of the power in theta (4 to 8 Hz), alpha (8 to
 //! 13 Hz) and the lower part of beta (13 to 20 Hz); neither is a measurement
 //! of a mental state. The calm index is the logit of alpha's share of the
-//! power from 4 to 20 Hz, that is, relative alpha. Both are built from the
-//! same three powers, so a rise of one of them lowers the other by
-//! arithmetic. Beta stops at 20 Hz here because power above that at the
+//! power from 4 to 20 Hz, that is, relative alpha.
+//!
+//! Both indices are built from the same three powers, so they are not two
+//! independent readings. More theta lowers both. More alpha raises the calm
+//! index and lowers the focus index; more power from 13 to 20 Hz does the
+//! reverse. With all three powers at 50 both indices are −0.693. If theta
+//! falls to 10 they move together, both to −0.182. If instead alpha rises
+//! to 200 they move apart: calm to 0.693, focus to −1.609.
+//!
+//! Beta stops at 20 Hz here because power above that at the
 //! scalp is largely from muscle; the power from 30 to 45 Hz is kept apart
 //! as a muscle level. The band powers are sums over the bins of each band
 //! (see [`super::spectrum::power_in`]) and are used as they are, not divided
