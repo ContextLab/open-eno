@@ -5,12 +5,14 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
+use open_eno::headset::Wait;
 use open_eno_app::commands::recording_to_play;
 use open_eno_app::source::{
-    MAX_CLOCK_FILE, MAX_RAW_FILE, MAX_REPLAY_SAMPLES, MAX_SMALL_RECORDING_FILE,
+    check_recording, Next, ReplaySpec, Source, MAX_CLOCK_FILE, MAX_RAW_FILE, MAX_REPLAY_SAMPLES,
+    MAX_SMALL_RECORDING_FILE,
 };
 use serde_json::Value;
-use support::{fixture, recording, TempDir};
+use support::{fixture, packets, recording, signals, TempDir};
 
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -37,6 +39,7 @@ fn refused(dir: &Path, chosen: &Path) -> String {
     let why = recording_to_play(chosen).expect_err("it was not refused");
     assert!(why.ends_with('.') && why.len() > 20, "{why}");
     assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    assert!(!why.contains("  "), "{why}");
     why
 }
 
@@ -152,23 +155,160 @@ fn a_recording_that_claims_more_samples_than_a_day_holds_is_refused() {
     for (name, key, value) in [
         ("samples-over", "samples", MAX_REPLAY_SAMPLES + 1),
         ("samples-huge", "samples", u64::MAX),
-        ("lost-over", "lost", MAX_REPLAY_SAMPLES + 1),
-        ("lost-huge", "lost", u64::MAX),
     ] {
         let folder = worn(&dir, name);
         edit_meta(&folder, |json| json[key] = value.into());
         let why = refused(&dir, &folder);
         assert!(why.contains("24 hours"), "{name}: {why}");
     }
-    // Together over the limit, each under it.
-    let folder = worn(&dir, "together-over");
-    edit_meta(&folder, |json| {
-        json["samples"] = (MAX_REPLAY_SAMPLES / 2 + 1).into();
-        json["lost"] = (MAX_REPLAY_SAMPLES / 2 + 1).into();
-    });
-    assert!(refused(&dir, &folder).contains("24 hours"));
+    // `samples` in the metadata counts positions, lost ones included: more lost than that
+    // cannot be.
+    let folder = worn(&dir, "more-lost-than-positions");
+    edit_meta(&folder, |json| json["lost"] = 9997.into());
+    refused(&dir, &folder);
     let folder = worn(&dir, "meta-not-json");
     std::fs::write(folder.join("meta.json"), "{\"samples\": ").unwrap();
     refused(&dir, &folder);
     assert!(began.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// One start-up packet, as a link begins with, so that the next ordinary packet is sample 0.
+fn start_up_packet() -> Vec<u8> {
+    let mut bytes = vec![0x62, 0x53, 0xFF, 0xFF];
+    for channel in 0..4u8 {
+        bytes.extend_from_slice(&[0, 0, 0, 0x50 + channel]);
+    }
+    bytes
+}
+
+/// Bytes of `count` packets that all carry the same counter: each one after the first
+/// says 65 535 samples were lost before it. A few kilobytes that claim hours.
+fn jumping(count: usize) -> Vec<u8> {
+    let rows = signals::stepped();
+    let mut bytes = start_up_packet();
+    for row in &rows[..count] {
+        bytes.extend_from_slice(&packets(std::slice::from_ref(row), 7));
+    }
+    bytes
+}
+
+#[test]
+fn the_limit_is_on_what_the_bytes_decode_to_not_on_what_the_metadata_says() {
+    let dir = TempDir::new("open-decoded");
+    // 400 packets, 8 kB, decode to 26 million positions: more than 24 hours. The metadata
+    // beside them is that of a real recording of 40 seconds.
+    let folder = worn(&dir, "small-meta-large-jumps");
+    let bytes = jumping(400);
+    assert!(bytes.len() < 10_000);
+    const { assert!(399 * 65_536 > MAX_REPLAY_SAMPLES) };
+    std::fs::write(folder.join("raw.bin"), &bytes).unwrap();
+    let began = std::time::Instant::now();
+    let why = refused(&dir, &folder);
+    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    assert!(why.contains("24 hours"), "{why}");
+    // The same with metadata that says nothing (a recording that was never closed).
+    let folder = worn(&dir, "unfinished-large-jumps");
+    std::fs::write(folder.join("raw.bin"), &bytes).unwrap();
+    edit_meta(&folder, |json| {
+        json["finished"] = false.into();
+        json["samples"] = 0.into();
+        json["lost"] = 0.into();
+    });
+    assert!(refused(&dir, &folder).contains("24 hours"));
+    assert!(Source::replay(ReplaySpec {
+        parts: vec![folder],
+        speed: 100.0,
+        gap_s: 0.0,
+        as_link: true,
+    })
+    .is_err());
+}
+
+#[test]
+fn a_closed_recording_whose_metadata_disagrees_with_its_bytes_is_refused() {
+    let dir = TempDir::new("open-disagree");
+    // What a real recording gives: the counts decoded from its bytes, which are those of
+    // its metadata.
+    let folder = worn(&dir, "worn");
+    let counts = check_recording(&folder).unwrap();
+    assert_eq!((counts.positions, counts.lost), (9996, 0));
+    // Bytes under the limit that the metadata does not describe.
+    let folder = worn(&dir, "other-bytes");
+    std::fs::write(folder.join("raw.bin"), jumping(10)).unwrap();
+    let why = refused(&dir, &folder);
+    assert!(
+        why.contains("meta.json") && why.contains("does not agree"),
+        "{why}"
+    );
+    // One sample more or less is a disagreement too: the library's writer counts exactly.
+    for (name, key, value) in [
+        ("one-more", "samples", 9997),
+        ("one-fewer", "samples", 9995),
+        ("one-lost", "lost", 1),
+    ] {
+        let folder = worn(&dir, name);
+        edit_meta(&folder, |json| json[key] = value.into());
+        let why = refused(&dir, &folder);
+        assert!(why.contains("does not agree"), "{name}: {why}");
+    }
+    // A recording that was never closed has no counts in its metadata (the library leaves
+    // them 0): its bytes are counted instead.
+    let folder = worn(&dir, "never-closed");
+    std::fs::write(folder.join("raw.bin"), jumping(10)).unwrap();
+    edit_meta(&folder, |json| {
+        json["finished"] = false.into();
+        json["samples"] = 0.into();
+        json["lost"] = 0.into();
+    });
+    let counts = check_recording(&folder).unwrap();
+    assert_eq!(
+        (counts.positions, counts.lost),
+        (9 * 65_536 + 1, 9 * 65_535)
+    );
+}
+
+#[test]
+fn a_recording_changed_after_it_was_checked_still_ends_at_the_limit() {
+    let dir = TempDir::new("open-changed");
+    let folder = dir.join("changed");
+    let mut bytes = start_up_packet();
+    bytes.extend_from_slice(&packets(&signals::stepped()[..1000], 0));
+    recording(&folder, &bytes);
+    let mut source = Source::replay(ReplaySpec {
+        parts: vec![folder.clone()],
+        speed: 100.0,
+        gap_s: 0.0,
+        as_link: true,
+    })
+    .unwrap();
+    // The check has passed. Now the bytes become ones that decode to far more than 24
+    // hours: 2000 packets, 131 million positions.
+    std::fs::write(folder.join("raw.bin"), jumping(2000)).unwrap();
+    let Next::Link(link) = source.next() else {
+        panic!("no link");
+    };
+    let mut stream = link.headset.stream(100_000);
+    let began = std::time::Instant::now();
+    let mut end = 0u64;
+    let reason = loop {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "no end"
+        );
+        match stream.next_timeout(std::time::Duration::from_millis(200)) {
+            Wait::Item(Ok(chunk)) => end = chunk.first_sample + chunk.data.len() as u64,
+            Wait::Item(Err(e)) => break e.to_string(),
+            Wait::End => break "the stream ended".to_string(),
+            Wait::TimedOut => {}
+        }
+    };
+    assert!(reason.contains("24 hours"), "{reason}");
+    // The link gave no position past the limit and was cut at the last packet within it:
+    // the next would have been 65 536 positions on. (The chunks end a little earlier: the
+    // last few samples had not filled a chunk when the link ended.)
+    assert!(end <= MAX_REPLAY_SAMPLES, "{end}");
+    let reached = link.headset.sample_index();
+    assert_eq!(reached, 329 * 65_536 + 1);
+    assert!(reached <= MAX_REPLAY_SAMPLES && reached + 65_536 > MAX_REPLAY_SAMPLES);
+    let _ = link.headset.close();
 }

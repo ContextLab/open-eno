@@ -80,7 +80,7 @@ pub struct ReplayInfo {
     /// The folder's name, never its path.
     pub name: String,
     pub seconds: f64,
-    /// Samples received.
+    /// Sample positions, lost ones counted, as the bytes decode.
     pub samples: u64,
     pub lost: u64,
     /// False when the recording was cut short (the program that made it did not close it).
@@ -285,16 +285,18 @@ fn open(app: &AppHandle, name: String, spec: ReplaySpec) -> Result<ReplayInfo, S
     }
     let first = spec.parts.first().cloned().unwrap_or_default();
     let speed = spec.speed;
-    // Checks every part ([`check_recording`]) before it reads any.
+    // The counts of the first part, decoded from its bytes: no number of its metadata is
+    // passed on.
+    let counts = check_recording(&first)?;
+    // Checks every part before it reads any.
     let mut source = Source::replay(spec)?;
     let recording = read_recording(&first)
         .map_err(|e| format!("The recording {name} could not be read: {}.", describe(&e)))?;
-    let positions = recording.meta.samples.saturating_add(recording.meta.lost);
     let info = ReplayInfo {
         name,
-        seconds: positions as f64 / 250.0,
-        samples: recording.meta.samples,
-        lost: recording.meta.lost,
+        seconds: counts.positions as f64 / 250.0,
+        samples: counts.positions,
+        lost: counts.lost,
         finished: recording.meta.finished,
         markers: recording.markers,
         speed,
@@ -413,16 +415,23 @@ pub fn open_replay(app: AppHandle, speed: Option<f64>) -> Result<Option<ReplayIn
 /// Start a session on the source that was opened, played from its beginning.
 #[tauri::command(async)]
 pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, String> {
+    let spec = {
+        let hub = hub();
+        if hub.running() {
+            return Err(ALREADY_RUNNING.to_string());
+        }
+        hub.source
+            .as_ref()
+            .ok_or_else(|| NOTHING_CONNECTED.to_string())?
+            .spec()
+    };
+    // The recordings are checked again here, with nothing held while they are read.
+    let source = Source::replay(spec)?;
+    let (settings, sessions) = in_use(&app)?;
     let mut hub = hub();
     if hub.running() {
         return Err(ALREADY_RUNNING.to_string());
     }
-    let source = hub
-        .source
-        .as_ref()
-        .ok_or_else(|| NOTHING_CONNECTED.to_string())?
-        .restart()?;
-    let (settings, sessions) = in_use(&app)?;
     if let Some(preview) = hub.preview.take() {
         preview.end();
     }

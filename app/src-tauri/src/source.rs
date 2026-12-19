@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use open_eno::error::Error;
 use open_eno::headset::Headset;
+use open_eno::packet::Decoder;
 use open_eno::replay::ReadError;
 use open_eno::transport::Transport;
 
@@ -42,12 +43,34 @@ pub const MAX_SMALL_RECORDING_FILE: u64 = 4 * 1024 * 1024;
 /// about one line of some 50 bytes a second, 4.3 MB in 24 hours.
 pub const MAX_CLOCK_FILE: u64 = 16 * 1024 * 1024;
 
+/// What ends a replayed link whose bytes decode to more than [`MAX_REPLAY_SAMPLES`].
+pub const TOO_LONG: &str = "the recording holds more than 24 hours, the longest that is played";
+
+/// What the bytes of a recording decode to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    /// Sample positions, lost ones counted: what `samples` of the metadata means.
+    pub positions: u64,
+    /// Samples lost.
+    pub lost: u64,
+}
+
 /// Check a recording folder before anything in it is played. The folder is input that
 /// cannot be trusted (a person chose it, and may have got it from someone else): it must be
 /// a real folder, the files the reader opens must be plain files and not links, none may be
 /// larger than a recording of 24 hours can have, and its metadata must not count more
-/// samples than that. The error is a sentence that names no path.
-pub fn check_recording(folder: &Path) -> Result<(), String> {
+/// samples than that.
+///
+/// The limit is then held on what the bytes themselves decode to, not on what the metadata
+/// says: `raw.bin` is passed through the library's decoder, a piece at a time with nothing
+/// kept but its counts, and refused as soon as its positions (samples and lost samples)
+/// pass the limit. A few bytes can claim hours, since every packet can say that 65 535
+/// samples were lost before it. A closed recording's metadata must then agree exactly with
+/// the counts decoded (the library's writer takes them from the same decoder); a recording
+/// that was never closed has no counts in its metadata, and the decoded ones stand.
+///
+/// Gives the decoded counts. The error is a sentence that names no path.
+pub fn check_recording(folder: &Path) -> Result<Counts, String> {
     let name = folder_name(folder);
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() => {}
@@ -77,17 +100,17 @@ pub fn check_recording(folder: &Path) -> Result<(), String> {
         };
         if !meta.file_type().is_file() {
             return Err(format!(
-                "The file {file} of the recording {name} is not a plain file (it may be a                  link to another place) and is not opened."
+                "The file {file} of the recording {name} is not a plain file (it may be a link to another place) and is not opened."
             ));
         }
         if meta.len() > limit {
             return Err(if file == "raw.bin" {
                 format!(
-                    "The file {file} of the recording {name} is larger than a recording of                      24 hours, the longest that is played."
+                    "The file {file} of the recording {name} is larger than a recording of 24 hours, the longest that is played."
                 )
             } else {
                 format!(
-                    "The file {file} of the recording {name} is larger than such a file of                      a recording can be ({} MB).",
+                    "The file {file} of the recording {name} is larger than such a file of a recording can be ({} MB).",
                     limit / (1024 * 1024)
                 )
             });
@@ -104,12 +127,58 @@ pub fn check_recording(folder: &Path) -> Result<(), String> {
     let meta: open_eno::record::Meta = serde_json::from_str(&text).map_err(|e| {
         format!("The folder {name} is not a recording: its meta.json cannot be used ({e}).")
     })?;
-    if meta.samples.saturating_add(meta.lost) > MAX_REPLAY_SAMPLES {
-        return Err(format!(
-            "The recording {name} says it holds more samples than 24 hours do, the longest              that is played."
-        ));
+    let too_long = || {
+        format!(
+            "The recording {name} holds more samples than 24 hours do, the longest that is \
+             played."
+        )
+    };
+    // `samples` counts positions, the lost ones among them.
+    if meta.samples > MAX_REPLAY_SAMPLES {
+        return Err(too_long());
     }
-    Ok(())
+    let disagrees = || {
+        format!(
+            "The recording {name} cannot be played: its meta.json does not agree with what \
+             its raw.bin holds."
+        )
+    };
+    if meta.lost > meta.samples {
+        return Err(disagrees());
+    }
+    // What the bytes decode to. Only the counts are kept.
+    let mut raw = File::open(folder.join("raw.bin"))
+        .map_err(|e| format!("The recording {name} could not be read: {e}."))?
+        .take(MAX_RAW_FILE);
+    let mut decoder = Decoder::new();
+    let mut piece = vec![0u8; 64 * 1024];
+    loop {
+        let read = raw
+            .read(&mut piece)
+            .map_err(|e| format!("The recording {name} could not be read: {e}."))?;
+        if read == 0 {
+            break;
+        }
+        // Packet by packet, so that the count is looked at after each jump.
+        for packet in piece[..read].chunks(PACKET_BYTES as usize) {
+            decoder.push(packet);
+            if decoder.samples() > MAX_REPLAY_SAMPLES {
+                return Err(too_long());
+            }
+        }
+    }
+    decoder.finish();
+    let counts = Counts {
+        positions: decoder.samples(),
+        lost: decoder.lost(),
+    };
+    if counts.positions > MAX_REPLAY_SAMPLES {
+        return Err(too_long());
+    }
+    if meta.finished && (meta.samples, meta.lost) != (counts.positions, counts.lost) {
+        return Err(disagrees());
+    }
+    Ok(counts)
 }
 
 /// Why `folder` cannot be played, as a sentence that names the folder and not its path.
@@ -139,6 +208,11 @@ pub struct ReplayTransport {
     start_byte_asked: bool,
     /// Whether a read has waited at the end of the recording.
     end_waited: bool,
+    /// Counts the positions of the bytes given, so that the limit of
+    /// [`MAX_REPLAY_SAMPLES`] holds whatever the file holds by now.
+    decoder: Decoder,
+    /// The bytes passed the limit: the link has ended.
+    over: bool,
 }
 
 impl ReplayTransport {
@@ -162,6 +236,8 @@ impl ReplayTransport {
             began: None,
             start_byte_asked: false,
             end_waited: false,
+            decoder: Decoder::new(),
+            over: false,
         })
     }
 
@@ -187,6 +263,9 @@ impl Transport for ReplayTransport {
         let asked = Instant::now();
         let began = *self.began.get_or_insert(asked);
         loop {
+            if self.over {
+                return Err(Error::Disconnected(TOO_LONG.to_string()));
+            }
             if self.given >= self.len {
                 // The end is noticed as the loss of a link is: first by a read that waits
                 // its time out and gets nothing, then as the link's end. A link, however
@@ -210,8 +289,22 @@ impl Transport for ReplayTransport {
                 self.file.read_exact(&mut buf[..take]).map_err(|e| {
                     Error::Disconnected(format!("the recording could not be read: {e}"))
                 })?;
-                self.given += take as u64;
-                return Ok(take);
+                // The file was checked when the source was made, and may have changed since:
+                // only bytes that keep the link within the limit are given.
+                let mut within = 0;
+                for packet in buf[..take].chunks(PACKET_BYTES as usize) {
+                    self.decoder.push(packet);
+                    if self.decoder.samples() > MAX_REPLAY_SAMPLES {
+                        self.over = true;
+                        break;
+                    }
+                    within += packet.len();
+                }
+                if within == 0 {
+                    continue;
+                }
+                self.given += within as u64;
+                return Ok(within);
             }
             let deadline = asked + timeout;
             if now >= deadline {
@@ -365,6 +458,12 @@ impl Source {
     /// How many times faster than the wall clock the source's clock runs.
     pub fn speed(&self) -> f64 {
         self.spec.speed
+    }
+
+    /// What the source plays: [`Source::replay`] of it is this source from its first part.
+    /// (That checks the recordings again, which takes time for a long one.)
+    pub fn spec(&self) -> ReplaySpec {
+        self.spec.clone()
     }
 
     /// The same source from its first part.

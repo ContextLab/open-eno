@@ -701,6 +701,7 @@ fn skipped_names(sessions: &Path) -> Vec<String> {
                 "{}",
                 s.reason
             );
+            assert!(!s.reason.contains("  "), "{}", s.reason);
             s.folder
         })
         .collect();
