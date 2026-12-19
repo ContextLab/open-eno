@@ -488,6 +488,16 @@ impl Source {
         })
     }
 
+    /// The same recording from its first part at another speed: the same checked bytes, with
+    /// nothing read again. The speed is checked as [`Source::of`] checks it.
+    pub fn at_speed(&self, speed: f64) -> Result<Source, String> {
+        let mut spec = self.spec.clone();
+        spec.speed = speed;
+        let mut source = Source::of(spec, self.loaded.clone())?;
+        source.began_at = self.began_at;
+        Ok(source)
+    }
+
     /// The same source with its links placed in time from `unix` on: a link begins at
     /// `unix` plus the source's clock. For tests that need sessions on known days.
     pub fn beginning_at(mut self, unix: f64) -> Source {

@@ -14,6 +14,8 @@
 //! |`choose_sessions_folder`|nothing|the folder comes from the system's folder chooser|
 //! |`use_default_sessions_folder`|nothing|sets the folder back to the default|
 //! |`open_replay`|a speed|the folder comes from the folder chooser and is checked by [`recording_to_play`] before anything in it is played|
+//! |`set_replay_speed`|a speed|plays the recording that is already open and checked; no folder is named|
+//! |`current_state`|nothing|answers the newest events and the open recording's description; no path|
 //! |`start_session`|kind, planned length, task label, whether to save, sound settings|the label is at most 60 characters without control characters; the sound settings are stored as data|
 //! |`switch_task`, `add_marker`|a label, a text|as the task label|
 //! |`end_session`|nothing||
@@ -335,6 +337,9 @@ fn latest() -> MutexGuard<'static, Latest> {
 pub struct CurrentState {
     /// The recording that is open, as `open_replay` described it.
     pub source: Option<ReplayInfo>,
+    /// Whether a session on the open source may be saved (one on a recording opened for
+    /// viewing is not).
+    pub may_save: bool,
     /// The payload of the last `link` event.
     pub link: Option<Value>,
     /// The payload of the last `contact` event.
@@ -373,9 +378,11 @@ fn sink(app: &AppHandle) -> Sink {
 /// since it may have missed events. No path is in the answer.
 #[tauri::command]
 pub fn current_state() -> CurrentState {
+    let may_save = hub().source.as_ref().is_some_and(Source::may_save);
     let latest = latest();
     CurrentState {
         source: latest.source.clone(),
+        may_save,
         link: latest.link.clone(),
         contact: latest.contact.clone(),
         metrics: latest.metrics.clone(),
@@ -551,6 +558,30 @@ pub fn open_replay(app: AppHandle, speed: Option<f64>) -> Result<Option<ReplayIn
         return Ok(None);
     };
     open_for_viewing(&app, &chosen, speed).map(Some)
+}
+
+/// Play the open recording from its beginning at another speed, and start its preview
+/// again. The recording is the one already opened and checked: nothing is read again and
+/// the page names no folder.
+#[tauri::command(async)]
+pub fn set_replay_speed(app: AppHandle, speed: f64) -> Result<ReplayInfo, String> {
+    let (name, source) = {
+        let hub = hub();
+        if hub.running() {
+            return Err(SESSION_RUNNING.to_string());
+        }
+        let source = hub
+            .source
+            .as_ref()
+            .ok_or_else(|| NOTHING_CONNECTED.to_string())?
+            .at_speed(speed)?;
+        let name = latest()
+            .source
+            .as_ref()
+            .map_or_else(|| source.name(), |info| info.name.clone());
+        (name, source)
+    };
+    open(&app, name, source)
 }
 
 /// Start a session on the source that was opened, played from its beginning.
@@ -837,7 +868,7 @@ const SELFTEST_ONLY: [&str; 6] = [
     "selftest_switch_task_at",
 ];
 /// The names of the session commands.
-const OWN: [&str; 14] = [
+const OWN: [&str; 15] = [
     "load_settings",
     "save_settings",
     "choose_sessions_folder",
@@ -852,6 +883,7 @@ const OWN: [&str; 14] = [
     "export_csv",
     "reveal",
     "current_state",
+    "set_replay_speed",
 ];
 
 /// The handler of the session commands: what a normal run registers.
@@ -870,7 +902,8 @@ pub fn alone() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         read_session,
         export_csv,
         reveal,
-        current_state
+        current_state,
+        set_replay_speed
     ]
 }
 
@@ -894,6 +927,7 @@ pub fn beside(
         export_csv,
         reveal,
         current_state,
+        set_replay_speed,
         selftest_source,
         selftest_scenario,
         selftest_open_replay,

@@ -317,6 +317,19 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     const info = await call("open_replay", { speed: state.ui.replay_speed });
     if (!info) return null;
     state.source = info;
+    state.may_save = false;
+    state.contact = null;
+    state.trace = null;
+    notify("source");
+    return info;
+  }
+
+  /** Play the open recording again at another speed; the choice is kept for the next one. */
+  async function setReplaySpeed(speed) {
+    await saveUi({ replay_speed: speed });
+    if (!state.source || state.session?.live) return state.source;
+    const info = await call("set_replay_speed", { speed });
+    state.source = info;
     state.contact = null;
     state.trace = null;
     notify("source");
@@ -333,6 +346,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
         const now = await backendCall("current_state");
         if (disposed) return;
         state.source = now.source ?? null;
+        state.may_save = Boolean(now.may_save);
         if (now.link) state.link = now.link;
         if (now.contact) state.contact = now.contact;
         notify("source");
@@ -457,6 +471,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     saveUi,
     soundSettings,
     openRecording,
+    setReplaySpeed,
     startSession,
     endSession: finish,
     switchTask,

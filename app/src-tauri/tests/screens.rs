@@ -85,9 +85,19 @@ fn run_app_at(dir: &Path, more: &[(&str, &str)]) -> Run {
 }
 
 /// The run with the window in front, started once and shared.
+///
+/// While working on one screen, `OPEN_ENO_SCREENS_GROUP=<name>` runs only that screen's
+/// checks (the names are in `ui/js/selftest/main-screens.js`); the tests of the other
+/// screens then fail for want of their results. Without it every check runs.
 fn front() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
-    RUN.get_or_init(|| run_app_with("screens-front", &[]))
+    RUN.get_or_init(|| match std::env::var("OPEN_ENO_SCREENS_GROUP") {
+        Ok(group) => run_app_with(
+            "screens-front",
+            &[("OPEN_ENO_APP_SELFTEST_CHECKS", group.as_str())],
+        ),
+        Err(_) => run_app_with("screens-front", &[]),
+    })
 }
 
 /// Set on a machine known to give the web view no WebGL (a CI runner without a GPU). The 3D
@@ -396,4 +406,59 @@ fn links_are_drawn_inside_the_brain_and_held_against_flicker() {
     assert_eq!(r["links_switched_off"]["lit_pixels"], 0);
     assert_eq!(r["largest_share_node_is_warmest"], true);
     assert_eq!(r["nodes_with_wrong_colour"], serde_json::json!([]));
+}
+
+#[test]
+fn start_offers_the_choices_and_a_recording_to_run() {
+    let r = &front().result("start")["info"];
+    assert_eq!(
+        r["kinds"],
+        serde_json::json!(["focus", "meditation", "record_only"]),
+        "{r:#}"
+    );
+    assert_eq!(
+        r["lengths_seconds"],
+        serde_json::json!([900, 1500, 2700, null])
+    );
+    assert_eq!(r["before_any_source"]["check_the_fit_enabled"], false);
+    assert_eq!(r["before_any_source"]["says_no_source"], true);
+    assert_eq!(r["before_any_source"]["offers_open_a_recording"], true);
+    assert_eq!(r["after_open_replay"]["check_the_fit_enabled"], true);
+    assert_eq!(r["after_open_replay"]["shows_name_not_path"], true);
+    assert_eq!(
+        r["after_open_replay"]["save_switch_disabled_and_says_why"],
+        true
+    );
+    assert_eq!(r["speed_choice_reopened_at"], 16.0);
+    assert_eq!(r["record_only_locks_music_and_brain_view"], true);
+    assert_eq!(r["choices_survive_a_reload_of_settings"], true);
+    assert_eq!(r["with_no_sessions"]["says_nothing_saved"], true);
+    assert_eq!(r["arrow_keys_change_the_kind"], true);
+    assert_eq!(r["settings"]["measure_default"], "app");
+    assert_eq!(r["settings"]["measure_saved_and_read_back"], "own");
+    assert_eq!(r["settings"]["folder_shown_as_last_name_only"], true);
+    assert_eq!(r["settings"]["baseline_out_of_range_refused"], true);
+    assert_eq!(r["settings"]["measure_set_back"], "app");
+    assert_eq!(r["about"]["credits_lines"], 4);
+    assert_eq!(r["about"]["head_scan_line_present"], true);
+    assert_eq!(
+        r["whole_session_from_the_recording"]["screen_after_end"],
+        "summary"
+    );
+    assert_eq!(r["whole_session_from_the_recording"]["saved"], false);
+    for state in [
+        "contrast_no_source",
+        "contrast_with_source",
+        "contrast_record_only",
+    ] {
+        assert_eq!(r[state]["below_limits"], serde_json::json!([]), "{state}");
+    }
+    assert_eq!(
+        r["settings"]["contrast"]["below_limits"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        r["about"]["contrast"]["below_limits"],
+        serde_json::json!([])
+    );
 }

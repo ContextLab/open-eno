@@ -304,7 +304,7 @@ textarea.input {
 }
 
 /* A control that does nothing at the moment. */
-.is-off > .switch-words,
+.is-off > .switch-words > label,
 .is-off > .switch,
 .is-off.dim {
   opacity: 0.45;

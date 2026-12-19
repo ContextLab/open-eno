@@ -5,9 +5,12 @@ import { keepDrawingBuffers } from "../scene3d/stage.js";
 import { ROUTES, setApp } from "./drive.js";
 import { invoke, noteLoadFailure, run } from "./run.js";
 
-const GROUPS = {
-  front: ["./checks-screens-harness.js", "./checks-screens-shell.js", "./checks-screens-3d.js", "./checks-screens-fit.js", "./checks-screens-brain.js", "./checks-screens-last.js"],
-};
+const ALL = ["harness", "start", "shell", "3d", "fit", "brain", "last"];
+const file = (name) => `./checks-screens-${name}.js`;
+// `front` is every check, in the order they must run in (Start first: it needs a run in which
+// nothing was opened or saved yet). Each other group is one screen's checks alone, for
+// working on that screen.
+const GROUPS = { front: ALL.map(file), ...Object.fromEntries(ALL.map((name) => [name, [file("harness"), file(name)]])) };
 
 // The checks read the pixels the 3D views drew.
 keepDrawingBuffers(true);
