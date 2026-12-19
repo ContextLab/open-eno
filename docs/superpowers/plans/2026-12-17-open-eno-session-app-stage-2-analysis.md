@@ -437,6 +437,11 @@ for a pair (i, j), a bin f, and the K segments given, in order:
     num    = (sum I_k)^2 - sum I_k^2
     den    = (sum |I_k|)^2 - sum I_k^2
     d(f)   = num / den  if den > 1e-30, else 0
+             (amended 2026-12-19 to match the code: d(f) is 0 in three cases, not
+             one. Either channel's power in the bin, summed over the segments, is
+             below 1e-18 of its summed power in bins 1 to 249; sum |I_k| is below
+             1e-9 of the larger of the two channels' summed power in the bin; or
+             den is not above 1e-30. See src/analysis/links.rs and docs/analysis.md.)
 band value = mean of d(f) over the band's bins (band_bins)
 dwpli: None if K < 30.
 

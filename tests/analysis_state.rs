@@ -19,15 +19,7 @@ fn run(start: Latch, zs: &[Option<f64>], n: &StateNumbers) -> Latch {
 fn the_starting_numbers() {
     assert_eq!(
         StateNumbers::default(),
-        StateNumbers {
-            enter_sd: 3.5,
-            enter_hold_s: 10,
-            leave_sd: 2.0,
-            leave_hold_s: 5,
-            max_gap_s: 30,
-            muscle_factor: 2.0,
-            min_baseline_values: 45,
-        }
+        StateNumbers::new(3.5, 10, 2.0, 5, 30, 2.0, 45)
     );
     assert_eq!(
         Latch::default(),
@@ -118,10 +110,8 @@ fn a_latch_is_dropped_after_more_than_thirty_quiet_seconds() {
     zs.extend([None; 20]);
     assert!(run(ON, &zs, &d).on);
 
-    let short = StateNumbers {
-        max_gap_s: 2,
-        ..StateNumbers::default()
-    };
+    let mut short = StateNumbers::default();
+    short.max_gap_s = 2;
     assert_eq!(run(ON, &[None; 3], &short), Latch::default());
 }
 
@@ -208,13 +198,11 @@ fn a_second_that_counts_ends_the_quiet() {
 
 #[test]
 fn the_numbers_come_from_the_argument() {
-    let n = StateNumbers {
-        enter_sd: 2.0,
-        enter_hold_s: 2,
-        leave_sd: 0.5,
-        leave_hold_s: 5,
-        ..StateNumbers::default()
-    };
+    let mut n = StateNumbers::default();
+    n.enter_sd = 2.0;
+    n.enter_hold_s = 2;
+    n.leave_sd = 0.5;
+    n.leave_hold_s = 5;
     let latch = run(Latch::default(), &[Some(1.5); 10], &n);
     assert!(!latch.on);
     let latch = run(latch, &[Some(2.0); 2], &n);

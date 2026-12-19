@@ -185,16 +185,16 @@ fn gated() -> Config {
 /// No limit at all: every threshold at infinity and no flat level.
 fn ungated() -> Config {
     let mut config = Config::new(SessionKind::RecordOnly);
-    config.thresholds = Thresholds {
-        amplitude_limit_uv: f64::INFINITY,
-        weak_level_uv: f64::INFINITY,
-        off_level_uv: f64::INFINITY,
-        flat_level_uv: 0.0,
-        weak_mains_uv: f64::INFINITY,
-        off_mains_uv: f64::INFINITY,
-        weak_drift_uv: f64::INFINITY,
-        off_drift_uv: f64::INFINITY,
-    };
+    let mut thresholds = Thresholds::default();
+    thresholds.amplitude_limit_uv = f64::INFINITY;
+    thresholds.weak_level_uv = f64::INFINITY;
+    thresholds.off_level_uv = f64::INFINITY;
+    thresholds.flat_level_uv = 0.0;
+    thresholds.weak_mains_uv = f64::INFINITY;
+    thresholds.off_mains_uv = f64::INFINITY;
+    thresholds.weak_drift_uv = f64::INFINITY;
+    thresholds.off_drift_uv = f64::INFINITY;
+    config.thresholds = thresholds;
     config
 }
 

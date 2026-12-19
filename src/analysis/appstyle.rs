@@ -29,6 +29,7 @@
 
 use super::spectrum::{Complex, ALPHA, BETA, THETA};
 use super::{A1, A2, C3, C4};
+use crate::packet::SAMPLE_RATE;
 use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
@@ -55,8 +56,6 @@ pub const CALM_LEVEL: f64 = 1.3;
 /// The focus ratio counts towards its score at or above this level.
 pub const FOCUS_LEVEL: f64 = 0.4;
 
-/// Sample rate of the headset, in Hz.
-const SAMPLE_RATE_HZ: f64 = 250.0;
 /// Bins kept from the transform of one segment: 0 Hz to 125 Hz.
 const BINS: usize = FFT_SAMPLES / 2 + 1;
 /// Segments in one trimmed window.
@@ -87,9 +86,9 @@ pub struct Section {
 /// frequency where the design has: the geometric mean of the edges on the
 /// pre-warped axis, 5.018 Hz.
 pub fn band_pass() -> [Section; SECTIONS] {
-    let fs2 = 2.0 * SAMPLE_RATE_HZ;
-    let t1 = (PI * PASS_BAND_HZ.0 / SAMPLE_RATE_HZ).tan();
-    let t2 = (PI * PASS_BAND_HZ.1 / SAMPLE_RATE_HZ).tan();
+    let fs2 = 2.0 * SAMPLE_RATE;
+    let t1 = (PI * PASS_BAND_HZ.0 / SAMPLE_RATE).tan();
+    let t2 = (PI * PASS_BAND_HZ.1 / SAMPLE_RATE).tan();
     let (w1, w2) = (fs2 * t1, fs2 * t2);
     let (bw, w0sq) = (w2 - w1, w1 * w2);
 
@@ -160,7 +159,7 @@ pub fn forward_backward(sections: &[Section; SECTIONS], x: &[f64]) -> Vec<f64> {
 /// beta. Which band the edge bins belong to is this project's choice: the
 /// description of the method did not settle it.
 pub fn band_bins(lo_hz: f64, hi_hz: f64) -> Range<usize> {
-    let step = SAMPLE_RATE_HZ / FFT_SAMPLES as f64;
+    let step = SAMPLE_RATE / FFT_SAMPLES as f64;
     let (mut lo, mut hi) = (None, None);
     let mut hz = 0.0;
     for k in 0..BINS {
@@ -188,6 +187,7 @@ pub struct Shares {
 
 /// The app-style values of one window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AppValues {
     /// The theta share: the mean over the three derivations.
     pub theta: f64,

@@ -131,7 +131,11 @@ struct AreaEntry {
 
 /// The weights and the lead field of the five areas, in the order of
 /// [`AREA_IDS`], each over the channels A2, A1, C4, C3.
+///
+/// More fields may be added in a later version, so outside this crate a
+/// value comes from [`AreaWeights::shipped`] or [`AreaWeights::from_json`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct AreaWeights {
     /// The name of the model the weights were built from.
     pub model: String,
@@ -278,11 +282,12 @@ pub fn area_segment(weights: &AreaWeights, coefficients: &SegmentCoefficients) -
 /// The values of the five areas over a run of segments, with each band's
 /// share worked out.
 ///
-/// The per-second lines do not hold this: they hold [`AreaValues`], which is
-/// smaller and rounded. This is for a calculation on its own over any run
-/// of segments, a whole recording for instance, at full precision, and the
-/// tests compare the two.
+/// The analyzer does not use this: the per-second lines hold
+/// [`AreaValues`], which is smaller and rounded. This is a per-recording
+/// calculation over any run of segments at full precision, kept for the
+/// tests' cross-check of the lines against it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct AreaActivity {
     /// For each band, the mean over the segments of each area's value, in
     /// µV².

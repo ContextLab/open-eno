@@ -289,6 +289,7 @@ pub fn null_threshold(segments: &[SegmentCoefficients], seed: u64) -> Option<Ban
 /// The dwPLI of the six pairs over one window, the thresholds, and which
 /// pairs are above them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Links {
     /// The second of the session at which the window ends.
     pub window_end_s: u64,

@@ -7,6 +7,7 @@
 //! of `a² / 2`.
 
 use super::{Bands, SEGMENT_SAMPLES};
+use crate::packet::SAMPLE_RATE;
 use rustfft::{Fft, FftPlanner};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -31,8 +32,6 @@ pub const BETA_LOW: (f64, f64) = (13.0, 20.0);
 /// from the first value up to but not including the second.
 pub const MUSCLE: (f64, f64) = (30.0, 45.0);
 
-/// Sample rate of the headset, in Hz.
-const SAMPLE_RATE_HZ: f64 = 250.0;
 /// Sum of the squares of the Hann window of [`SEGMENT_SAMPLES`] samples.
 const WINDOW_SQUARED_SUM: f64 = 187.5;
 
@@ -46,7 +45,7 @@ pub fn hann(n: usize) -> Vec<f64> {
 /// The bins of a band given in Hz: the bin at the lower edge is in the band,
 /// the bin at the upper edge is not.
 pub fn band_bins(band: (f64, f64)) -> std::ops::Range<usize> {
-    let bin = |hz: f64| (hz * SEGMENT_SAMPLES as f64 / SAMPLE_RATE_HZ).round() as usize;
+    let bin = |hz: f64| (hz * SEGMENT_SAMPLES as f64 / SAMPLE_RATE).round() as usize;
     bin(band.0)..bin(band.1)
 }
 

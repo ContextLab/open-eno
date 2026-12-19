@@ -84,7 +84,12 @@ const KEPT_SEGMENTS: usize = LINK_WINDOW_S as usize - 1;
 pub const MAX_LOST_SAMPLES: u64 = 65_535;
 
 /// What an [`Analyzer`] is set up with.
+///
+/// More settings may be added in a later version, so outside this crate a
+/// `Config` is built with [`Config::new`] and adjusted with the `with_*`
+/// methods or by assigning to a field of the value `new` returned.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct Config {
     /// The kind of session, which the state label depends on.
     pub kind: SessionKind,
@@ -116,10 +121,47 @@ impl Config {
             link_seed: 0,
         }
     }
+
+    /// This configuration with the mains frequency `mains`.
+    #[must_use]
+    pub fn with_mains(mut self, mains: Mains) -> Config {
+        self.mains = mains;
+        self
+    }
+
+    /// This configuration with a baseline that closes at second
+    /// `baseline_seconds`.
+    #[must_use]
+    pub fn with_baseline_seconds(mut self, baseline_seconds: u32) -> Config {
+        self.baseline_seconds = baseline_seconds;
+        self
+    }
+
+    /// This configuration with the limits `thresholds`.
+    #[must_use]
+    pub fn with_thresholds(mut self, thresholds: Thresholds) -> Config {
+        self.thresholds = thresholds;
+        self
+    }
+
+    /// This configuration with the state rule's numbers `numbers`.
+    #[must_use]
+    pub fn with_numbers(mut self, numbers: StateNumbers) -> Config {
+        self.numbers = numbers;
+        self
+    }
+
+    /// This configuration with the links' seed `link_seed`.
+    #[must_use]
+    pub fn with_link_seed(mut self, link_seed: u64) -> Config {
+        self.link_seed = link_seed;
+        self
+    }
 }
 
 /// The power in each band of the six derived signals, in µV².
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BandPower {
     /// Each channel minus the mean of the four, in channel order.
     pub average_reference: [Bands; 4],
@@ -130,6 +172,7 @@ pub struct BandPower {
 /// The statistics of the baseline: of the two indices over the seconds that
 /// were left in, and the muscle level those seconds were chosen by.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Baseline {
     pub focus: BaselineStats,
     pub calm: BaselineStats,
@@ -139,7 +182,12 @@ pub struct Baseline {
 }
 
 /// The results for one second.
+///
+/// An [`Analyzer`] makes these, and a line read back with serde gives the
+/// same value; code outside this crate reads the fields and does not build
+/// one, so that a later version can add fields without a breaking change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Metrics {
     /// The number of the second, from 1.
     pub second: u64,

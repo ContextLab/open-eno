@@ -37,7 +37,12 @@ pub enum State {
 /// The numbers of the state rule (see [`step_latch`]) and of what is given
 /// to it. All of them are provisional: they were chosen by simulation on
 /// noise and have not been tried on a worn headset.
+///
+/// More numbers may be added in a later version, so outside this crate a
+/// value is made with [`StateNumbers::default`] or [`StateNumbers::new`] and
+/// adjusted by assigning to its fields.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct StateNumbers {
     /// The level, in baseline standard deviations, at or above which an
     /// index counts towards turning on.
@@ -61,6 +66,30 @@ pub struct StateNumbers {
     pub muscle_factor: f64,
     /// Fewest seconds that pass the muscle gate for the baseline to close.
     pub min_baseline_values: usize,
+}
+
+impl StateNumbers {
+    /// The numbers with every value given, in the order of the fields.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        enter_sd: f64,
+        enter_hold_s: u32,
+        leave_sd: f64,
+        leave_hold_s: u32,
+        max_gap_s: u32,
+        muscle_factor: f64,
+        min_baseline_values: usize,
+    ) -> StateNumbers {
+        StateNumbers {
+            enter_sd,
+            enter_hold_s,
+            leave_sd,
+            leave_hold_s,
+            max_gap_s,
+            muscle_factor,
+            min_baseline_values,
+        }
+    }
 }
 
 impl Default for StateNumbers {

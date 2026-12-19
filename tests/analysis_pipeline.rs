@@ -356,10 +356,7 @@ fn noise() -> Vec<[f64; 4]> {
 }
 
 fn link_config() -> Config {
-    Config {
-        link_seed: 7,
-        ..Config::new(SessionKind::RecordOnly)
-    }
+    Config::new(SessionKind::RecordOnly).with_link_seed(7)
 }
 
 /// The two lagged pairs, A2–A1 and A1–C3, and nothing else.
@@ -1050,10 +1047,7 @@ fn the_mains_frequency_is_a_number_of_hz_in_json() {
     assert_eq!(serde_json::from_str::<Mains>("60").unwrap(), Mains::Hz60);
     let error = serde_json::from_str::<Mains>("55.0").unwrap_err();
     assert!(error.to_string().contains("50 or 60"), "{error}");
-    let config = Config {
-        mains: Mains::Hz50,
-        ..Config::new(SessionKind::Focus)
-    };
+    let config = Config::new(SessionKind::Focus).with_mains(Mains::Hz50);
     assert_eq!(serde_json::to_value(&config).unwrap()["mains"], 50.0);
 }
 
