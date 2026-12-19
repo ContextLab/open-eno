@@ -527,3 +527,115 @@ fn record_only_and_poor_signal_say_so() {
     assert_eq!(w["readings_count_equals_session_event"], true);
     assert_eq!(w["contrast"]["below_limits"], serde_json::json!([]));
 }
+
+#[test]
+fn the_summary_shows_the_numbers_that_were_saved() {
+    let r = &front().result("summary")["info"];
+    for s in ["focus", "meditation", "desk"] {
+        assert_eq!(r[s]["totals_equal_backend_seconds"], true, "{s} {r:#}");
+        assert_eq!(r[s]["task_table_equals_backend_tasks"], true, "{s}");
+        assert_eq!(r[s]["samples_and_lost_equal_entry"], true, "{s}");
+        assert_eq!(r[s]["shows_a_path"], false, "{s}");
+        assert_eq!(
+            r[s]["contrast"]["below_limits"],
+            serde_json::json!([]),
+            "{s}"
+        );
+    }
+    assert_eq!(
+        r["focus"]["score_text"],
+        format!("Focus score {}", r["focus"]["backend_scores"]["focus"])
+    );
+    assert_eq!(r["focus"]["what_is_this_opens_the_explanation"], true);
+    assert_eq!(
+        r["focus"]["not_clean_count_shown"],
+        r["focus"]["backend_scores"]["not_clean_s"]
+    );
+    assert_eq!(r["focus"]["not_clean_words_equal_backend"], true);
+    assert_eq!(r["focus"]["baseline_words_name_the_closing_second"], true);
+    assert_eq!(r["focus"]["totals_sum_to_length"], true);
+    assert_eq!(r["focus"]["other_measure_equals_backend"], true);
+    assert_eq!(r["focus"]["longest_equals_backend"], true);
+    assert_eq!(r["focus"]["trace_covers_the_session"], true);
+    assert_eq!(r["focus"]["table_holds_no_markup"], true);
+    assert_eq!(r["focus"]["task_rows"], 3);
+    assert_eq!(r["focus"]["lost_samples_shown"], 7500);
+    assert_eq!(r["focus_own_first"]["totals_equal_backend_own"], true);
+    assert_eq!(r["focus_own_first"]["totals_come_before_scores"], true);
+    assert_eq!(r["focus_own_first"]["scores_in_the_second_row"], true);
+    assert_eq!(
+        r["focus_own_first"]["task_state_cells_equal_backend_own"],
+        true
+    );
+    assert_eq!(
+        r["meditation"]["score_text"],
+        format!("Calm score {}", r["meditation"]["backend_scores"]["calm"])
+    );
+    assert_eq!(r["meditation"]["first_score_is_calm"], true);
+    assert_eq!(r["desk"]["state_totals_present"], false);
+    assert_eq!(r["desk"]["scores_present"], false);
+    assert_eq!(r["desk_as_focus"]["baseline_never_words_shown"], true);
+    assert_eq!(r["desk_as_focus"]["totals_equal_summary"], true);
+    assert_eq!(r["not_saved"]["says_not_saved"], true);
+    assert_eq!(r["not_saved"]["in_list_sessions"], false);
+    assert_eq!(r["not_saved"]["shows_a_path"], false);
+    assert_eq!(r["first_minute_in_text"], serde_json::json!([]));
+    // Eight hours of lines (the demo's real lines, repeated) are drawn quickly.
+    assert_eq!(r["eight_hours"]["lines"], 28800);
+    assert_eq!(r["eight_hours"]["at_most_two_points_a_column"], true);
+    assert!(r["eight_hours"]["trace_draw_ms"].as_f64().unwrap() < 100.0);
+    assert!(r["eight_hours"]["tally_ms"].as_f64().unwrap() < 100.0);
+    assert_eq!(r["done_goes_to_start"], true);
+}
+
+/// How long the backend takes to read a session of eight hours: the Focus session the run
+/// saved, copied with its lines repeated to 28800. Measured and printed; the Summary waits
+/// this long before it shows such a session.
+#[test]
+fn an_eight_hour_session_is_read_back() {
+    let run = front();
+    let sessions = run.dir.join("sessions");
+    let found = open_eno_app::log::scan(&sessions).unwrap();
+    let focus = found
+        .sessions
+        .iter()
+        .find(|s| s.tasks.iter().any(|t| t.label.as_deref() == Some("Email")))
+        .expect("a saved Focus session with tasks");
+    let long = support::TempDir::new("screens-eight-hours");
+    let copy = long.path().join(&focus.id);
+    fn copy_all(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy_all(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    copy_all(&sessions.join(&focus.id), &copy);
+    let text = std::fs::read_to_string(copy.join("metrics.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let mut out = String::new();
+    for second in 1..=28800u64 {
+        let mut line = lines[(second as usize - 1) % lines.len()].clone();
+        line["second"] = serde_json::json!(second);
+        out.push_str(&serde_json::to_string(&line).unwrap());
+        out.push('\n');
+    }
+    std::fs::write(copy.join("metrics.jsonl"), &out).unwrap();
+    let began = std::time::Instant::now();
+    let whole = open_eno_app::log::read(long.path(), &focus.id).unwrap();
+    let took = began.elapsed();
+    println!(
+        "read_session on {} lines ({:.1} MB of metrics): {:.0} ms",
+        whole.metrics.len(),
+        out.len() as f64 / 1e6,
+        took.as_secs_f64() * 1e3
+    );
+    assert_eq!(whole.metrics.len(), 28800);
+}

@@ -79,7 +79,7 @@ function watch(measure) {
         contact: a.state.contact?.contact ?? null,
       });
     } else if (topic === "session" && detail?.baseline) {
-      events.push({ phase: detail.phase, second: detail.second, baseline: detail.baseline, words: text("baseline-words"), wanted: baselineWords(detail, s.lines.length) });
+      events.push({ phase: detail.phase, second: detail.second, baseline: detail.baseline, words: has("baseline-words") ? text("baseline-words") : null, wanted: baselineWords(detail, s.lines.length) });
     }
   };
   return { samples, events, stop };

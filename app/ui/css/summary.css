@@ -1,1 +1,281 @@
-/* Styles of this part are added with it. */
+/* The Summary: the scores on the desk, then the time under each label, the whole session's
+   trace, the tasks beside the recording, and the brain view of the session's average. */
+
+.screen-summary > .group {
+  margin-top: var(--space-5);
+}
+
+.summary-desk {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: var(--space-5) var(--space-6);
+  align-items: start;
+  padding: var(--space-5);
+}
+
+.summary-desk-stacked {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+/* The scores */
+
+.scores {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.score-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
+}
+
+.score-text {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.score-first .score-text {
+  font-size: 44px;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+
+.score .explain {
+  max-width: 60ch;
+  margin: var(--space-2) 0 var(--space-2);
+  color: var(--text-2);
+}
+
+.scores-small .score-text {
+  font-family: var(--font-body);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.scores-small {
+  margin-bottom: var(--space-3);
+}
+
+.summary-facts > * {
+  margin: 0;
+}
+
+.summary-facts > * + * {
+  margin-top: var(--space-1);
+}
+
+.summary-when {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.summary-note {
+  color: var(--text-2);
+  max-width: 60ch;
+}
+
+.summary-usable {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+/* Time under each label */
+
+.totals-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  margin-bottom: var(--space-3);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.totals-part {
+  flex: 0 0 0;
+  min-width: 0;
+}
+
+.totals-part.total-focused {
+  background: var(--text);
+}
+
+.totals-part.total-calm {
+  background: var(--cobalt-light);
+}
+
+.totals-part.total-neither {
+  background: var(--field-edge);
+}
+
+.totals-part.total-no_reading {
+  background: var(--navy-3);
+}
+
+.totals-part.total-baseline {
+  background: var(--slider-track);
+}
+
+.totals-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-3) var(--space-5);
+  margin: 0;
+}
+
+.total dt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.total dt::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--navy-3);
+}
+
+.total-focused dt::before {
+  background: var(--text);
+}
+
+.total-calm dt::before {
+  background: var(--cobalt-light);
+}
+
+.total-neither dt::before {
+  background: var(--field-edge);
+}
+
+.total-baseline dt::before {
+  background: var(--slider-track);
+}
+
+.total dd {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 2px 0 0;
+}
+
+.total-figure {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.total-share {
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.totals-small .totals-list {
+  grid-template-columns: repeat(auto-fit, minmax(96px, max-content));
+}
+
+.totals-small .total dt::before {
+  display: none;
+}
+
+.summary-under {
+  margin: var(--space-4) 0 0;
+}
+
+.summary-other {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--navy-3);
+}
+
+.summary-small-heading {
+  margin: 0 0 var(--space-2);
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* The trace */
+
+.summary-trace {
+  height: 150px;
+}
+
+/* Tasks beside the recording */
+
+.summary-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+  margin-top: var(--space-5);
+}
+
+.summary-columns > .group {
+  margin-top: 0;
+}
+
+.summary-columns .actions {
+  margin-top: var(--space-3);
+}
+
+.summary-columns-one {
+  grid-template-columns: minmax(0, 720px);
+}
+
+.task-chip {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--space-2);
+  border-radius: 2px;
+  background: var(--navy-3);
+}
+
+/* The brain view */
+
+.summary-brain-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  margin-bottom: var(--space-3);
+}
+
+.summary-brain-head .group-note {
+  margin: 0;
+  max-width: 70ch;
+}
+
+.summary-brain .brain-panel {
+  --brain-view-height: 340px;
+}
+
+@media (max-width: 1180px) {
+  .summary-desk,
+  .summary-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+
+  .score-first .score-text {
+    font-size: 36px;
+  }
+}

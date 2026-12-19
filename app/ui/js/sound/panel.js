@@ -6,7 +6,7 @@
 // it the choices stand in groups; each group shows its main controls and keeps the rest behind
 // a button. A control that does nothing at the moment (the melody's density with the melody
 // off) is disabled and dimmed.
-import { WORDS } from "../wording.js";
+import { WORDS, say } from "../wording.js";
 import { SHIPPED, deletePreset, listPresets, savePreset } from "./presets.js";
 import { FOLLOW_TARGETS, KINDS, RANGES, normalise } from "./settings.js";
 
@@ -29,7 +29,7 @@ function el(tag, props = {}, children = []) {
 /** Sliders that have a unit a person knows show their value; the others show their two ends. */
 const FORMAT = {
   chord_seconds: (v) => `${v} ${W.units.seconds}`,
-  tempo: (v) => `${v} ${W.units.tempo}`,
+  tempo: (v) => say(W.tempo_value, { n: v }),
   beat_hz: (v) => `${v.toFixed(1)} ${W.units.hz}`,
 };
 const percent = (v) => `${Math.round(v * 100)} ${W.units.percent}`;

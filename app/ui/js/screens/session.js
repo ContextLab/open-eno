@@ -253,10 +253,10 @@ export function createSession(app, frame) {
       stateNote.textContent = notClean ? WORDS.measure.not_clean : "";
       const totals = tally(lines, measure);
       const seconds = kind === "meditation" ? totals.calm : totals.focused;
-      inState.textContent = `${W.in_state[kind]} ${span(seconds)}`;
+      inState.textContent = say(W.in_state_line[kind], { span: span(seconds) });
       inState.dataset.seconds = String(seconds);
     } else {
-      usable.textContent = line ? `${W.usable}: ${say(W.usable_value, { n: Math.round(100 * line.usable_fraction) })}` : "";
+      usable.textContent = line ? say(W.usable_line, { n: Math.round(100 * line.usable_fraction) }) : "";
     }
     const b = session.baseline;
     if (b?.closed_at_s !== null && b?.closed_at_s !== undefined) baseline.textContent = say(W.baseline_closed, { clock: clock(b.closed_at_s) });

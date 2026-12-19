@@ -11,6 +11,19 @@ const TASK_FILLS = ["#6876a0", "#a9c0ff", "#3ed6c8", "#8f9bbb", "#d5dbea"];
  * A chart on `canvas` for a session of `kind` under `measure` (`app` or `own`).
  * `window_seconds`: how many of the latest seconds are shown; null shows them all.
  */
+/**
+ * The fill of each task label in the strip: labels take the fills in the order they first
+ * appear, and the same label always has the same fill. Returns a Map from label to colour.
+ */
+export function taskColours(stretches) {
+  const colours = new Map();
+  for (const stretch of stretches ?? []) {
+    const label = stretch.label ?? null;
+    if (label !== null && !colours.has(label)) colours.set(label, TASK_FILLS[colours.size % TASK_FILLS.length]);
+  }
+  return colours;
+}
+
 export function createIndexTrace(canvas, { kind, measure, window_seconds = null } = {}) {
   let lines = [];
   let stretches = null;
@@ -109,8 +122,16 @@ export function createIndexTrace(canvas, { kind, measure, window_seconds = null 
     // was not clean is drawn dimmed.
     c.lineWidth = 1.5;
     c.lineJoin = "round";
+    const columns = Math.max(1, Math.round(plot.right - plot.left));
+    drawn.columns = columns;
+    drawn.points_drawn = 0;
+    if (shown.length > 2 * columns) {
+      drawColumns(c, shown, { x, y, columns, from, to, colours });
+      return finish(c, { x, plot, height, strip, last, colours });
+    }
     let previous = null;
     for (const p of shown) {
+      if (p.value !== null) drawn.points_drawn += 1;
       if (p.value === null) {
         previous = null;
         continue;
@@ -129,13 +150,69 @@ export function createIndexTrace(canvas, { kind, measure, window_seconds = null 
       }
       previous = p;
     }
+    finish(c, { x, plot, height, strip, last, colours });
+  }
+
+  /**
+   * A long session: more seconds than twice the pixel columns. Each column draws its lowest
+   * and its highest value (two points), joined to the next column unless a second without a
+   * value lies between; a column whose seconds are all without a value stays empty.
+   */
+  function drawColumns(c, shown, { x, y, columns, from, to, colours }) {
+    const per = (to - from) / columns;
+    let previous = null;
+    let i = 0;
+    for (let column = 0; column < columns && i < shown.length; column += 1) {
+      const until = from + (column + 1) * per;
+      let low = Infinity;
+      let high = -Infinity;
+      let clean = true;
+      let gap = false;
+      let lastValue = null;
+      let firstValue = null;
+      for (; i < shown.length && shown[i].second <= until; i += 1) {
+        const p = shown[i];
+        if (p.value === null) {
+          gap = true;
+          continue;
+        }
+        if (firstValue === null) firstValue = p.value;
+        lastValue = p.value;
+        if (p.value < low) low = p.value;
+        if (p.value > high) high = p.value;
+        if (!p.clean) clean = false;
+      }
+      if (lastValue === null) {
+        previous = null;
+        continue;
+      }
+      const px = x(from + (column + 0.5) * per);
+      drawn.points_drawn += 2;
+      if (previous === null) drawn.runs += 1;
+      c.strokeStyle = clean && (previous === null || previous.clean) ? colours.line : colours.dim;
+      c.beginPath();
+      if (previous !== null) {
+        c.moveTo(previous.px, y(previous.value));
+        c.lineTo(px, y(firstValue));
+      }
+      c.moveTo(px, y(low));
+      c.lineTo(px, y(high) - 0.01);
+      c.stroke();
+      previous = gap ? null : { px, value: lastValue, clean };
+    }
+  }
+
+  function finish(c, { x, plot, height, strip, last, colours }) {
+    const from = drawn.from;
+    const to = drawn.to;
     // Under it, a strip by task.
     if (stretches) {
+      const fills = taskColours(stretches);
       stretches.forEach((stretch, i) => {
         const start = Math.max(from, stretch.start_s);
         const end = Math.min(to, stretch.end_s ?? last);
         if (end <= start) return;
-        c.fillStyle = stretch.label === null || stretch.label === undefined ? colours.rule : TASK_FILLS[i % TASK_FILLS.length];
+        c.fillStyle = fills.get(stretch.label ?? null) ?? colours.rule;
         c.fillRect(x(start) + (i ? 1 : 0), height - strip, Math.max(1, x(end) - x(start) - (i ? 1 : 0)), strip);
       });
     }
