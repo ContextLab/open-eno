@@ -5,6 +5,7 @@
 
 pub mod engine;
 pub mod gaps;
+pub mod log;
 pub mod say;
 pub mod session_files;
 pub mod settings;
