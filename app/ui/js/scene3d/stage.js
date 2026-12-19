@@ -25,6 +25,12 @@ export function webglUsable() {
   }
 }
 
+let alwaysTestable = false;
+/** Make every stage keep its drawing buffer, so that the self-test can read its pixels. */
+export function keepDrawingBuffers(on) {
+  alwaysTestable = Boolean(on);
+}
+
 function sayNo3d(container) {
   const note = document.createElement("p");
   note.className = "scene-message";
@@ -42,6 +48,7 @@ function sayNo3d(container) {
  */
 export function createStage(container, { still = false, testable = false, label = "", size = null, pixelRatio = null } = {}) {
   container.classList.add("scene3d");
+  testable = testable || alwaysTestable;
   if (!webglUsable()) {
     sayNo3d(container);
     return null;
@@ -78,6 +85,7 @@ export function createStage(container, { still = false, testable = false, label 
   let home = { ...view, target: view.target.clone() };
   const frameFns = new Set();
   const afterFns = new Set();
+  const beforeFns = new Set();
   let alive = true;
   let asked = 0;
   let requested = 0;
@@ -119,6 +127,7 @@ export function createStage(container, { still = false, testable = false, label 
     lastTime = time;
     if (!isStill) for (const fn of frameFns) fn(dt, time / 1000);
     applyView();
+    for (const fn of beforeFns) fn();
     renderer.render(scene, camera);
     frames += 1;
     for (const fn of afterFns) fn();
@@ -288,6 +297,11 @@ export function createStage(container, { still = false, testable = false, label 
       frameFns.add(fn);
       invalidate();
       return () => frameFns.delete(fn);
+    },
+    /** Call `fn()` before each frame is drawn, with the camera in place (still or not). */
+    onBeforeRender(fn) {
+      beforeFns.add(fn);
+      return () => beforeFns.delete(fn);
     },
     /** Call `fn()` after each frame was drawn (labels laid over the canvas follow the camera). */
     onAfterRender(fn) {

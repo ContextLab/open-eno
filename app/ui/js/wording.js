@@ -153,10 +153,10 @@ export const WORDS = {
     waiting: "Waiting for the signal",
     states: { good: "Good", weak: "Weak", off: "Off" },
     where: {
-      C3: "Pins under the headband, beside C4",
-      C4: "Pins under the headband, beside C3",
+      C3: "Pins under the headband",
+      C4: "Pins under the headband",
       A1: "Button on the back edge of an ear cushion",
-      A2: "Button on the back edge of the other ear cushion",
+      A2: "Button on the back edge of an ear cushion",
     },
     advice: {
       good: "All four contacts are good.",

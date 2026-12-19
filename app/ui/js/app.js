@@ -446,6 +446,8 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     go,
     open,
     screen: () => currentName,
+    /** What the showing screen's module returned. */
+    currentScreen: () => current,
     dialog: () => (openDialogs.length ? openDialogs[openDialogs.length - 1].name : null),
     closeDialogs() {
       for (const dialog of [...openDialogs]) dialog.close();

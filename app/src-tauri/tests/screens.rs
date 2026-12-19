@@ -308,3 +308,26 @@ fn the_glass_head_and_brain_are_drawn() {
     assert!(png.len() > 20_000);
     assert_asset_sums_match_version();
 }
+
+#[test]
+fn the_fit_screen_shows_each_contact_as_the_backend_reports_it() {
+    let r = &front().result("fit")["info"];
+    // The desk recording: a real headset on a desk.
+    assert_eq!(r["desk"]["cards_equal_last_contact_event"], true, "{r:#}");
+    assert!(r["desk"]["off_contacts"].as_u64().unwrap() >= 1);
+    assert_eq!(r["desk"]["advice_names_the_worst_sensor"], true);
+    assert_eq!(r["desk"]["off_warning_shown"], true);
+    assert_eq!(r["desk"]["start_button_enabled"], true);
+    // The demo recording: the cards equal what the backend's contact events say.
+    assert_eq!(r["demo"]["cards_equal_last_contact_event"], true);
+    assert_eq!(r["waiting_shown_before_the_first_contact"], true);
+    assert_eq!(r["shape_and_word_for_every_state"], true);
+    assert_eq!(r["enter_on_a_card_turned_the_view"], true);
+    assert_eq!(r["signal_strip_drew_four_traces"], true);
+    if !no_webgl_expected() {
+        // Each contact mark has its state's colour where the view says the contact is.
+        assert_eq!(r["desk"]["marks_with_wrong_colour"], serde_json::json!([]));
+        assert_eq!(r["demo"]["marks_with_wrong_colour"], serde_json::json!([]));
+        assert!(r["demo"]["headset_pixels"].as_u64().unwrap() > 8000);
+    }
+}

@@ -6,8 +6,13 @@ meshes.json: the `scale`, `head` and `brain` of the fit-view prototype's assets/
   registered to fsaverage, inner surfaces removed, 9203 vertices. Brain: fsaverage pial surface at
   fsaverage5 resolution, 20484 vertices. Nothing else of that file is kept.
 
+fit.json: the fit-view prototype's assets/fit.json, unchanged: the skin under each ear-cushion
+  ring, the scalp's profile under the band, and the four contact sites on this head, computed by
+  that prototype's scripts/fitdata.py from the head above.
+
 CREDITS.md: who made what, and under which terms.
 
 SHA-256 of each file here:
 4cc5e3fb26b6fd9af635118a8ef0eab5e69f2c373833b6a27cc821e42700e639  CREDITS.md
+a25a80a17d1adaa07fff2360be1942a82bd132e54c8d19ba1b86eff501a32527  fit.json
 8bc0a4fcf6251f933ffdb214d494f2da5ba91c3cd7acf8d393bf8f44e5a60f20  meshes.json

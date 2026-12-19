@@ -1,3 +1,10 @@
 // The screens and dialogs of the app, by name.
-export const SCREENS = {};
-export const DIALOGS = {};
+import { createFit, createFitDialog } from "./fit.js";
+
+export const SCREENS = {
+  fit: createFit,
+};
+
+export const DIALOGS = {
+  fit: createFitDialog,
+};
