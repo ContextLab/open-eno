@@ -5,6 +5,7 @@
 //! [`export_csv`] writes one row for each task stretch of every session.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use open_eno::analysis::state::SessionKind;
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::session_files::{
-    folder_name, read_metrics, read_session_file, utc, EndedBy, Measure, Scores, Seconds,
+    folder_name, parse_metrics, parse_session, part_dir, utc, EndedBy, Measure, Scores, Seconds,
     SessionFile, StateSeconds, TaskStretch, METRICS_FILE, SESSION_FILE,
 };
 use crate::summary::{self, LongestBoth, StretchCount, TaskTotals};
@@ -27,6 +28,30 @@ pub const CSV_HEADER: &str = "session_id,kind,finished,session_start_utc,task,st
 start_s,end_s,duration_s,focused_s,calm_s,neither_s,no_reading_s,unassigned_s,own_baseline_s,\
 own_focused_s,own_calm_s,own_neither_s,own_no_reading_s,own_unassigned_s,own_no_index_s,\
 start_part,start_sample,end_part,end_sample";
+
+// A session folder is read as untrusted input: people pass session folders to each other, so
+// every number and name in one may have been written by someone else. The limits below are
+// checked before a value is used to count, to loop, to allocate or to name a file.
+
+/// The longest session the Log reads, in seconds: 7 days. A session's length includes its
+/// gaps, and a headset's battery lasts hours, so nothing the app records comes near it; a
+/// file that claims more is not believed.
+pub const MAX_SESSION_S: f64 = 7.0 * 86_400.0;
+/// The most sample positions a session of [`MAX_SESSION_S`] holds, at 250 a second.
+const MAX_SAMPLES: u64 = 7 * 86_400 * 250;
+/// The most task stretches the Log reads in one session.
+pub const MAX_TASKS: usize = 1000;
+/// The most parts (links) the Log reads in one session.
+pub const MAX_PARTS: usize = 1000;
+/// The most markers the Log reads from one part.
+pub const MAX_MARKERS: usize = 100_000;
+/// The largest `session.json`, `meta.json` or `markers.jsonl` the Log reads: 4 MiB. The
+/// app's own are a few kilobytes.
+const MAX_SMALL_FILE: u64 = 4 * 1024 * 1024;
+/// The largest `metrics.jsonl` the Log reads: 256 MiB. The app writes about 4.4 MB an hour.
+const MAX_METRICS_FILE: u64 = 256 * 1024 * 1024;
+/// The latest start the Log reads: the year 3000, in seconds since 1970.
+const MAX_STARTED_UNIX: f64 = 32_503_680_000.0;
 
 /// One session of the Log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105,25 +130,193 @@ struct Loaded {
     lines: Vec<Value>,
 }
 
-/// The metadata of a part's recording, if it can be read.
-fn part_meta(folder: &Path, dir: &str) -> Option<Meta> {
-    let text = fs::read_to_string(folder.join(dir).join("meta.json")).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-/// Read the session in `folder`. The error is a sentence that names no path.
-fn load(folder: &Path) -> Result<Loaded, String> {
-    let name = folder_name(folder);
-    let mut session = read_session_file(folder)?;
-    if let Some(missing) = session.parts.iter().find(|p| !folder.join(&p.dir).is_dir()) {
+/// The text of the file `file` inside a session folder, read only when it is a plain file
+/// (not a link, which could lead outside the folder) of at most `limit` bytes. `Ok(None)`
+/// when there is no such file. `what` and `name` are for the sentence.
+fn plain_file(path: &Path, what: &str, name: &str, limit: u64) -> Result<Option<String>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "{what} of the session {name} could not be read: {e}."
+            ))
+        }
+    };
+    if !meta.file_type().is_file() {
         return Err(format!(
-            "The session {name} lists the part {} and has no such folder.",
-            missing.dir
+            "{what} of the session {name} is not a plain file (it may be a link to another \
+             place) and is not read."
         ));
     }
-    let lines = read_metrics(folder).map_err(|e| {
-        format!("The file {METRICS_FILE} of the session {name} could not be read: {e}.")
-    })?;
+    if meta.len() > limit {
+        return Err(format!(
+            "{what} of the session {name} is larger than the Log reads ({} MB).",
+            limit / (1024 * 1024)
+        ));
+    }
+    let mut text = String::new();
+    // The limit holds even if the file grows between the two calls.
+    fs::File::open(path)
+        .and_then(|file| file.take(limit).read_to_string(&mut text))
+        .map_err(|e| format!("{what} of the session {name} could not be read: {e}."))?;
+    Ok(Some(text))
+}
+
+/// Whether `value` is a length of time a session can have.
+fn is_length(value: f64) -> bool {
+    value.is_finite() && (0.0..=MAX_SESSION_S).contains(&value)
+}
+
+/// Refuse a session file whose numbers or names cannot be those of a session this app
+/// wrote. Nothing in `session` is used before this has passed.
+fn check_session(folder: &Path, name: &str, session: &SessionFile) -> Result<(), String> {
+    let wrong = |what: &str| {
+        Err(format!(
+            "The session file of {name} cannot be used: {what}."
+        ))
+    };
+    if !(session.started_unix.is_finite()
+        && (0.0..=MAX_STARTED_UNIX).contains(&session.started_unix))
+    {
+        return wrong("its start is not a time");
+    }
+    if session.actual_s.is_some_and(|s| !is_length(s)) {
+        return wrong("its length is not a length a session can have (at most 7 days)");
+    }
+    if session.tasks.len() > MAX_TASKS {
+        return wrong("it lists more tasks than the Log reads");
+    }
+    if session.parts.len() > MAX_PARTS {
+        return wrong("it lists more parts than the Log reads");
+    }
+    let mut last_start = 0.0;
+    for task in &session.tasks {
+        if !is_length(task.start_s) || task.start_s < last_start {
+            return wrong("the start of a task is out of range or before the task ahead of it");
+        }
+        last_start = task.start_s;
+        if task
+            .end_s
+            .is_some_and(|end_s| !is_length(end_s) || end_s < task.start_s)
+        {
+            return wrong("the end of a task is out of range or before its start");
+        }
+    }
+    for (n, part) in session.parts.iter().enumerate() {
+        // The only name from a session file that is joined to a path: it must be the name
+        // the app itself gives the part with this number, so it cannot lead anywhere else.
+        let expected = part_dir(n as u32 + 1);
+        if part.dir != expected {
+            return Err(format!(
+                "The session file of {name} cannot be used: its part {} is not named {expected}.",
+                n + 1
+            ));
+        }
+        match fs::symlink_metadata(folder.join(&expected)) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "The part {expected} of the session {name} is not a folder (it may be a \
+                     link to another place) and is not read."
+                ))
+            }
+            Err(_) => {
+                return Err(format!(
+                    "The session {name} lists the part {expected} and has no such folder."
+                ))
+            }
+        }
+        if part.first_session_sample > MAX_SAMPLES {
+            return wrong("a part begins later than a session can last (7 days)");
+        }
+        if !(part.gap_before_s.is_finite() && part.gap_before_s >= 0.0) {
+            return wrong("the gap before a part is not a length of time");
+        }
+        if part.samples.is_some_and(|n| n > MAX_SAMPLES)
+            || part.lost.is_some_and(|n| n > MAX_SAMPLES)
+        {
+            return wrong("a part holds more samples than a session can (7 days)");
+        }
+    }
+    Ok(())
+}
+
+/// The lines of the session's `metrics.jsonl`, each an object whose `second` is later than
+/// the line's before and within [`MAX_SESSION_S`].
+fn checked_lines(folder: &Path, name: &str) -> Result<Vec<Value>, String> {
+    let what = format!("The file {METRICS_FILE}");
+    let text = plain_file(&folder.join(METRICS_FILE), &what, name, MAX_METRICS_FILE)?
+        .ok_or_else(|| format!("The session {name} has no file {METRICS_FILE}."))?;
+    let lines = parse_metrics(&text)
+        .map_err(|e| format!("{what} of the session {name} could not be read: {e}."))?;
+    let mut last = 0u64;
+    for line in &lines {
+        let second = line
+            .as_object()
+            .and_then(|object| object.get("second"))
+            .and_then(Value::as_u64);
+        match second {
+            Some(second) if second > last && second as f64 <= MAX_SESSION_S => last = second,
+            _ => {
+                return Err(format!(
+                    "{what} of the session {name} cannot be used: the seconds of its lines are \
+                     not in order or are out of range."
+                ))
+            }
+        }
+    }
+    Ok(lines)
+}
+
+/// The sample counts in the metadata of a part's recording: `None` when it has no metadata
+/// file or the file cannot be used as one.
+fn part_counts(folder: &Path, name: &str, dir: &str) -> Result<Option<(u64, u64)>, String> {
+    let what = format!("The file meta.json of {dir}");
+    let Some(text) = plain_file(
+        &folder.join(dir).join("meta.json"),
+        &what,
+        name,
+        MAX_SMALL_FILE,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Ok(meta) = serde_json::from_str::<Meta>(&text) else {
+        return Ok(None);
+    };
+    if meta.samples > MAX_SAMPLES || meta.lost > MAX_SAMPLES {
+        return Err(format!(
+            "{what} of the session {name} cannot be used: it counts more samples than a \
+             session can hold (7 days)."
+        ));
+    }
+    Ok(Some((meta.samples, meta.lost)))
+}
+
+/// Read the session in `folder`, checking everything it says before using it. The error is
+/// a sentence that names no path.
+fn load(folder: &Path) -> Result<Loaded, String> {
+    let name = folder_name(folder);
+    match fs::symlink_metadata(folder) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        _ => {
+            return Err(format!(
+                "The session {name} is not a folder (it may be a link to another place) and \
+                 is not read."
+            ))
+        }
+    }
+    let text = plain_file(
+        &folder.join(SESSION_FILE),
+        "The session file",
+        &name,
+        MAX_SMALL_FILE,
+    )?
+    .ok_or_else(|| format!("There is no saved session named {name}."))?;
+    let mut session = parse_session(&name, &text)?;
+    check_session(folder, &name, &session)?;
+    let lines = checked_lines(folder, &name)?;
 
     // An unfinished session reaches as far as its lines, and as far as its last part
     // begins after a long gap.
@@ -155,18 +348,18 @@ fn load(folder: &Path) -> Result<Loaded, String> {
     // not known.
     if let Some(last) = session.tasks.last_mut() {
         if last.end_s.is_none() {
-            last.end_s = Some(actual_s);
+            last.end_s = Some(actual_s.max(last.start_s));
         }
     }
     let (mut samples, mut lost) = (0u64, 0u64);
     for part in &session.parts {
-        let meta = match (part.samples, part.lost) {
+        let counts = match (part.samples, part.lost) {
             (Some(samples), Some(lost)) => Some((samples, lost)),
-            _ => part_meta(folder, &part.dir).map(|meta| (meta.samples, meta.lost)),
+            _ => part_counts(folder, &name, &part.dir)?,
         };
-        if let Some((part_samples, part_lost)) = meta {
-            samples += part_samples;
-            lost += part_lost;
+        if let Some((part_samples, part_lost)) = counts {
+            samples = samples.saturating_add(part_samples);
+            lost = lost.saturating_add(part_lost);
         }
     }
     let entry = SessionEntry {
@@ -222,7 +415,7 @@ fn load_all(sessions_dir: &Path) -> Result<(Vec<Loaded>, Vec<Skipped>), String> 
     let mut skipped = Vec::new();
     for folder in subfolders(sessions_dir)? {
         // A folder without a session file is not a session.
-        if !folder.join(SESSION_FILE).is_file() {
+        if fs::symlink_metadata(folder.join(SESSION_FILE)).is_err() {
             continue;
         }
         match load(&folder) {
@@ -269,20 +462,30 @@ pub fn check_id(id: &str) -> Result<(), String> {
     }
 }
 
-/// The markers in `markers.jsonl` of one part. A last line cut short by a crash is left out.
-fn part_markers(folder: &Path, part: u32, dir: &str) -> Vec<PartMarker> {
-    let Ok(text) = fs::read_to_string(folder.join(dir).join("markers.jsonl")) else {
-        return Vec::new();
+/// The markers in `markers.jsonl` of one part. A part without the file has none; a line
+/// that is not a marker (the last may be cut short by a crash) is left out.
+fn part_markers(
+    folder: &Path,
+    name: &str,
+    part: u32,
+    dir: &str,
+) -> Result<Vec<PartMarker>, String> {
+    let what = format!("The file markers.jsonl of {dir}");
+    let path = folder.join(dir).join("markers.jsonl");
+    let Some(text) = plain_file(&path, &what, name, MAX_SMALL_FILE)? else {
+        return Ok(Vec::new());
     };
-    text.lines()
+    Ok(text
+        .lines()
         .filter_map(|line| serde_json::from_str::<Marker>(line).ok())
+        .take(MAX_MARKERS)
         .map(|marker| PartMarker {
             part,
             label: marker.label,
             sample: marker.sample,
             unix_time: marker.unix_time,
         })
-        .collect()
+        .collect())
 }
 
 /// The session `id` of `sessions_dir`, whole. `id` must be the name of one direct subfolder;
@@ -290,7 +493,7 @@ fn part_markers(folder: &Path, part: u32, dir: &str) -> Vec<PartMarker> {
 pub fn read(sessions_dir: &Path, id: &str) -> Result<SessionDetail, String> {
     check_id(id)?;
     let folder = sessions_dir.join(id);
-    if !folder.join(SESSION_FILE).is_file() {
+    if fs::symlink_metadata(folder.join(SESSION_FILE)).is_err() {
         return Err(format!("There is no saved session named {id}."));
     }
     let Loaded {
@@ -298,12 +501,10 @@ pub fn read(sessions_dir: &Path, id: &str) -> Result<SessionDetail, String> {
         session,
         lines,
     } = load(&folder)?;
-    let markers = session
-        .parts
-        .iter()
-        .enumerate()
-        .flat_map(|(n, part)| part_markers(&folder, n as u32 + 1, &part.dir))
-        .collect();
+    let mut markers = Vec::new();
+    for (n, part) in session.parts.iter().enumerate() {
+        markers.extend(part_markers(&folder, &entry.id, n as u32 + 1, &part.dir)?);
+    }
     Ok(SessionDetail {
         longest_s: summary::longest(&lines),
         tasks: summary::by_task(&entry.tasks, &lines, entry.actual_s),
@@ -314,18 +515,28 @@ pub fn read(sessions_dir: &Path, id: &str) -> Result<SessionDetail, String> {
     })
 }
 
-/// A CSV field: in quotes, with quotes doubled, when it holds a comma, a quote, a carriage
-/// return or a line feed.
-fn field(text: &str) -> String {
-    if text.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
+/// A CSV field of text a person typed or a file supplied (a task label, a session's name).
+///
+/// A spreadsheet takes a cell that begins with `=`, `+`, `-`, `@`, a tab or a carriage
+/// return as a formula to run. Such text gets a single quote in front, which a spreadsheet
+/// shows as text. Then the field is put in quotes, with quotes doubled, when it holds a
+/// comma, a quote, a carriage return or a line feed. Numbers the app formats itself are not
+/// text and do not pass through here: a negative number stays a number.
+pub fn csv_text(text: &str) -> String {
+    let safe = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{text}")
     } else {
         text.to_string()
+    };
+    if safe.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
 }
 
-/// Seconds with at most 3 decimals.
-fn seconds(value: f64) -> String {
+/// A CSV field of seconds: a number with at most 3 decimals.
+pub fn csv_seconds(value: f64) -> String {
     let text = format!("{value:.3}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text.is_empty() || text == "-" {
@@ -348,15 +559,15 @@ fn csv_rows(entry: &SessionEntry) -> Vec<String> {
         .zip(&entry.stretches)
         .map(|(task, stretch)| {
             let mut fields = vec![
-                field(&entry.id),
+                csv_text(&entry.id),
                 kind.clone(),
                 entry.finished.to_string(),
                 utc(entry.started_unix),
-                field(task.label.as_deref().unwrap_or("")),
+                csv_text(task.label.as_deref().unwrap_or("")),
                 utc(entry.started_unix + stretch.start_s),
-                seconds(stretch.start_s),
-                seconds(stretch.end_s),
-                seconds(stretch.end_s - stretch.start_s),
+                csv_seconds(stretch.start_s),
+                csv_seconds(stretch.end_s),
+                csv_seconds(stretch.end_s - stretch.start_s),
             ];
             fields.extend(states(&stretch.state.app).map(|n| n.to_string()));
             fields.push(stretch.state.own.baseline.to_string());

@@ -264,7 +264,13 @@ pub fn read_session_file(folder: &Path) -> Result<SessionFile, String> {
     let name = folder_name(folder);
     let text = fs::read_to_string(folder.join(SESSION_FILE))
         .map_err(|e| format!("The session file of {name} could not be read: {e}."))?;
-    let session: SessionFile = serde_json::from_str(&text)
+    parse_session(&name, &text)
+}
+
+/// The session file whose text is `text`, of the session folder named `name`. The error is a
+/// sentence.
+pub fn parse_session(name: &str, text: &str) -> Result<SessionFile, String> {
+    let session: SessionFile = serde_json::from_str(text)
         .map_err(|e| format!("The session file of {name} is not a session file: {e}."))?;
     if session.format != FORMAT {
         return Err(format!(
@@ -300,7 +306,11 @@ impl MetricsLog {
 /// The lines of `metrics.jsonl` in `folder`. A last line that does not parse (cut short by a
 /// crash) is left out; any other line that does not parse is an error.
 pub fn read_metrics(folder: &Path) -> io::Result<Vec<serde_json::Value>> {
-    let text = fs::read_to_string(folder.join(METRICS_FILE))?;
+    parse_metrics(&fs::read_to_string(folder.join(METRICS_FILE))?)
+}
+
+/// The lines of a `metrics.jsonl` whose text is `text`, as [`read_metrics`].
+pub fn parse_metrics(text: &str) -> io::Result<Vec<serde_json::Value>> {
     let rows: Vec<&str> = text.lines().filter(|row| !row.trim().is_empty()).collect();
     let mut lines = Vec::with_capacity(rows.len());
     for (n, row) in rows.iter().enumerate() {

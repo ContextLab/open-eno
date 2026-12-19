@@ -105,31 +105,44 @@ fn second_of(line: &Value) -> u64 {
     line["second"].as_u64().unwrap_or(0)
 }
 
-/// The whole seconds of a session `total_s` long that have no line, each as the second's
-/// number: every second from 1 to the last whole one that no line carries. These are the
-/// seconds of long gaps, and those of rows the analysis did not use.
-fn missing_seconds(lines: &[Value], total_s: f64) -> Vec<u64> {
+/// The whole seconds of a session `total_s` long that have no line, as runs of seconds
+/// (first, last): every second from 1 to the last whole one that no line carries. These are
+/// the seconds of long gaps, and those of rows the analysis did not use. The runs are never
+/// spelt out second by second, so a long gap costs nothing.
+fn missing_runs(lines: &[Value], total_s: f64) -> Vec<(u64, u64)> {
     let whole = if total_s.is_finite() && total_s > 0.0 {
         total_s.floor() as u64
     } else {
         0
     };
-    let mut missing = Vec::new();
-    let mut expected = 1;
+    let mut runs = Vec::new();
+    let mut expected: u64 = 1;
     for line in lines {
         let second = second_of(line);
-        missing.extend(expected..second.min(whole + 1));
-        expected = expected.max(second + 1);
+        let last = second.saturating_sub(1).min(whole);
+        if expected <= last {
+            runs.push((expected, last));
+        }
+        expected = expected.max(second.saturating_add(1));
     }
-    missing.extend(expected..=whole);
-    missing
+    if expected <= whole {
+        runs.push((expected, whole));
+    }
+    runs
+}
+
+/// How many seconds `runs` hold.
+fn run_seconds(runs: &[(u64, u64)]) -> u64 {
+    runs.iter().fold(0u64, |sum, (first, last)| {
+        sum.saturating_add(last - first + 1)
+    })
 }
 
 /// As [`count`] for a session `total_s` long, with its whole seconds that have no line
 /// counted as no reading in both measures and in `gap_without_lines`.
 pub fn count_with_gaps(lines: &[Value], total_s: f64) -> Seconds {
     let mut seconds = count(lines);
-    add_gap(&mut seconds, missing_seconds(lines, total_s).len() as u64);
+    add_gap(&mut seconds, run_seconds(&missing_runs(lines, total_s)));
     seconds
 }
 
@@ -215,12 +228,12 @@ pub struct StretchCount {
 }
 
 /// The stretch that holds session time `t`: the last one that starts at or before it, or
-/// the first when `t` is before every start.
+/// the first when `t` is before every start. `tasks` are in the order of their starts, as
+/// the engine writes them.
 fn stretch_at(tasks: &[TaskStretch], t: f64) -> usize {
     tasks
-        .iter()
-        .rposition(|task| task.start_s <= t)
-        .unwrap_or(0)
+        .partition_point(|task| task.start_s <= t)
+        .saturating_sub(1)
 }
 
 /// For each stretch, the lines that belong to it and the seconds without a line that do.
@@ -238,8 +251,28 @@ fn split<'a>(
         let t = second_of(line).saturating_sub(1) as f64;
         parts[stretch_at(tasks, t)].0.push(line);
     }
-    for second in missing_seconds(lines, total_s) {
-        parts[stretch_at(tasks, (second - 1) as f64)].1 += 1;
+    // The seconds from which each stretch counts: second `n` belongs to the stretch that
+    // holds time `n − 1`. A run of seconds without lines is cut at these and each piece
+    // goes to one stretch whole.
+    let mut cuts: Vec<u64> = tasks
+        .iter()
+        .map(|task| (task.start_s.max(0.0).ceil() as u64).saturating_add(1))
+        .collect();
+    cuts.sort_unstable();
+    for (first, last) in missing_runs(lines, total_s) {
+        let mut from = first;
+        while from <= last {
+            let next_cut = cuts.partition_point(|cut| *cut <= from);
+            let to = cuts
+                .get(next_cut)
+                .map_or(last, |cut| last.min(cut.saturating_sub(1)));
+            let stretch = stretch_at(tasks, (from - 1) as f64);
+            parts[stretch].1 = parts[stretch].1.saturating_add(to - from + 1);
+            if to == u64::MAX {
+                break;
+            }
+            from = to + 1;
+        }
     }
     parts
 }

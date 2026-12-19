@@ -7,7 +7,9 @@ use std::sync::OnceLock;
 
 use open_eno::analysis::state::SessionKind;
 use open_eno_app::engine::SessionSummary;
-use open_eno_app::log::{check_id, export_csv, read, scan, CSV_HEADER};
+use open_eno_app::log::{
+    check_id, csv_seconds, csv_text, export_csv, read, scan, CSV_HEADER, MAX_SESSION_S, MAX_TASKS,
+};
 use open_eno_app::session_files::StateSeconds;
 use serde_json::Value;
 use support::session::{args, args_with_task, link, run, stepped_dir, two_parts};
@@ -552,4 +554,355 @@ fn a_label_with_a_comma_and_a_quote_survives_the_csv() {
     assert_eq!(rows[0]["task"], "a, \"b\"");
     assert!(text.ends_with("\r\n"));
     assert_eq!(text.matches("\r\n").count(), 2);
+}
+
+/// Change the session file of `folder` as JSON.
+fn edit(folder: &Path, change: impl FnOnce(&mut Value)) {
+    let path = folder.join("session.json");
+    let mut json: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    change(&mut json);
+    std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+}
+
+/// A copy of session C under `name`, changed by `change`.
+fn copy_of_c(sessions: &Path, name: &str, change: impl FnOnce(&mut Value)) -> PathBuf {
+    let folder = sessions.join(name);
+    copy_tree(&sessions.join(&made().c), &folder);
+    edit(&folder, change);
+    folder
+}
+
+#[test]
+fn text_a_spreadsheet_would_run_is_neutralised_in_the_csv() {
+    // The rule itself: text that begins with =, +, -, @, a tab or a carriage return gets a
+    // single quote in front; numbers the app formats stay numbers.
+    assert_eq!(csv_text("=1+1"), "'=1+1");
+    assert_eq!(csv_text("+1"), "'+1");
+    assert_eq!(csv_text("-x"), "'-x");
+    assert_eq!(csv_text("-3.2"), "'-3.2");
+    assert_eq!(csv_text("@a"), "'@a");
+    assert_eq!(csv_text("\tq"), "'\tq");
+    assert_eq!(csv_text("\rq"), "\"'\rq\"");
+    assert_eq!(csv_text("write"), "write");
+    assert_eq!(csv_text("a=b"), "a=b");
+    assert_eq!(csv_text(""), "");
+    assert_eq!(csv_text("=a,\"b\""), "\"'=a,\"\"b\"\"\"");
+    assert_eq!(csv_seconds(-3.2), "-3.2");
+    assert_eq!(csv_seconds(39.984), "39.984");
+    assert_eq!(csv_seconds(160.0), "160");
+
+    // Through the export, from session files as another person might have made them.
+    let m = made();
+    let (_dir, sessions) = sessions("log-formula");
+    std::fs::remove_dir_all(sessions.join(&m.a)).unwrap();
+    std::fs::remove_dir_all(sessions.join(&m.b)).unwrap();
+    let labels = [
+        "=HYPERLINK(\"http://example.invalid\",\"x\")",
+        "+1",
+        "-x",
+        "@a",
+        "\tq",
+        "\rq",
+    ];
+    for (n, label) in labels.iter().enumerate() {
+        copy_of_c(&sessions, &format!("copy-{n}"), |json| {
+            json["tasks"][0]["label"] = (*label).into();
+            // Later than C, in the order of the labels.
+            json["started_unix"] = (json["started_unix"].as_f64().unwrap() + 1.0 + n as f64).into();
+        });
+    }
+    copy_of_c(&sessions, "=cmd|x", |json| {
+        json["started_unix"] = (json["started_unix"].as_f64().unwrap() + 60.0).into();
+    });
+    let written = export_csv(&sessions, None).unwrap();
+    assert_eq!(written.rows, 8);
+    let rows = csv_rows(Path::new(&written.path));
+    assert_eq!(rows[0]["task"], "");
+    for (n, label) in labels.iter().enumerate() {
+        assert_eq!(rows[n + 1]["task"], format!("'{label}"));
+        assert_eq!(rows[n + 1]["session_id"], format!("copy-{n}"));
+    }
+    assert_eq!(rows[7]["session_id"], "'=cmd|x");
+    // No field of the file begins with a character a spreadsheet acts on, except a number.
+    for row in &rows {
+        for (key, value) in row {
+            let risky = value.starts_with(['=', '+', '-', '@', '\t', '\r']);
+            assert!(!risky || value.parse::<f64>().is_ok(), "{key}: {value:?}");
+        }
+        assert_eq!(row["duration_s"], "39.984");
+    }
+}
+
+/// The folders `scan` skipped, in name order.
+fn skipped_names(sessions: &Path) -> Vec<String> {
+    let mut names: Vec<String> = scan(sessions)
+        .unwrap()
+        .skipped
+        .into_iter()
+        .map(|s| {
+            assert!(
+                s.reason.ends_with('.') && s.reason.len() > 20,
+                "{}",
+                s.reason
+            );
+            assert!(
+                !s.reason.contains(std::env::temp_dir().to_str().unwrap()),
+                "{}",
+                s.reason
+            );
+            s.folder
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_session_file_with_impossible_numbers_is_skipped_quickly() {
+    let m = made();
+    let (_dir, sessions) = sessions("log-numbers");
+    let began = std::time::Instant::now();
+    let mut expected = Vec::new();
+    let mut bad = |name: &str, change: &dyn Fn(&mut Value)| -> PathBuf {
+        expected.push(name.to_string());
+        copy_of_c(&sessions, name, change)
+    };
+    bad("length-1e18", &|j| j["actual_s"] = 1e18.into());
+    bad("length-negative", &|j| j["actual_s"] = (-4.0).into());
+    bad("length-over-limit", &|j| {
+        j["actual_s"] = (MAX_SESSION_S + 1.0).into()
+    });
+    bad("started-1e300", &|j| j["started_unix"] = 1e300.into());
+    bad("started-negative", &|j| j["started_unix"] = (-1.0).into());
+    bad("part-at-the-end-of-u64", &|j| {
+        j["finished"] = false.into();
+        j["parts"][0]["first_session_sample"] = (u64::MAX - 5).into();
+    });
+    bad("part-samples-huge", &|j| {
+        j["parts"][0]["samples"] = u64::MAX.into()
+    });
+    bad("part-lost-huge", &|j| {
+        j["parts"][0]["lost"] = (u64::MAX / 2).into()
+    });
+    bad("part-gap-negative", &|j| {
+        j["parts"][0]["gap_before_s"] = (-1.0).into()
+    });
+    bad("task-start-negative", &|j| {
+        j["tasks"][0]["start_s"] = (-3.2).into()
+    });
+    bad("task-end-1e18", &|j| j["tasks"][0]["end_s"] = 1e18.into());
+    bad("task-ends-before-it-starts", &|j| {
+        j["tasks"][0]["start_s"] = 20.0.into();
+        j["tasks"][0]["end_s"] = 10.0.into();
+    });
+    bad("too-many-tasks", &|j| {
+        let task = j["tasks"][0].clone();
+        j["tasks"] = Value::Array(vec![task; MAX_TASKS + 1]);
+    });
+    bad("tasks-out-of-order", &|j| {
+        let mut later = j["tasks"][0].clone();
+        later["start_s"] = 30.0.into();
+        let first = j["tasks"][0].clone();
+        j["tasks"] = Value::Array(vec![later, first]);
+    });
+    bad("too-many-parts", &|j| {
+        let part = j["parts"][0].clone();
+        j["parts"] = Value::Array(vec![part; 2000]);
+    });
+    // NaN is not JSON: the file is not a session file.
+    let folder = bad("length-nan", &|_| {});
+    let path = folder.join("session.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"actual_s\": 39.984"));
+    std::fs::write(
+        &path,
+        text.replace("\"actual_s\": 39.984", "\"actual_s\": NaN"),
+    )
+    .unwrap();
+    // The lines.
+    let with_lines = |folder: &Path, change: &dyn Fn(&mut Vec<Value>)| {
+        let path = folder.join("metrics.jsonl");
+        let mut lines: Vec<Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        change(&mut lines);
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+    };
+    let folder = bad("line-second-huge", &|_| {});
+    with_lines(&folder, &|l| {
+        l[38]["second"] = 1_000_000_000_000_000_000u64.into()
+    });
+    let folder = bad("line-second-huge-unfinished", &|j| {
+        j["finished"] = false.into()
+    });
+    with_lines(&folder, &|l| l[38]["second"] = u64::MAX.into());
+    let folder = bad("line-second-zero", &|_| {});
+    with_lines(&folder, &|l| l[0]["second"] = 0.into());
+    let folder = bad("line-seconds-go-back", &|_| {});
+    with_lines(&folder, &|l| l[20]["second"] = 5.into());
+    let folder = bad("line-second-not-a-number", &|_| {});
+    with_lines(&folder, &|l| l[3]["second"] = "four".into());
+    let folder = bad("line-not-an-object", &|_| {});
+    with_lines(&folder, &|l| l[3] = Value::Array(vec![]));
+    // The recording's own metadata, used when the session file has no counts.
+    let folder = bad("meta-samples-huge", &|j| {
+        j["parts"][0]["samples"] = Value::Null;
+        j["parts"][0]["lost"] = Value::Null;
+    });
+    let meta = folder.join("part-01/meta.json");
+    let mut json: Value = serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+    json["samples"] = 1_000_000_000_000_000_000u64.into();
+    std::fs::write(&meta, json.to_string()).unwrap();
+    // Files larger than the Log reads.
+    let folder = bad("session-file-too-large", &|_| {});
+    let path = folder.join("session.json");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&" ".repeat(5 * 1024 * 1024));
+    std::fs::write(&path, text).unwrap();
+    let folder = bad("markers-too-large", &|_| {});
+    let path = folder.join("part-01/markers.jsonl");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&"\n".repeat(5 * 1024 * 1024));
+    std::fs::write(&path, text).unwrap();
+
+    let made_in = began.elapsed();
+    let began = std::time::Instant::now();
+    let list = scan(&sessions).unwrap();
+    let mut ids: Vec<&str> = list.sessions.iter().map(|s| s.id.as_str()).collect();
+    ids.sort();
+    let mut real = vec![
+        m.a.as_str(),
+        m.b.as_str(),
+        m.c.as_str(),
+        "markers-too-large",
+    ];
+    real.sort();
+    // (The markers are read only when a session is read whole: its entry is listed.)
+    assert_eq!(ids, real);
+    expected.retain(|name| name != "markers-too-large");
+    expected.sort();
+    assert_eq!(skipped_names(&sessions), expected);
+    for name in &expected {
+        let why = read(&sessions, name)
+            .err()
+            .unwrap_or_else(|| panic!("{name} was read"));
+        assert!(why.ends_with('.'), "{why}");
+    }
+    let why = read(&sessions, "markers-too-large").err().unwrap();
+    assert!(why.ends_with('.'), "{why}");
+    assert_eq!(export_csv(&sessions, None).unwrap().rows, 4 + 1);
+    let took = began.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "{took:?} (the folders took {made_in:?} to make)"
+    );
+    // The limit itself is in range: a session of exactly that length is listed.
+    copy_of_c(&sessions, "at-the-limit", |j| {
+        j["actual_s"] = MAX_SESSION_S.into();
+        j["seconds"] = Value::Null;
+        j["finished"] = false.into();
+        j["parts"][0]["first_session_sample"] = ((MAX_SESSION_S as u64) * 250).into();
+    });
+    let began = std::time::Instant::now();
+    let list = scan(&sessions).unwrap();
+    let entry = list
+        .sessions
+        .iter()
+        .find(|s| s.id == "at-the-limit")
+        .unwrap();
+    assert_eq!(entry.actual_s, MAX_SESSION_S);
+    assert_eq!(entry.seconds.gap_without_lines, MAX_SESSION_S as u64 - 39);
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_part_name_that_leads_elsewhere_is_refused() {
+    use std::os::unix::fs::symlink;
+    let m = made();
+    let (dir, sessions) = sessions("log-part-names");
+    // A whole session outside the sessions folder, which nothing may read.
+    let outside = dir.join("outside");
+    copy_tree(&sessions.join(&m.a), &outside);
+    let outside_part = outside.join("part-01");
+    let mut expected = Vec::new();
+    let mut bad = |name: &str, dir_name: &str| -> PathBuf {
+        expected.push(name.to_string());
+        let dir_name = dir_name.to_string();
+        copy_of_c(&sessions, name, move |j| {
+            j["parts"][0]["dir"] = dir_name.into()
+        })
+    };
+    bad("dir-up", "..");
+    // `../<a real session>/part-01` exists, and so does `../x`.
+    bad("dir-up-and-over", &format!("../{}/part-01", m.a));
+    std::fs::create_dir_all(sessions.join("x")).unwrap();
+    bad("dir-up-x", "../x");
+    bad("dir-absolute", outside_part.to_str().unwrap());
+    bad("dir-down-and-up", "part-01/../..");
+    bad("dir-in-and-out", "part-01/../part-01");
+    bad("dir-other-name", "part-02");
+    bad("dir-empty", "");
+    bad("dir-dot", ".");
+    // The right name, as a link to a part folder outside.
+    let folder = bad("part-is-a-link", "part-01");
+    std::fs::remove_dir_all(folder.join("part-01")).unwrap();
+    symlink(&outside_part, folder.join("part-01")).unwrap();
+    // Files that are links to files outside.
+    let folder = bad("session-file-is-a-link", "part-01");
+    std::fs::remove_file(folder.join("session.json")).unwrap();
+    symlink(outside.join("session.json"), folder.join("session.json")).unwrap();
+    let folder = bad("lines-are-a-link", "part-01");
+    std::fs::remove_file(folder.join("metrics.jsonl")).unwrap();
+    symlink(outside.join("metrics.jsonl"), folder.join("metrics.jsonl")).unwrap();
+    let folder = bad("meta-is-a-link", "part-01");
+    edit(&folder, |j| {
+        j["parts"][0]["samples"] = Value::Null;
+        j["parts"][0]["lost"] = Value::Null;
+    });
+    std::fs::remove_file(folder.join("part-01/meta.json")).unwrap();
+    symlink(
+        outside_part.join("meta.json"),
+        folder.join("part-01/meta.json"),
+    )
+    .unwrap();
+    // A session folder that is itself a link to the session outside.
+    expected.push("folder-is-a-link".to_string());
+    symlink(&outside, sessions.join("folder-is-a-link")).unwrap();
+
+    expected.sort();
+    assert_eq!(skipped_names(&sessions), expected);
+    let list = scan(&sessions).unwrap();
+    assert_eq!(list.sessions.len(), 3);
+    for name in &expected {
+        let why = read(&sessions, name)
+            .err()
+            .unwrap_or_else(|| panic!("{name} was read"));
+        assert!(why.ends_with('.'), "{why}");
+        assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    }
+    assert_eq!(export_csv(&sessions, None).unwrap().rows, 4);
+
+    // Markers that are a link are not read: the session is listed, and reading it whole is
+    // refused rather than giving the markers of the session outside.
+    let folder = copy_of_c(&sessions, "markers-are-a-link", |_| {});
+    std::fs::remove_file(folder.join("part-01/markers.jsonl")).unwrap();
+    symlink(
+        outside_part.join("markers.jsonl"),
+        folder.join("part-01/markers.jsonl"),
+    )
+    .unwrap();
+    assert!(scan(&sessions)
+        .unwrap()
+        .sessions
+        .iter()
+        .any(|s| s.id == "markers-are-a-link"));
+    let why = read(&sessions, "markers-are-a-link").err().unwrap();
+    assert!(
+        why.ends_with('.') && !why.contains(dir.to_str().unwrap()),
+        "{why}"
+    );
 }
