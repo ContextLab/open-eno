@@ -88,8 +88,9 @@ async function toneStep(info) {
   info.tone_had_focus = document.activeElement === tone;
   info.engine_settings_tone = engine.settings().tone;
   // The engine sends the change to the processor as a message; an offline context reads its
-  // messages before the render starts, not while it runs.
-  await sleep(200);
+  // messages before the render starts, not while it runs. The processor's answer to a ping
+  // shows that the change has been applied.
+  await engine.settled();
   const buffer = await ctx.startRendering();
   const kept = await states.settled(postsToExpect(frames, SR));
   const { left, right } = channels(buffer, seconds);
@@ -132,7 +133,7 @@ async function choosePreset(info) {
   info.palette_shown_after_preset = mount().querySelector('[data-setting="palette"]').value;
   info.volume_shown_before_and_after_preset = [volumeBefore, volume.value];
   info.volume_calls_from_preset = volumeCalls;
-  await sleep(200);
+  await engine.settled();
   info.shipped_presets_with_a_volume_key = SHIPPED.filter((p) => "volume" in p.settings || "muted" in p.settings).length;
   const buffer = await ctx.startRendering();
   const { left, right } = channels(buffer, seconds);

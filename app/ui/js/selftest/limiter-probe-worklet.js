@@ -6,6 +6,11 @@ const AMPLITUDE = 4;
 const HZ = 100;
 
 class LimiterProbe extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.port.postMessage({ type: "ready" });
+  }
+
   process(_inputs, outputs) {
     const [left, right] = outputs[0];
     for (let i = 0; i < left.length; i++) {

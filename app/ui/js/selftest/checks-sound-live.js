@@ -2,11 +2,12 @@
 // audio context (at volume 0: nothing is heard on the machine that runs this), and twenty
 // minutes of rendered sound. Waits are by timer, never by animation frame.
 import { controlFromMetrics } from "../sound/control.js";
-import { loadWorklets } from "../sound/loader.js";
+import { loadWorklets, processorReady } from "../sound/loader.js";
 import { defaultsFor } from "../sound/settings.js";
 import { createSound } from "../sound/sound.js";
-import { db, stats } from "./measure.js";
-import { collect, framesToRender, postsToExpect, stretch } from "./render.js";
+import { FLOOR_GAIN } from "../sound/limits.js";
+import { clickRatio, db, stats } from "./measure.js";
+import { collect, framesToRender, postsToExpect, record, renderEngine, stretch } from "./render.js";
 import { expect, invoke, listen, register, sleep } from "./run.js";
 
 register("control_from_metrics", async () => {
@@ -29,6 +30,9 @@ register("control_from_metrics", async () => {
 });
 
 /** Wait until `test()` holds, for `ms` at most; returns whether it did. */
+/** The limiter's output: the engine's sound before the fade, the mute and the volume. */
+const engineOut = (sound) => sound.limiterNode();
+
 async function until(test, ms) {
   const started = performance.now();
   while (!test() && performance.now() - started < ms) await sleep(25);
@@ -164,6 +168,107 @@ register(
 const LONG_S = 1200;
 const SR = 48000;
 
+/**
+ * A muted session. Muted, the output is the floor and not digital zero, so the web view keeps a
+ * hidden page's audio running: the context's clock is read beside the wall clock for 8 s. Then
+ * the context is stopped for 3 s, which is what a stall is to the engine (its callback is not
+ * called), and started again with the mute taken off: the engine must go on from where it was,
+ * not make up the time it missed. A hidden page with no audio running can be held back whole,
+ * its timers too, so the backend is asked beforehand to show the window after 3.5 s: that is
+ * the return the engine must recover on. The window is hidden again afterwards if it was.
+ */
+register(
+  "muted_session",
+  async () => {
+    const info = {};
+    const settings = { ...defaultsFor("focus"), melody_density: 1 };
+
+    // What a muted engine puts out, from offline renders: nothing without the floor a session
+    // asks for, and with it the floor alone. A floor asked above the constant is held to it.
+    const muted = await renderEngine({ settings, seed: 7, seconds: 6, script: [{ at_s: 0, muted: true }], raw: { volume: 1, floor: FLOOR_GAIN } });
+    const noFloor = await renderEngine({ settings, seed: 7, volume: 1, seconds: 6, script: [{ at_s: 0, muted: true }] });
+    const tooMuch = await renderEngine({ settings, seed: 7, seconds: 6, script: [{ at_s: 0, muted: true }], raw: { volume: 1, floor: 0.5 } });
+    const sounding = await renderEngine({ settings, seed: 7, volume: 1, seconds: 6 });
+    // From 1 s on: the mute takes a moment to close at the very start.
+    const late = (x) => stats(x.subarray(SR)).peak;
+    info.muted_output_peak = Math.max(late(muted.left), late(muted.right));
+    info.muted_output_peak_without_the_floor = Math.max(late(noFloor.left), late(noFloor.right));
+    info.muted_output_peak_with_a_floor_of_half_asked = Math.max(late(tooMuch.left), late(tooMuch.right));
+    info.muted_output_peak_db = db(info.muted_output_peak);
+    info.unmuted_output_peak = Math.max(stats(sounding.left).peak, stats(sounding.right).peak);
+    info.floor_gain = FLOOR_GAIN;
+
+    const sound = createSound();
+    await sound.start({ kind: "focus", settings, volume: QUIET, muted: true, seed: 7 });
+    if (!(await until(() => sound.status() === "running" && sound.state() !== null, 3000))) {
+      info.no_audio_device = true;
+      await sound.stop();
+      return info;
+    }
+    const ctx = sound.context();
+    const sr = ctx.sampleRate;
+    // The engine's own signal, taken before the fade and the mute.
+    const samples = await record(ctx, engineOut(sound));
+
+    // 8 s muted: the two clocks.
+    const startedAt = performance.now();
+    const contextAt = ctx.currentTime;
+    let behind = 0;
+    while (performance.now() - startedAt < 8000) {
+      await sleep(40);
+      behind = Math.max(behind, performance.now() - startedAt - (ctx.currentTime - contextAt) * 1000);
+    }
+    const wallMs = performance.now() - startedAt;
+    info.muted_audio_seconds_in_8s = ((ctx.currentTime - contextAt) * 8000) / wallMs;
+    info.muted_context_most_behind_ms = behind;
+
+    // The stall: 3 s in which the engine's callback is not called.
+    await sleep(300);
+    // One state message gives both the context's time and the music's own time, so the
+    // difference of the two does not depend on how old the message is when the page reads it.
+    const read = () => {
+      const m = sound.state();
+      return { t: m.t, music: m.music_t, notes: m.notes_started };
+    };
+    const before = { ...read(), recorded: samples().length };
+    const wasVisible = await invoke("selftest_window", { shown: true, afterMs: 3500 });
+    info.window_was_hidden = !wasVisible;
+    await ctx.suspend();
+    const suspendedAt = performance.now();
+    await sleep(3000);
+    info.stalled_for_ms = performance.now() - suspendedAt;
+    // How long the page itself was held beyond the 3 s it asked to wait.
+    info.page_held_beyond_its_timer_ms = info.stalled_for_ms - 3000;
+    const resumeAt = performance.now();
+    await sound.resume();
+    sound.setMuted(false);
+    info.running_again = await until(() => ctx.state === "running" && sound.state().t > before.t, 3000);
+    info.running_again_after_ms = performance.now() - resumeAt;
+    await sleep(2000);
+    const after = { ...read(), wall: performance.now() - resumeAt };
+    // Music time gained across the stall, less the context time gained: zero when the music
+    // went on from where it was, about 3 s if the missed time were made up.
+    info.context_seconds_between_the_two_messages = after.t - before.t;
+    info.music_seconds_between_the_two_messages = after.music - before.music;
+    info.engine_seconds_made_up = after.music - before.music - (after.t - before.t);
+    info.wall_seconds_running_since = after.wall / 1000;
+    info.notes_started_after_the_stall = after.notes - before.notes;
+    // One note at most on each quarter-second step of the grid.
+    info.most_notes_the_grid_allows = Math.ceil((after.music - before.music) / 0.25) + 1;
+    const heard = samples();
+    info.recorded_s = heard.length / sr;
+    info.finite = heard.every(Number.isFinite);
+    info.peak_recorded = stats(heard).peak;
+    // Where the recording was cut by the stall and joined again.
+    info.click_ratio_at_the_resumption = clickRatio(heard, sr, before.recorded / sr);
+    info.status_at_the_end = sound.status();
+    await sound.stop();
+    if (!wasVisible) await invoke("selftest_window", { shown: false, afterMs: 0 });
+    return info;
+  },
+  90000,
+);
+
 register(
   "long_render",
   async () => {
@@ -185,6 +290,7 @@ register(
     const levels = collect(limiter.port, "level");
     layers.connect(limiter, 0);
     limiter.connect(ctx.destination);
+    await Promise.all([processorReady(layers), processorReady(limiter)]);
     const started = performance.now();
     const buffer = await ctx.startRendering();
     const renderMs = performance.now() - started;

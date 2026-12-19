@@ -5,6 +5,7 @@ import { VALUE } from "./import-probe-part.js";
 class ImportProbe extends AudioWorkletProcessor {
   constructor() {
     super();
+    this.port.postMessage({ type: "ready" });
     this.blocks = 0;
   }
 

@@ -7,8 +7,8 @@
 // output whatever the settings. The three gains there are each at most 1 by construction:
 // the fade and the mute move through `line`, which holds every target to 0 to 1, and the
 // volume is only ever set from `volumeGain`, which is at most 1.
-import { DEFAULT_VOLUME, FADE_IN_S, volumeGain } from "./limits.js";
-import { loadWorklets } from "./loader.js";
+import { DEFAULT_VOLUME, FADE_IN_S, FLOOR_GAIN, volumeGain } from "./limits.js";
+import { loadWorklets, processorReady } from "./loader.js";
 import { impulse } from "./reverb.js";
 import { normalise } from "./settings.js";
 
@@ -70,7 +70,7 @@ function line(param, start) {
  */
 export async function createEngine(
   ctx,
-  { settings, control = 0.5, seed = 1, volume = DEFAULT_VOLUME, script = [] } = {},
+  { settings, control = 0.5, seed = 1, volume = DEFAULT_VOLUME, script = [], floor = 0 } = {},
 ) {
   await loadWorklets(ctx);
   let current = normalise(settings);
@@ -101,6 +101,8 @@ export async function createEngine(
     channelCountMode: "explicit",
     channelInterpretation: "speakers",
   });
+  // Both processors exist before the graph is joined and the fade begins.
+  await Promise.all([processorReady(layers), processorReady(limiter)]);
 
   // The delay: the melody, summed to one channel, bounces between the ears, darker each time.
   const split = ctx.createChannelSplitter(2);
@@ -163,6 +165,10 @@ export async function createEngine(
   highPass.type = "highpass";
   highPass.frequency.value = 35;
   highPass.Q.value = 0.6;
+  // The floor a session asks for (see FLOOR_GAIN): never more than that constant, whoever asks,
+  // and none by default. The volume leaves room for it, so the two together never pass 1.
+  const floorValue = Number.isFinite(floor) ? Math.min(Math.max(floor, 0), FLOOR_GAIN) : 0;
+  const room = 1 - floorValue;
   const fadeGain = ctx.createGain();
   const muteGain = ctx.createGain();
   const volumeNode = ctx.createGain();
@@ -172,12 +178,19 @@ export async function createEngine(
   fadeGain.connect(muteGain);
   muteGain.connect(volumeNode);
   volumeNode.connect(ctx.destination);
+  // Muted or at volume 0, the output is then the floor and not digital zero.
+  if (floorValue > 0) {
+    const floorGain = ctx.createGain();
+    floorGain.gain.value = floorValue;
+    limiter.connect(floorGain);
+    floorGain.connect(ctx.destination);
+  }
 
   const start = ctx.currentTime;
   const fade = line(fadeGain.gain, 0);
   fade.to(1, start, FADE_IN_S);
   const mute = line(muteGain.gain, 1);
-  volumeNode.gain.value = volumeGain(volume);
+  volumeNode.gain.value = volumeGain(volume) * room;
 
   const graphFollows = (s, t) => {
     reverbOut.gain.setTargetAtTime(0.9 * s.reverb, t, REVERB_MOVE_S);
@@ -185,7 +198,7 @@ export async function createEngine(
     delayA.delayTime.setTargetAtTime(seconds, t, DELAY_MOVE_S);
     delayB.delayTime.setTargetAtTime(seconds, t, DELAY_MOVE_S);
   };
-  const volumeAt = (v, t) => volumeNode.gain.setTargetAtTime(volumeGain(v), t, VOLUME_S);
+  const volumeAt = (v, t) => volumeNode.gain.setTargetAtTime(volumeGain(v) * room, t, VOLUME_S);
   const mutedAt = (on, t) => mute.to(on ? 0 : 1, t, MUTE_S);
 
   for (const e of [...entries].sort((a, b) => a.at_s - b.at_s)) {
@@ -196,6 +209,7 @@ export async function createEngine(
   }
 
   let lastState = null;
+  let pings = 0;
   let lastLevel = null;
   layers.port.addEventListener("message", (event) => {
     if (event.data?.type === "state") lastState = event.data;
@@ -225,6 +239,24 @@ export async function createEngine(
       graphFollows(current, ctx.currentTime);
     },
     /** A control value from 0 to 1, or null when there is no reading. */
+    /** Resolves when the processor has applied every message sent to it so far. */
+    settled(ms = 20000) {
+      return new Promise((resolve, reject) => {
+        const id = (pings += 1);
+        const timer = setTimeout(() => {
+          layers.port.removeEventListener("message", heard);
+          reject(new Error("the audio processor did not answer in time"));
+        }, ms);
+        function heard(event) {
+          if (event.data?.type !== "ping" || event.data.id !== id) return;
+          clearTimeout(timer);
+          layers.port.removeEventListener("message", heard);
+          resolve();
+        }
+        layers.port.addEventListener("message", heard);
+        layers.port.postMessage({ type: "ping", id });
+      });
+    },
     setControl(value) {
       layers.port.postMessage({ type: "control", value });
     },

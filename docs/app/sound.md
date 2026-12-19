@@ -157,6 +157,27 @@ is closed before the error is passed on. A stop fades to silence before it close
 also when it comes in the middle of a pause's fade: from a partly faded level the fade takes
 that share of 1.5 s.
 
+### Muted is not digital zero
+
+Beside those three gains, in a session a copy of the limiter's output always reaches the output
+at a gain of one millionth (`FLOOR_GAIN` in `limits.js`, 120 dB down), past the fade, the mute
+and the volume. The engine has no floor unless it is asked for one (the session asks; the
+offline renders of the checks do not, so that a render at volume 0 is exactly zero), it holds
+what is asked to that constant, and the volume is scaled by one less a millionth to leave room,
+so the gains together still never pass 1. So in a session with the sound muted, or the volume
+at 0, the samples sent to the output are not zeros: they are the sound at one millionth, with a peak at most 0.7079 millionths of full scale
+(−123 dBFS; −130.4 dBFS was measured). That is less than one step of a 16-bit output (about
+−96 dBFS) and at or under the noise of a 24-bit converter (about −120 dBFS at best). In sound
+pressure: headphones that give 110 dB SPL at full scale, which is loud for headphones, would
+give peaks of −13 dB SPL from it, under the threshold of hearing; a pair that gave 130 dB SPL
+at full scale would give peaks of 7 dB SPL, about the threshold of hearing in a silent room and
+well under the noise of any ordinary room. No sound that can be heard is expected from it.
+This is arithmetic; nobody has listened for it.
+
+The reason is in "A hidden window on a busy Mac" below: the web view was seen to hold back a
+hidden page whose output was exactly zero. With the floor, a muted session's engine is given
+the same treatment as a sounding one.
+
 This is a limit on the digital signal. The app cannot know how loud that signal is in a pair of
 headphones or speakers; that depends on the output device and the system volume.
 
@@ -171,9 +192,10 @@ cargo test --test sound -- --test-threads=1
 The tests start the app three times with the page `app/ui/selftest-sound.html` (window in
 front, then hidden) and `app/ui/selftest-listen.html`. The pages render the real processors and
 the real graph in an `OfflineAudioContext`, measure the samples (`js/selftest/measure.js`), and
-report. One check plays through the real output for 8 s, at a gain of one millionth. No
-stand-in objects are used. A fourth page, `app/ui/selftest-live.html`, holds that live check
-alone, for running it many times over; no test starts it.
+report. One check plays through the real output for 8 s, at a gain of one millionth, and one
+runs a muted session. No stand-in objects are used. A fourth page,
+`app/ui/selftest-live.html`, holds the live checks alone, for running them many times over; a
+test starts it with the window hidden.
 
 The values below are from one Mac with an Apple silicon chip, macOS 27.2.1, between 2026-12-17
 and 2026-12-19, at 48 kHz unless said otherwise.
@@ -239,6 +261,34 @@ first 200 ms against 0.0675 from 4 to 5 s.
 
 The same seed gave the same samples, in the layers and through the whole engine (largest
 difference 0); another seed differed by up to 0.282 in the layers and 0.471 through the engine.
+
+#### A render that began one block late
+
+On 2026-12-19, with the Mac busy (load average 29), two renders of the layers with one seed
+differed by 0.355. The cause was found by rendering the same thing 30 times, six at a time, and
+having the processor report the context's frame at its first block:
+
+- An `AudioWorkletNode` exists as soon as it is made, but its processor is made a little later,
+  on the audio thread. Until then the node puts out silence. A render started in that gap began
+  with one block (128 samples) of zeros and the same music one block late.
+- It was seen in 1 of 180 renders of the layers alone (6 runs, load average 34 to 60), where
+  the render was started straight after the node was made, and in none of 180 renders of the
+  whole engine, where more is set up in between. The settings and the seed were not the cause:
+  they are given to the processor when it is made, not sent afterwards.
+
+Now every processor posts `ready` from its constructor, and `processorReady` in `loader.js`
+waits for it: the engine waits for both of its processors before it joins the graph and begins
+the fade in, live or offline, and every render of the self-test waits likewise. A render whose
+processor still began after frame 0 would fail its check by name. After the change: 600 renders
+of the layers and 600 of the engine in 20 runs at load average 18 to 63, all the same sample for
+sample, every processor begun at frame 0.
+
+Two checks of the panel sent a setting to the processor and waited 200 ms before rendering.
+They now wait for the processor's answer to a ping sent after the setting (`settled` in
+`engine.js`), which shows the setting has been applied.
+
+For a live session the gap meant only that the music could begin a few milliseconds into the
+3 s fade in rather than with it; no setting depended on the order in which messages arrived.
 
 Scripts that ask for what no caller should (a fade to 3, to −2, to NaN, over a negative time,
 a volume of 9 or NaN) gave a largest peak of 0.258. Volumes of null, undefined, NaN, text and
@@ -329,10 +379,58 @@ the audio seconds by the context's clock (the state messages it used before are 
 quarter of a second old when read). Its bound is unchanged. Before the change the hidden run
 passed in 6 of 14 runs made under load; after it, in 10 of 10.
 
-What follows for a session: with the window hidden and the Mac very busy, a session that is
-muted or at volume 0 can have its sound engine held back for seconds at a time. Nothing is
-heard, since it is silent, but the engine's time stops, and the page's timers stop with it.
-Whether the per-second numbers from the headset are also held back then was not tested.
+#### A muted session
+
+What followed for a session: hidden, on a very busy Mac, a session muted or at volume 0 could
+have had its sound engine held back for seconds. The engine therefore keeps a floor (see "Muted
+is not digital zero"): muted, it puts out the sound at one millionth, as the live check above
+does at volume 1e-4. The check `muted_session` starts a muted session and reads the context's
+clock beside the wall clock for 8 s.
+
+|Window|Muted output|Load average|Runs|Audio seconds in 8 s|Context clock most behind|
+|-|-|-|-|-|-|
+|Hidden, after the page's renders|the floor (peak −130.4 dBFS)|16 to 29|10|7.996 to 8.002|5 ms|
+|Hidden, the live checks alone|the floor|19 to 39|10|7.998 to 8.002|3 ms|
+|Hidden, after the page's renders|zero (no floor)|12 to 63|11|7.992 to 8.002|9 ms|
+
+With the floor the clock kept in step in 20 of 20 hidden runs under load. The last row is the
+comparison, and it must be read with care: with the floor taken out, the muted clock also kept
+in step in 11 of 11 runs that day. So these runs do not show that the floor is what keeps the
+clock in step; the hold-back of a silent page seen earlier (8 of 10 runs at volume 0, table
+above) could not be produced again on 2026-12-19, and its conditions are not understood. The
+floor rests on the earlier series, in which no run at one millionth was held back (15 of 15).
+
+Two other checks play at volume 0 or muted (`live_guards` and `live_message_allocations`).
+Their output is now the floor as well, not zero, so they are in the same case as the rows with
+the floor above.
+
+The engine also has to go on cleanly when it has been stopped and starts again, whatever
+stopped it. The same check stops the context for 3 s (the engine's callback is then not called,
+which is what a stall is to the engine), starts it again and takes the mute off. The music's
+own time is a count of the samples the processor has made, so time that was missed is not made
+up and the notes that were due in it are never played.
+
+|Property after a 3 s stop|In front|Hidden (38 runs under load)|
+|-|-|-|
+|Running again after|205 ms|3 to 1033 ms (bound 3 s)|
+|Music time gained less context time gained|0 s|0 s (read in the last 5 of the runs)|
+|Notes started in the next 2 s (most the grid allows)|2 (10)|2 to 5 (at most 11)|
+|Click measure where the sound stops and goes on|0.60|0.51 to 1.02 (bound 2)|
+|Non-finite samples|none|none|
+
+The stop here is made by the check; it stands for a stall, it is not one. Before the 3 s the
+check asks the backend to show the window 3.5 s later (`selftest_window`) and hides it again
+afterwards, so that a page held back while hidden would be let go by the window's return. In
+these runs the page was never held during the 3 s (its timer came back after 3000 to 3003 ms),
+also in 3 runs in which the window was only to be shown after 45 s.
+
+One series is not explained. The first 6 hidden runs of this check, made while another session
+was running the app's tests on the same Mac, did not end: each stopped reporting inside
+`muted_session` and the run's 5 minutes ran out, without the check's own limit of 90 s being
+reported, which means the page's timers were not running. It happened with the floor and
+without. It has not happened since in 43 hidden runs, with the Mac loaded as heavily, with
+another copy of the app running in front (2 runs), and with the code of the check the same but
+for the request to show the window. Where in the check the page stopped, and why, is not known.
 
 Twenty minutes rendered in about 15 s: at most 2 chords and 10 notes sounding at once, RMS
 −22.88 dB in the first minute and −22.95 dB in the last, peak 0.430, no non-finite sample.
@@ -430,6 +528,20 @@ The peaks of those files were between 0.074 and 0.109.
   not by the engine as a session runs it, where it cannot happen.
 - The tests were not run on a hosted runner, and the page is not yet in the site's navigation
   (`mkdocs.yml`).
+- Nothing else in the app may depend on this page's audio clock or timers to keep time. A
+  hidden page's timers and audio can be held back by the system: for seconds, as measured, and
+  in one series of 6 runs the page did not come back within 5 minutes. The session engine,
+  which keeps the time of a session, runs in the Rust process.
+- Why a hidden page with exactly silent output was held back in one series of runs and not in a
+  later one is not known, and the floor was not shown to be the cause of the difference. Why 6
+  hidden runs of the muted check never ended is not known either; it could not be produced
+  again. That a page held back while hidden is let go when its window is shown was therefore
+  not seen.
+- Nobody has listened for the floor with the sound muted and the system volume at its highest.
+- Offline renders in a hidden window on a busy Mac ran ten times slower (53 s for a check that
+  takes 5 s). A hidden self-test run can then use up its 300 s before it reports; that is what
+  happened to one run on 2026-12-19, which had passed the live check and was in `engine_guards`.
+  The app itself never renders offline.
 - How loud the sound is in the ear was not measured and cannot be by the app.
 - Whether a binaural or isochronic beat, or the sound following the index, has any effect on a
   listener was not tested and is not claimed.

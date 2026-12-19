@@ -1,5 +1,6 @@
 // Checks that generated audio works in this web view: an AudioWorklet rendered offline and
 // measured, the same worklet loaded from a Blob URL, and what a live context does with no click.
+import { processorReady } from "../sound/loader.js";
 import { expect, register } from "./run.js";
 
 const SAMPLE_RATE = 48000;
@@ -12,6 +13,7 @@ async function render(url) {
   await ctx.audioWorklet.addModule(url);
   const node = new AudioWorkletNode(ctx, "probe-tones", { numberOfOutputs: 1, outputChannelCount: [2] });
   node.connect(ctx.destination);
+  await processorReady(node);
   return ctx.startRendering();
 }
 

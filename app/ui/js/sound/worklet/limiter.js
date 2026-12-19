@@ -47,7 +47,10 @@ class Limiter extends AudioWorkletProcessor {
       most_reduction_db: 0,
       clamped: 0,
       not_finite: 0,
+      started_frame: 0,
     };
+    /** The context's frame at the first block this processor was asked for. */
+    this.startedFrame = -1;
     this.postEvery = Math.max(1, Math.round(sampleRate / 128 / POSTS_A_SECOND));
     this.peak = 0;
     this.squares = 0;
@@ -61,10 +64,13 @@ class Limiter extends AudioWorkletProcessor {
     this.port.onmessage = (event) => {
       if (event.data?.type === "stop") this.stopped = true;
     };
+    // The node waits for this before any sound is asked for: see `processorReady`.
+    this.port.postMessage({ type: "ready" });
   }
 
   process(inputs, outputs) {
     if (this.stopped) return false;
+    if (this.startedFrame < 0) this.startedFrame = currentFrame;
     const input = inputs[0];
     const output = outputs[0];
     const outLeft = output[0];
@@ -156,6 +162,7 @@ class Limiter extends AudioWorkletProcessor {
       report.most_reduction_db = -20 * Math.log10(this.lowestGainEver);
       report.clamped = this.clamped;
       report.not_finite = this.notFinite;
+      report.started_frame = this.startedFrame;
       this.port.postMessage(report);
       this.peak = 0;
       this.squares = 0;

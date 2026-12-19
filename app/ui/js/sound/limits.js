@@ -13,6 +13,15 @@ export const RELEASE_S = 0.25;
 
 /** The volume a session starts at, and the one used when a stored volume is unusable. */
 export const DEFAULT_VOLUME = 0.4;
+/**
+ * The gain of the floor: in a session, a copy of the limited sound that always reaches the
+ * output, past the fade, the mute and the volume. One millionth, 120 dB down: with the ceiling at 0.7079 its
+ * peak is 123 dB below full scale, under the noise of any converter and, on headphones that
+ * give 130 dB SPL at full scale, 7 dB SPL at the very most. It is there because the web view
+ * holds back the audio of a hidden page whose output is exactly zero when the Mac is busy;
+ * with the floor, a muted session's sound stays in step with the clock.
+ */
+export const FLOOR_GAIN = 1e-6;
 
 /**
  * A slider position from anything at all (a settings file, for example), as `normalise`

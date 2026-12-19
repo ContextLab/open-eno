@@ -2,7 +2,7 @@
 // setting, the limiter by itself, the volume, the fade in, and whether the same seed gives the
 // same samples.
 import { CEILING, LOOKAHEAD_S } from "../sound/limits.js";
-import { loadWorklets } from "../sound/loader.js";
+import { loadWorklets, processorReady } from "../sound/loader.js";
 import { SHIPPED } from "../sound/presets.js";
 import { defaultsFor, normalise } from "../sound/settings.js";
 import { db, stats } from "./measure.js";
@@ -76,6 +76,7 @@ async function limiterAlone() {
   const levels = collect(limiter.port, "level");
   probe.connect(limiter);
   limiter.connect(ctx.destination);
+  await Promise.all([processorReady(probe), processorReady(limiter)]);
   const buffer = await ctx.startRendering();
   const left = buffer.getChannelData(0);
   const right = buffer.getChannelData(1);
@@ -169,4 +170,39 @@ register(
     };
   },
   60000,
+);
+
+/**
+ * The same render many times over, six at a time: every one must be the same, sample for
+ * sample. Reported for each kind: how many differ from the first, the longest run of exact
+ * zeros at the start of any (a processor that began late leaves whole blocks of them), and the
+ * times of the first state messages.
+ */
+register(
+  "determinism_repeated",
+  async () => {
+    const settings = defaultsFor("focus");
+    const RUNS = 30;
+    const leadingZeros = (x) => {
+      let i = 0;
+      while (i < x.length && x[i] === 0) i += 1;
+      return i;
+    };
+    const summary = (renders) => ({
+      runs: renders.length,
+      differ_from_the_first: renders.filter((r) => largestDifference(renders[0], r) !== 0).length,
+      largest_difference: Math.max(...renders.map((r) => largestDifference(renders[0], r))),
+      leading_zero_samples: [...new Set(renders.map((r) => leadingZeros(r.left)))].sort((a, b) => a - b),
+      first_state_times: [...new Set(renders.map((r) => r.states[0].t))].sort((a, b) => a - b),
+      processor_started_at_frame: [...new Set(renders.map((r) => r.states[0].started_frame))].sort((a, b) => a - b),
+    });
+    const layers = await inBatches(
+      Array.from({ length: RUNS }, () => () => renderLayers({ settings, control: 0.5, seed: 7, seconds: 2 })),
+    );
+    const engine = await inBatches(
+      Array.from({ length: RUNS }, () => () => renderEngine({ settings, control: 0.5, seed: 7, seconds: 2 })),
+    );
+    return { layers: summary(layers), engine: summary(engine) };
+  },
+  120000,
 );
