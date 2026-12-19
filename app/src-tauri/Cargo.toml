@@ -31,3 +31,15 @@ path = "src/lib.rs"
 [dependencies.open-eno]
 path = "../.."
 features = ["analysis"]
+
+# The analysis runs many times faster than real time in the tests (replays at 50 and 100 times
+# speed), which an unoptimised build of the library cannot keep up with. Only the library and
+# its transform are optimised in development builds; the app's own code is not.
+[profile.dev.package.open-eno]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.num-complex]
+opt-level = 3
