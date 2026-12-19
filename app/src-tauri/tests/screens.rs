@@ -665,3 +665,90 @@ fn the_network_screen_replays_the_saved_links() {
     assert_eq!(r["contrast"]["below_limits"], serde_json::json!([]));
     assert_eq!(r["desk_contrast"]["below_limits"], serde_json::json!([]));
 }
+
+#[test]
+fn the_log_adds_up_by_day_and_label_and_exports() {
+    let r = &front().result("log")["info"];
+    assert_eq!(r["week_shown"], "2026-12-14", "{r:#}");
+    assert_eq!(r["entries_rows"], r["stretches_in_list_sessions_this_week"]);
+    assert_eq!(r["day_totals_equal_sum_of_stretches"], true);
+    assert_eq!(r["bars_equal_day_totals"], true);
+    assert_eq!(r["label_totals_equal_sum_of_stretches"], true);
+    // The session that began on Sunday 20 December at 23:58 is in this week, on Sunday.
+    assert_eq!(r["late_session_day_index"], 6);
+    assert_eq!(r["later_week_is_empty_and_says_so"], true);
+    assert_eq!(r["back_to_the_week"], true);
+    assert_eq!(r["filter_by_label_rows_all_have_label"], true);
+    assert_eq!(r["all_rows_again"], true);
+    assert_eq!(r["entry_opened_its_summary"], true);
+    assert_eq!(r["csv"]["rows"], r["stretches_in_list_sessions"]);
+    assert_eq!(r["csv"]["file_name_shown"], "open-eno-work-log.csv");
+    assert_eq!(r["csv"]["words_equal_template"], true);
+    assert_eq!(r["csv"]["shows_a_path"], false);
+    assert_eq!(r["csv"]["two_presses_one_file"], true);
+    assert_eq!(r["labels_saved_as_written"], true);
+    assert_eq!(r["skipped_folder_named"], true);
+    assert_eq!(r["skipped_gone_after"], true);
+    assert_eq!(r["empty_says_so"], true);
+    assert_eq!(r["two_hundred_sessions"]["render_ms_under_200"], true);
+    assert_eq!(r["contrast"]["below_limits"], serde_json::json!([]));
+}
+
+/// The cells of a CSV text: fields in double quotes may hold commas, line ends and doubled
+/// quotes.
+fn csv_rows(path: &std::path::Path) -> Vec<Vec<String>> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cell.push('"');
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cell.push(c);
+            }
+        } else {
+            match c {
+                '"' => quoted = true,
+                ',' => row.push(std::mem::take(&mut cell)),
+                '\r' => {}
+                '\n' => {
+                    row.push(std::mem::take(&mut cell));
+                    rows.push(std::mem::take(&mut row));
+                }
+                other => cell.push(other),
+            }
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows
+}
+
+#[test]
+fn a_label_with_commas_and_quotes_comes_back_from_the_csv() {
+    let run = front();
+    // The Log's check exported it into the run's own folder.
+    run.result("log");
+    let csv = run.dir.join("open-eno-work-log.csv");
+    let label = "Read, \"notes\" <b>";
+    let rows = csv_rows(&csv);
+    assert!(rows.len() > 1, "{}", rows.len());
+    assert!(rows.iter().all(|row| row.len() == rows[0].len()));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.iter().any(|cell| cell == label))
+            .count(),
+        1
+    );
+}

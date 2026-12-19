@@ -3,6 +3,7 @@ import { createAboutDialog } from "../ui/about-dialog.js";
 import { createSettingsDialog } from "../ui/settings-dialog.js";
 import { createSoundDialog } from "../ui/sound-dialog.js";
 import { createFit, createFitDialog } from "./fit.js";
+import { createLog } from "./log.js";
 import { createNetwork } from "./network.js";
 import { createSession } from "./session.js";
 import { createSummary } from "./summary.js";
@@ -14,6 +15,7 @@ export const SCREENS = {
   session: createSession,
   summary: createSummary,
   network: createNetwork,
+  log: createLog,
 };
 
 export const DIALOGS = {

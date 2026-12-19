@@ -858,8 +858,30 @@ pub fn selftest_export_csv(app: AppHandle, name: String) -> Result<CsvWritten, S
     log::export_csv(&in_use(&app)?.1, Some(&out))
 }
 
+/// The folder [`selftest_broken_folder`] makes.
+const BROKEN_FOLDER: &str = "broken-session";
+
+/// In a self-test run: put a folder that holds a session file nothing can read into the
+/// sessions folder (`present` true), or take it away again. The Log must name it among the
+/// folders it left out.
+#[tauri::command(async)]
+pub fn selftest_broken_folder(app: AppHandle, present: bool) -> Result<(), String> {
+    selftest_dir().ok_or("this is not a self-test run")?;
+    let folder = in_use(&app)?.1.join(BROKEN_FOLDER);
+    if present {
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        std::fs::write(folder.join("session.json"), "{ this is not a session file")
+            .map_err(|e| e.to_string())
+    } else if folder.is_dir() {
+        std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())
+    } else {
+        Ok(())
+    }
+}
+
 /// The names of the commands of a self-test run only.
-const SELFTEST_ONLY: [&str; 6] = [
+const SELFTEST_ONLY: [&str; 7] = [
+    "selftest_broken_folder",
     "selftest_source",
     "selftest_scenario",
     "selftest_open_replay",
@@ -933,7 +955,8 @@ pub fn beside(
         selftest_open_replay,
         selftest_export_csv,
         selftest_quit,
-        selftest_switch_task_at
+        selftest_switch_task_at,
+        selftest_broken_folder
     ]);
     move |invoke| {
         let name = invoke.message.command();
