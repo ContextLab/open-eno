@@ -15,6 +15,7 @@ nav:
   - "App: web-view proof": app/webview-proof.md
   - "App: sessions": app/sessions.md
   - "App: sound": app/sound.md
+  - "App: checks by hand": app/hardware-checks.md
 theme:
   name: material
 plugins:

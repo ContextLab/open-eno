@@ -752,3 +752,125 @@ fn a_label_with_commas_and_quotes_comes_back_from_the_csv() {
         1
     );
 }
+
+/// A run of its own in which the checks hide the window.
+fn hidden() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        run_app_with(
+            "screens-hidden",
+            &[("OPEN_ENO_APP_SELFTEST_CHECKS", "hidden")],
+        )
+    })
+}
+
+#[test]
+fn a_session_runs_correctly_with_the_window_hidden() {
+    let run = hidden(); // demo, Focus, speed 20, window hidden a second after the start
+    let whole = run.result("hidden_session");
+    let r = &whole["info"];
+    assert_eq!(r["page"]["after"]["visibility"], "hidden", "{whole:#}");
+    assert_eq!(r["lines_received"], 300);
+    assert_eq!(r["clock_text_at_end"], "5:00");
+    assert_eq!(r["time_in_state_equals_tally"], true);
+    assert_eq!(r["summary_totals_equal_saved"], true);
+    assert_eq!(r["animation_frames_requested_by_screens"], 0);
+}
+
+#[test]
+fn a_window_shown_again_is_right_within_a_second() {
+    let r = &hidden().result("shown_again")["info"];
+    println!(
+        "hidden from second {}; the page had second {} when shown; agreed after {} ms",
+        r["hidden_from_second"], r["page_had_second_while_hidden"], r["agreed_after_ms"]
+    );
+    assert_eq!(
+        r["screen_equals_current_state_within_a_second"], true,
+        "{r:#}"
+    );
+}
+
+#[test]
+fn a_lost_link_pauses_the_screen_and_the_session_goes_on() {
+    let r = &front().result("lost_link")["info"];
+    // demo cut into two parts, 30 s apart: a short gap keeps the baseline, so after the gap
+    // the session is in the phase it was in before.
+    assert_eq!(
+        r["phase_after_reconnecting_equals_phase_before"], true,
+        "{r:#}"
+    );
+    assert_eq!(r["reconnecting_seen_once"], true);
+    assert_eq!(r["last_phase"], "ended");
+    assert_eq!(r["alert_said_the_reason_and_trying_again"], true);
+    if !no_audio_device_expected() {
+        assert_eq!(r["sound_paused_then_resumed"], true);
+    }
+    assert_eq!(r["clock_stopped_while_reconnecting"], true);
+    assert_eq!(r["summary_says_in_parts"], true);
+    assert_eq!(r["summary_parts"], 2);
+}
+
+#[test]
+fn a_session_that_can_no_longer_be_saved_says_so_and_goes_on() {
+    let r = &front().result("save_error")["info"];
+    assert_eq!(r["screen_says_the_save_error"], true, "{r:#}");
+    assert_eq!(r["save_error_holds_a_path"], false);
+    assert_eq!(r["session_counted_on"], true);
+    assert_eq!(r["summary_says_the_save_error"], true);
+}
+
+#[test]
+fn a_session_cut_short_by_a_quit_is_offered_as_unfinished() {
+    let dir = fresh_target_dir("screens-quit");
+    let scenario = scenario();
+    let env = [
+        PAGE,
+        ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "300"),
+        ("OPEN_ENO_APP_SELFTEST_SCENARIO", scenario.to_str().unwrap()),
+        ("TZ", "UTC"),
+        ("OPEN_ENO_APP_SELFTEST_CHECKS", "start_then_wait"),
+    ];
+    // Run 1: a saved Focus session on demo at speed 1; the app is killed once it has
+    // reported second 20.
+    let mut child = support::app::spawn_app_in(BIN, &dir, &env);
+    let began = std::time::Instant::now();
+    loop {
+        let progress = support::app::read_json(&dir.join("progress.json"));
+        let reached = progress["results"].as_array().is_some_and(|list| {
+            list.iter()
+                .any(|r| r["name"] == "session_second_20" && r["pass"] == true)
+        });
+        if reached {
+            break;
+        }
+        if began.elapsed() > std::time::Duration::from_secs(120) {
+            let _ = child.kill();
+            panic!("the first run never reported second 20: {progress:#}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Run 2: Start and the Log show it, marked unfinished, and its Summary opens.
+    let run = run_app_at(&dir, &[("OPEN_ENO_APP_SELFTEST_CHECKS", "unfinished")]);
+    let r = &run.result("unfinished")["info"];
+    assert_eq!(r["sessions_listed"], 1, "{r:#}");
+    assert_eq!(r["marked_unfinished_on_start"], true);
+    assert_eq!(r["marked_unfinished_in_log"], true);
+    assert_eq!(r["summary_opened_and_says_unfinished"], true);
+    assert!(r["seconds_shown"].as_u64().unwrap() >= 15);
+}
+
+#[test]
+fn reduced_motion_stops_everything_that_moves_on_its_own() {
+    let r = &front().result("still")["info"];
+    assert_eq!(r["css_transitions_with_duration"], 0, "{r:#}");
+    assert_eq!(r["css_animations_running"], 0);
+    if no_webgl_expected() {
+        assert_eq!(r["webgl"], false);
+    } else {
+        assert_eq!(r["two_brain_renders_a_second_apart_differ_in_pixels"], 0);
+    }
+    assert_eq!(r["play_steps_once_per_press"], true);
+    assert_eq!(r["follows_the_system_setting"], true);
+}

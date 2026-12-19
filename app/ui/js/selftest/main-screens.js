@@ -5,13 +5,15 @@ import { keepDrawingBuffers } from "../scene3d/stage.js";
 import { ROUTES, setApp } from "./drive.js";
 import { invoke, noteLoadFailure, run } from "./run.js";
 
-const ALL = ["harness", "start", "shell", "3d", "fit", "brain", "session", "summary", "network", "log", "last"];
+const ALL = ["harness", "start", "shell", "3d", "fit", "brain", "session", "summary", "network", "log", "wrong", "last"];
+// Groups for runs of their own: a hidden window, and the two runs around a forced quit.
+const APART = ["hidden", "start_then_wait", "unfinished"];
 const file = (name) => `./checks-screens-${name}.js`;
 // `front` is every check, in the order they must run in (Start first: it needs a run in which
 // nothing was opened or saved yet). Each other group is one screen's checks alone, for
 // working on that screen.
 // Several names joined by "+" run those screens' checks in the order given.
-const groupOf = (names) => (names === "front" ? ALL.map(file) : [file("harness"), ...names.split("+").filter((name) => ALL.includes(name) && name !== "harness").map(file)]);
+const groupOf = (names) => (names === "front" ? ALL.map(file) : [file("harness"), ...names.split("+").filter((name) => (ALL.includes(name) || APART.includes(name)) && name !== "harness").map(file)]);
 
 // The checks read the pixels the 3D views drew.
 keepDrawingBuffers(true);

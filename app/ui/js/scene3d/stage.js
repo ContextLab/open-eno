@@ -136,6 +136,8 @@ export function createStage(container, { still = false, testable = false, label 
   /** Ask for one animation frame in which to draw, unless one is already asked for. */
   function invalidate() {
     if (!alive || asked) return;
+    // A hidden window gets no animation frames: none is asked for. Becoming visible draws.
+    if (document.visibilityState !== "visible") return;
     requested += 1;
     asked = requestAnimationFrame((time) => {
       asked = 0;

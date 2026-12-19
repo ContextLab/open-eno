@@ -879,8 +879,19 @@ pub fn selftest_broken_folder(app: AppHandle, present: bool) -> Result<(), Strin
     }
 }
 
+/// In a self-test run: take away the folder of the saved session `id` (while the session
+/// runs, to see what the app says when it can no longer save).
+#[tauri::command(async)]
+pub fn selftest_remove_session_folder(app: AppHandle, id: String) -> Result<(), String> {
+    selftest_dir().ok_or("this is not a self-test run")?;
+    log::check_id(&id)?;
+    let folder = in_use(&app)?.1.join(&id);
+    std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())
+}
+
 /// The names of the commands of a self-test run only.
-const SELFTEST_ONLY: [&str; 7] = [
+const SELFTEST_ONLY: [&str; 8] = [
+    "selftest_remove_session_folder",
     "selftest_broken_folder",
     "selftest_source",
     "selftest_scenario",
@@ -956,7 +967,8 @@ pub fn beside(
         selftest_export_csv,
         selftest_quit,
         selftest_switch_task_at,
-        selftest_broken_folder
+        selftest_broken_folder,
+        selftest_remove_session_folder
     ]);
     move |invoke| {
         let name = invoke.message.command();
