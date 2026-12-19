@@ -38,6 +38,8 @@ The Rust side holds a session engine (`src-tauri/src/`, the library `open_eno_ap
 - `log.rs` builds the Log from the session folders, reads one session whole, and writes the CSV.
 - `commands.rs` holds the commands the page calls: `load_settings`, `save_settings`, `choose_sessions_folder`, `use_default_sessions_folder`, `open_replay`, `start_session`, `switch_task`, `add_marker`, `end_session`, `list_sessions`, `read_session`, `export_csv` and `reveal`. The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`.
 
-What a saved session holds, and what each command accepts, is in `docs/app/sessions.md`.
+Quitting the app or closing its window ends a running session and writes its files (`commands::quit_plugin`, registered in `main.rs`).
+
+What a saved session holds, and what each command accepts, is in `docs/app/sessions.md`. The limits a session is kept within, and what is on the disk after a crash or a power loss, are there too.
 
 `cargo test -- --test-threads=1` runs all of it. `cargo test --test session_app -- --test-threads=1` starts the app on `ui/selftest-session.html` and runs whole sessions on replayed recordings through the commands and events. From the repository root, `uv run pytest -m app` runs sessions with the example `replay_session` and reads the folders back with the Python package.

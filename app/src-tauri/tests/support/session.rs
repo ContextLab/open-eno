@@ -109,7 +109,7 @@ impl Events {
         self.seen
             .iter()
             .filter_map(|e| match e {
-                Event::Session(s) => Some(s),
+                Event::Session(s) => Some(s.as_ref()),
                 _ => None,
             })
             .collect()
@@ -220,6 +220,30 @@ pub fn try_run_with(
         },
         sessions: sessions.to_path_buf(),
     })
+}
+
+/// As `run`, with the session kept within `limits`.
+pub fn run_within(
+    source: Source,
+    args: StartArgs,
+    sessions: &Path,
+    limits: open_eno_app::session_files::Limits,
+) -> Session {
+    let (tx, rx) = channel();
+    let sink = Box::new(move |event: Event| {
+        let _ = tx.send(event);
+    });
+    let (engine, started) =
+        Engine::start_within(source, args, &Settings::default(), sessions, sink, limits).unwrap();
+    Session {
+        engine,
+        started,
+        events: Events {
+            rx,
+            seen: Vec::new(),
+        },
+        sessions: sessions.to_path_buf(),
+    }
 }
 
 /// As `try_run_with`, with the default settings; panics when the start is refused.

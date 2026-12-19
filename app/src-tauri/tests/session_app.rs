@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use open_eno::replay::read_recording;
-use open_eno_app::session_files::{read_session_file, RECORDING_FILES};
+use open_eno_app::log::scan;
+use open_eno_app::session_files::{read_metrics, read_session_file, EndedBy, RECORDING_FILES};
 use serde_json::{json, Value};
 use support::app::{read_json, run_app_in, spawn_app_in, Run};
 use support::session::{names, stepped_dir, two_part_dirs};
@@ -534,4 +535,66 @@ fn a_killed_app_leaves_a_readable_unfinished_session() {
     assert!(info["detail"]["metrics"].as_array().unwrap().len() >= 30);
     assert_eq!(info["detail"]["session"]["finished"], false);
     assert!(info["list"]["skipped"].as_array().unwrap().is_empty());
+}
+
+/// Quitting the app, or closing its window, while a session runs: the session is ended as
+/// when the person ends it, and its folder is whole.
+#[test]
+fn a_quit_or_a_closed_window_ends_the_session_and_leaves_it_whole() {
+    for how in ["exit", "close"] {
+        let dir = TempDir::new("app-quit");
+        let scenario = json!({
+            "name": "quit",
+            "how": how,
+            "quit_at": 30,
+            "parts": [text(&stepped_dir(&dir))],
+            "speed": 8,
+            "args": { "kind": "focus", "save": true, "task": "write" },
+        });
+        let (run_dir, file) = environment(&dir, &scenario);
+        let env = [
+            ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-session.html"),
+            ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "120"),
+            ("OPEN_ENO_APP_SELFTEST_SCENARIO", file.to_str().unwrap()),
+        ];
+        let mut child = spawn_app_in(BIN, &run_dir, &env);
+        let began = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if began.elapsed() > Duration::from_secs(60) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "{how}: the app had not quit after 60 s; progress: {:#}",
+                    read_json(&run_dir.join("progress.json"))
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(status.code(), Some(0), "{how}");
+
+        let folder = session_folder(&run_dir);
+        let file = read_session_file(&folder).unwrap();
+        assert!(file.finished, "{how}");
+        assert_eq!(file.ended_by, Some(EndedBy::Quit), "{how}");
+        assert!(file.scores.is_some() && file.seconds.is_some(), "{how}");
+        assert!(file.save_error.is_none(), "{how}: {:?}", file.save_error);
+        let actual_s = file.actual_s.unwrap();
+        assert!((30.0..60.0).contains(&actual_s), "{how}: {actual_s}");
+        let part = read_recording(&folder.join("part-01")).unwrap();
+        assert!(part.meta.finished, "{how}");
+        assert_eq!(part.meta.samples as f64 / 250.0, actual_s, "{how}");
+        assert!(folder.join("part-01/recording.bdf").is_file(), "{how}");
+        let labels: Vec<&str> = part.markers.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels.first(), Some(&"session start"), "{how}");
+        assert_eq!(labels.last(), Some(&"session end"), "{how}");
+        let lines = read_metrics(&folder).unwrap();
+        assert!(lines.len() >= 30, "{how}: {}", lines.len());
+        let found = scan(&run_dir.join("sessions")).unwrap();
+        assert!(found.skipped.is_empty(), "{how}: {:?}", found.skipped);
+        assert!(found.sessions[0].finished, "{how}");
+        assert_eq!(found.sessions[0].ended_by, Some(EndedBy::Quit), "{how}");
+    }
 }

@@ -38,7 +38,6 @@ use open_eno::analysis::pipeline::{Analyzer, Config};
 use open_eno::analysis::state::SessionKind;
 use open_eno::headset::Wait;
 use open_eno::record::Marker;
-use open_eno::replay::read_recording;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::Invoke;
@@ -52,7 +51,7 @@ use crate::engine::{
 use crate::log::{self, CsvWritten, SessionDetail, SessionList, CSV_FILE};
 use crate::session_files::{folder_name, part_dir, TaskStretch, SESSION_FILE};
 use crate::settings::{self, Places, Settings};
-use crate::source::{check_recording, Link, Next, ReplaySpec, Source};
+use crate::source::{load_recording, Link, Loaded, Next, ReplaySpec, Source};
 
 /// The environment variable that names a self-test run's folder.
 const SELFTEST: &str = "OPEN_ENO_APP_SELFTEST";
@@ -155,30 +154,78 @@ impl Preview {
 }
 
 /// The source that was opened, its preview, and the engine of the running or last session.
+///
+/// The lock on it is held only to look and to change what it holds: nothing that waits (the
+/// end of a preview, the start or the end of a session, a file) is done while it is held.
 struct Hub {
     source: Option<Source>,
     preview: Option<Preview>,
-    engine: Option<Engine>,
+    engine: Option<Arc<Engine>>,
+    /// A session is being started: until it runs or its start has failed, nothing else is
+    /// opened or started.
+    starting: bool,
 }
 
 static HUB: Mutex<Hub> = Mutex::new(Hub {
     source: None,
     preview: None,
     engine: None,
+    starting: false,
 });
+
+/// Set when the app is quitting: no event goes to the page any more.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// How long the app waits at a quit for the running session to end: closing a long
+/// recording writes its BDF file, which takes seconds.
+pub const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+/// End the running session because the app is quitting or its window was closed, waiting
+/// at most [`QUIT_WAIT`] for its files. A session that has not ended by then is left as it
+/// is on the disk, which the Log reads as an unfinished session.
+pub fn end_for_quit() {
+    QUITTING.store(true, Ordering::SeqCst);
+    let (engine, preview) = {
+        let mut hub = hub();
+        hub.source = None;
+        (hub.engine.take(), hub.preview.take())
+    };
+    if let Some(engine) = engine {
+        let _ = engine.quit(QUIT_WAIT);
+    }
+    if let Some(preview) = preview {
+        preview.end();
+    }
+}
+
+/// The plugin that ends the session when the app quits or its last window is closed.
+pub fn quit_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("open-eno-session")
+        .on_event(|_app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                end_for_quit();
+            }
+        })
+        .build()
+}
 
 fn hub() -> MutexGuard<'static, Hub> {
     HUB.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Hub {
+    /// Whether a session runs or is being started.
     fn running(&self) -> bool {
-        self.engine.as_ref().is_some_and(Engine::is_running)
+        self.starting || self.engine.as_ref().is_some_and(|e| e.is_running())
     }
+}
 
-    fn engine(&self) -> Result<&Engine, String> {
-        self.engine.as_ref().ok_or_else(|| NO_SESSION.to_string())
-    }
+/// The engine of the running or last session, to ask outside the lock.
+fn engine() -> Result<Arc<Engine>, String> {
+    hub().engine.clone().ok_or_else(|| NO_SESSION.to_string())
 }
 
 /// The folder of a self-test run, when this is one.
@@ -223,7 +270,9 @@ fn in_use(app: &AppHandle) -> Result<(Settings, PathBuf), String> {
 fn sink(app: &AppHandle) -> Sink {
     let app = app.clone();
     Box::new(move |event| {
-        let _ = app.emit(event.name(), event.payload());
+        if !QUITTING.load(Ordering::SeqCst) {
+            let _ = app.emit(event.name(), event.payload());
+        }
     })
 }
 
@@ -243,6 +292,11 @@ fn mains(settings: &Settings) -> Mains {
 /// sizes a recording of 24 hours can have. Of a session folder the first part is played
 /// under the name the app gives it, never a name taken from the session's files.
 pub fn recording_to_play(chosen: &Path) -> Result<PathBuf, String> {
+    to_play(chosen).map(|(folder, _)| folder)
+}
+
+/// [`recording_to_play`], with the recording as it was checked and read.
+fn to_play(chosen: &Path) -> Result<(PathBuf, Loaded), String> {
     let name = folder_name(chosen);
     let exists = |path: &Path| std::fs::symlink_metadata(path).is_ok();
     let plain_file =
@@ -255,85 +309,64 @@ pub fn recording_to_play(chosen: &Path) -> Result<PathBuf, String> {
             ))
         }
         Ok(meta) if meta.file_type().is_file() => {
-            return Err(format!(
-                "{name} is a file, not a recording folder. A raw capture file can be made \
-                 into a recording folder with examples/bin_to_recording.rs."
-            ))
+            return Err(format!("{name} is a file, not a recording folder."))
         }
         Ok(meta) if !meta.file_type().is_dir() => return Err(format!("{name} is not a folder.")),
         Ok(_) => {}
     }
     if exists(&chosen.join("raw.bin")) || exists(&chosen.join("meta.json")) {
-        check_recording(chosen)?;
-        return Ok(chosen.to_path_buf());
+        let loaded = load_recording(chosen)?;
+        return Ok((chosen.to_path_buf(), loaded));
     }
     let first = chosen.join(part_dir(1));
     if plain_file(&chosen.join(SESSION_FILE)) && exists(&first) {
-        check_recording(&first)?;
-        return Ok(first);
+        let loaded = load_recording(&first)?;
+        return Ok((first, loaded));
     }
     Err(format!(
         "The folder {name} is not a recording: it has no raw.bin and meta.json."
     ))
 }
 
-/// Make `spec` the source, describe its first part and start its preview. The recordings
-/// are checked and read before the shared state is taken, so a slow folder holds nothing up.
-fn open(app: &AppHandle, name: String, spec: ReplaySpec) -> Result<ReplayInfo, String> {
+/// Make `source` the source, describe its first part and start its preview. The
+/// recordings were checked and read, once, before this; the first link is started here, and
+/// the shared state is taken only to put the new source in place of the old.
+fn open(app: &AppHandle, name: String, mut source: Source) -> Result<ReplayInfo, String> {
     if hub().running() {
         return Err(SESSION_RUNNING.to_string());
     }
-    let first = spec.parts.first().cloned().unwrap_or_default();
-    let speed = spec.speed;
-    // The counts of the first part, decoded from its bytes: no number of its metadata is
-    // passed on.
-    let counts = check_recording(&first)?;
-    // Checks every part before it reads any.
-    let mut source = Source::replay(spec)?;
-    let recording = read_recording(&first)
-        .map_err(|e| format!("The recording {name} could not be read: {}.", describe(&e)))?;
+    let first = source.first();
     let info = ReplayInfo {
         name,
-        seconds: counts.positions as f64 / 250.0,
-        samples: counts.positions,
-        lost: counts.lost,
-        finished: recording.meta.finished,
-        markers: recording.markers,
-        speed,
+        seconds: first.counts.positions as f64 / 250.0,
+        samples: first.counts.positions,
+        lost: first.counts.lost,
+        finished: first.finished,
+        markers: first.markers.clone(),
+        speed: source.speed(),
     };
-    drop(recording.data);
     let (settings, _) = in_use(app)?;
-
-    let mut hub = hub();
-    if hub.running() {
-        return Err(SESSION_RUNNING.to_string());
-    }
-    if let Some(old) = hub.preview.take() {
-        old.end();
-    }
     let link = match source.next() {
         Next::Link(link) => link,
         Next::Wait(why) => return Err(why),
         Next::Finished => return Err("The recording has nothing to play.".to_string()),
     };
-    hub.preview = Some(Preview::start(
-        link,
-        source.kind(),
-        mains(&settings),
-        sink(app),
-    ));
-    hub.source = Some(source);
-    Ok(info)
-}
-
-/// A reading error without the path it names.
-fn describe(error: &open_eno::replay::ReadError) -> String {
-    use open_eno::replay::ReadError;
-    match error {
-        ReadError::Missing(file) => format!("it has no {}", folder_name(file)),
-        ReadError::BadMeta(what) => what.clone(),
-        ReadError::Io(e) => e.to_string(),
+    let preview = Preview::start(link, source.kind(), mains(&settings), sink(app));
+    let old = {
+        let mut hub = hub();
+        if hub.running() {
+            // A session was started in the meantime: it keeps the source it began on.
+            drop(hub);
+            preview.end();
+            return Err(SESSION_RUNNING.to_string());
+        }
+        hub.source = Some(source);
+        hub.preview.replace(preview)
+    };
+    if let Some(old) = old {
+        old.end();
     }
+    Ok(info)
 }
 
 /// The stored settings.
@@ -388,14 +421,14 @@ fn open_for_viewing(
     if hub().running() {
         return Err(SESSION_RUNNING.to_string());
     }
-    let recording = recording_to_play(chosen)?;
+    let (recording, loaded) = to_play(chosen)?;
     let spec = ReplaySpec {
         parts: vec![recording],
         speed: speed.unwrap_or(1.0),
         gap_s: 0.0,
         as_link: false,
     };
-    open(app, folder_name(chosen), spec)
+    open(app, folder_name(chosen), Source::of(spec, vec![loaded])?)
 }
 
 /// Let the person choose a recording folder with the system's folder chooser, open it for
@@ -415,47 +448,51 @@ pub fn open_replay(app: AppHandle, speed: Option<f64>) -> Result<Option<ReplayIn
 /// Start a session on the source that was opened, played from its beginning.
 #[tauri::command(async)]
 pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, String> {
-    let spec = {
-        let hub = hub();
+    // One look decides: from here until the session runs or its start has failed, the hub
+    // counts as running, so nothing is opened or started in between.
+    let (source, preview) = {
+        let mut hub = hub();
         if hub.running() {
             return Err(ALREADY_RUNNING.to_string());
         }
-        hub.source
+        let source = hub
+            .source
             .as_ref()
             .ok_or_else(|| NOTHING_CONNECTED.to_string())?
-            .spec()
+            .again();
+        hub.starting = true;
+        (source, hub.preview.take())
     };
-    // The recordings are checked again here, with nothing held while they are read.
-    let source = Source::replay(spec)?;
-    let (settings, sessions) = in_use(&app)?;
+    let started = (|| {
+        if let Some(preview) = preview {
+            preview.end();
+        }
+        let (settings, sessions) = in_use(&app)?;
+        Engine::start(source, args, &settings, &sessions, sink(&app))
+    })();
     let mut hub = hub();
-    if hub.running() {
-        return Err(ALREADY_RUNNING.to_string());
-    }
-    if let Some(preview) = hub.preview.take() {
-        preview.end();
-    }
-    let (engine, started) = Engine::start(source, args, &settings, &sessions, sink(&app))?;
-    hub.engine = Some(engine);
+    hub.starting = false;
+    let (engine, started) = started?;
+    hub.engine = Some(Arc::new(engine));
     Ok(started)
 }
 
 /// Close the current task stretch and begin one with `label`.
 #[tauri::command(async)]
 pub fn switch_task(label: Option<String>) -> Result<TaskStretch, String> {
-    hub().engine()?.switch_task(label)
+    engine()?.switch_task(label)
 }
 
 /// Place a marker with `text` at the newest sample.
 #[tauri::command(async)]
 pub fn add_marker(text: String) -> Result<MarkerPlaced, String> {
-    hub().engine()?.add_marker(text)
+    engine()?.add_marker(text)
 }
 
 /// End the session; answers its summary (again, when it has already ended).
 #[tauri::command(async)]
 pub fn end_session() -> Result<SessionSummary, String> {
-    hub().engine()?.end()
+    engine()?.end()
 }
 
 /// The Log: every saved session, newest first.
@@ -548,7 +585,7 @@ pub fn selftest_source(app: AppHandle) -> Result<ReplayInfo, String> {
         gap_s: scenario["gap_s"].as_f64().unwrap_or(0.0),
         as_link: true,
     };
-    open(&app, name, spec)
+    open(&app, name, Source::replay(spec)?)
 }
 
 /// In a self-test run: what `open_replay` does once the person has chosen a folder, with
@@ -560,6 +597,32 @@ pub fn selftest_open_replay(app: AppHandle) -> Result<ReplayInfo, String> {
         .as_str()
         .ok_or("the scenario names no path")?;
     open_for_viewing(&app, Path::new(path), scenario["replay_speed"].as_f64())
+}
+
+/// In a self-test run: begin the task `label` when the session reaches `second`, placed by
+/// the session's own position and not by when the page's call arrives.
+#[tauri::command]
+pub fn selftest_switch_task_at(label: Option<String>, second: u64) -> Result<(), String> {
+    engine()?.switch_task_at(label, second);
+    Ok(())
+}
+
+/// In a self-test run: quit the app as a person does, by the app's own exit (`how` is
+/// `"exit"`) or by closing its window (`"close"`).
+#[tauri::command]
+pub fn selftest_quit(app: AppHandle, how: String) -> Result<(), String> {
+    match how.as_str() {
+        "exit" => app.exit(0),
+        "close" => {
+            for window in app.webview_windows().values() {
+                window
+                    .close()
+                    .map_err(|e| format!("The window could not be closed: {e}."))?;
+            }
+        }
+        _ => return Err("how must be exit or close".to_string()),
+    }
+    Ok(())
 }
 
 /// Whether `name` is one plain file name that ends with `.csv`.
@@ -595,11 +658,13 @@ pub fn selftest_export_csv(app: AppHandle, name: String) -> Result<CsvWritten, S
 }
 
 /// The names of the commands of a self-test run only.
-const SELFTEST_ONLY: [&str; 4] = [
+const SELFTEST_ONLY: [&str; 6] = [
     "selftest_source",
     "selftest_scenario",
     "selftest_open_replay",
     "selftest_export_csv",
+    "selftest_quit",
+    "selftest_switch_task_at",
 ];
 /// The names of the session commands.
 const OWN: [&str; 13] = [
@@ -659,7 +724,9 @@ pub fn beside(
         selftest_source,
         selftest_scenario,
         selftest_open_replay,
-        selftest_export_csv
+        selftest_export_csv,
+        selftest_quit,
+        selftest_switch_task_at
     ]);
     move |invoke| {
         let name = invoke.message.command();

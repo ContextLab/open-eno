@@ -9,15 +9,18 @@ use open_eno::analysis::pipeline::{Analyzer, Config};
 use open_eno::analysis::state::SessionKind;
 use open_eno::replay::read_recording;
 use open_eno_app::engine::{BaselineProgress, Event, Phase};
+use open_eno_app::log::scan;
 use open_eno_app::session_files::{
-    part_dir, read_metrics, EndedBy, Measure, Scores, StateSeconds, RECORDING_FILES,
+    part_dir, read_metrics, EndedBy, Limits, Measure, Scores, StateSeconds, MAX_LINES, MAX_MARKERS,
+    MAX_PARTS, MAX_SESSION_S, MAX_TASKS, RECORDING_FILES,
 };
 use open_eno_app::settings::Settings;
 use open_eno_app::source::{ReplaySpec, Source};
 use open_eno_app::summary::{count, scores};
 use serde_json::Value;
 use support::session::{
-    args, args_with_task, assert_own_state, link, names, run, stepped_dir, try_run_with, Session,
+    args, args_with_task, assert_own_state, link, names, run, run_within, stepped_dir,
+    try_run_with, Session,
 };
 use support::{direct, fixture, packets, recording, signals, TempDir};
 
@@ -835,26 +838,156 @@ fn a_sessions_folder_that_cannot_be_made_is_said_at_the_start() {
 
 #[test]
 fn a_folder_removed_during_the_session_is_said_and_the_session_goes_on() {
-    let dir = TempDir::new("engine-folder-removed");
-    let mut s = run(
+    // Before the baseline closes and after it: the session file is next written at the
+    // end, and lines added to a removed file do not fail.
+    for removed_at in [20u64, 70] {
+        let dir = TempDir::new("engine-folder-removed");
+        let mut s = run(
+            link(vec![stepped_dir(&dir)], 0.0),
+            args(SessionKind::Focus),
+            &dir.join("sessions"),
+        );
+        s.events.wait_for_second(removed_at);
+        std::fs::remove_dir_all(s.folder()).unwrap();
+        let summary = s.engine.wait();
+        s.events.rest();
+        assert_eq!(s.events.count("metrics"), 160);
+        assert_stepped_states(&s.events.metrics());
+        assert_eq!(summary.ended_by, EndedBy::SourceEnded);
+        let why = summary.save_error.clone().expect("a save error");
+        assert!(why.ends_with('.'), "{why}");
+        assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+        // Said within a few seconds of the removal, not at the end. (At speed 50 the
+        // removal itself takes some seconds of the session.)
+        let first_said = s
+            .events
+            .sessions()
+            .iter()
+            .find(|e| e.save_error.is_some())
+            .map(|e| e.second)
+            .unwrap();
+        assert!(
+            (removed_at..=removed_at + 10).contains(&first_said),
+            "removed at {removed_at}, said at {first_said}"
+        );
+        let last = s.events.sessions().last().cloned().unwrap().clone();
+        assert_eq!(last.phase, Phase::Ended);
+        assert_eq!(last.save_error, summary.save_error);
+        assert_eq!(summary.seconds.own, own(60, 44, 56, 0, 5));
+        // A metrics file read back from a folder that is gone is an error, not a panic.
+        assert!(read_metrics(&s.folder()).is_err());
+    }
+}
+
+#[test]
+fn a_session_is_ended_at_the_most_lines_and_the_log_lists_it() {
+    let dir = TempDir::new("engine-most-lines");
+    let limits = Limits {
+        lines: 50,
+        ..Limits::default()
+    };
+    let mut s = run_within(
         link(vec![stepped_dir(&dir)], 0.0),
         args(SessionKind::Focus),
         &dir.join("sessions"),
+        limits,
     );
-    s.events.wait_for_second(20);
-    std::fs::remove_dir_all(s.folder()).unwrap();
     let summary = s.engine.wait();
     s.events.rest();
-    assert_eq!(s.events.count("metrics"), 160);
-    assert_stepped_states(&s.events.metrics());
-    assert_eq!(summary.ended_by, EndedBy::SourceEnded);
-    let why = summary.save_error.clone().expect("a save error");
-    assert!(why.ends_with('.'), "{why}");
-    assert!(!why.contains(dir.to_str().unwrap()), "{why}");
-    let last = s.events.sessions().last().cloned().unwrap().clone();
-    assert_eq!(last.phase, Phase::Ended);
-    assert_eq!(last.save_error, summary.save_error);
-    assert_eq!(summary.seconds.own, own(60, 44, 56, 0, 5));
-    // A metrics file read back from a folder that is gone is an error, not a panic.
-    assert!(read_metrics(&s.folder()).is_err());
+    assert_eq!(summary.ended_by, EndedBy::Limit);
+    assert_eq!(
+        summary.note.as_deref(),
+        Some("The session was ended: it had the most seconds of signal a session can hold (50).")
+    );
+    assert_eq!(s.lines().len(), 50);
+    let file = s.session_file();
+    assert!(file.finished);
+    assert_eq!(file.ended_by, Some(EndedBy::Limit));
+    assert!(s.marker_labels(1).contains(&"session end".to_string()));
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.sessions[0].ended_by, Some(EndedBy::Limit));
+    // What the engine keeps to without being told is what the Log reads.
+    assert_eq!(
+        Limits::default(),
+        Limits {
+            lines: MAX_LINES,
+            // An hour less than the Log reads: the recording runs on a little after the
+            // line at which the engine ends the session.
+            session_s: MAX_SESSION_S - 3600.0,
+            tasks: MAX_TASKS,
+            parts: MAX_PARTS,
+            markers: MAX_MARKERS,
+        }
+    );
+    assert_eq!(
+        (MAX_LINES, MAX_TASKS, MAX_PARTS, MAX_MARKERS),
+        (86_400, 1000, 1000, 100_000)
+    );
+}
+
+#[test]
+fn a_session_is_ended_at_the_longest_timeline() {
+    let dir = TempDir::new("engine-longest");
+    let limits = Limits {
+        session_s: 40.0,
+        ..Limits::default()
+    };
+    let mut s = run_within(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+        limits,
+    );
+    let summary = s.engine.wait();
+    s.events.rest();
+    assert_eq!(summary.ended_by, EndedBy::Limit);
+    // Ended at the line of second 40; the recording holds what the link had given by then.
+    assert_eq!(s.lines().len(), 40);
+    assert!(
+        (40.0..46.0).contains(&summary.actual_s),
+        "{}",
+        summary.actual_s
+    );
+    assert!(summary.note.unwrap().contains("longest"));
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+}
+
+#[test]
+fn the_task_and_the_marker_past_the_most_are_refused_with_a_sentence() {
+    let dir = TempDir::new("engine-most-tasks");
+    let limits = Limits {
+        tasks: 3,
+        markers: 6,
+        ..Limits::default()
+    };
+    let mut s = run_within(
+        link(vec![stepped_dir(&dir)], 0.0),
+        args_with_task(SessionKind::Focus, "one"),
+        &dir.join("sessions"),
+        limits,
+    );
+    s.events.wait_for_second(5);
+    s.engine.switch_task(Some("two".into())).unwrap();
+    s.engine.switch_task(Some("three".into())).unwrap();
+    assert_eq!(
+        s.engine.switch_task(Some("four".into())).unwrap_err(),
+        "A session can hold at most 3 tasks."
+    );
+    // Markers so far: session start and three task markers. Two more fit.
+    s.engine.add_marker("a".into()).unwrap();
+    s.engine.add_marker("b".into()).unwrap();
+    assert_eq!(
+        s.engine.add_marker("c".into()).unwrap_err(),
+        "A session can hold at most 6 markers."
+    );
+    let summary = s.engine.end().unwrap();
+    s.events.rest();
+    // The markers the engine places itself are placed all the same.
+    assert!(s.marker_labels(1).contains(&"session end".to_string()));
+    assert_eq!(s.session_file().tasks.len(), 3);
+    assert!(summary.save_error.is_none());
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
 }

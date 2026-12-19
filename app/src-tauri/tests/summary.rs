@@ -7,7 +7,9 @@ use open_eno::analysis::appstyle::{score, CALM_LEVEL, FOCUS_LEVEL};
 use open_eno::analysis::pipeline::Config;
 use open_eno::analysis::state::SessionKind;
 use open_eno_app::session_files::{Measure, SampleRef, Scores, Seconds, StateSeconds, TaskStretch};
-use open_eno_app::summary::{by_stretch, by_task, category, count, longest, scores, Category};
+use open_eno_app::summary::{
+    by_stretch, by_task, category, count, count_with_gaps, longest, scores, slim, Category,
+};
 use serde_json::Value;
 use support::{direct, signals};
 
@@ -310,4 +312,51 @@ fn a_boundary_inside_a_second() {
     assert!(by_task(&[], &lines, 160.0).is_empty());
     let all: Seconds = count(&lines);
     assert_eq!(add(totals[0].state.own, totals[1].state.own), all.own);
+}
+
+#[test]
+fn the_lines_a_running_session_keeps_give_the_same_summary() {
+    for kind in [
+        SessionKind::Focus,
+        SessionKind::Meditation,
+        SessionKind::RecordOnly,
+    ] {
+        let mut whole = direct(&signals::stepped(), Config::new(kind));
+        whole.extend(
+            direct(&signals::worn(), Config::new(kind))
+                .into_iter()
+                .map(|mut l| {
+                    l["second"] = (l["second"].as_u64().unwrap() + 400).into();
+                    l
+                }),
+        );
+        let kept: Vec<Value> = whole.iter().map(slim).collect();
+        assert_eq!(count(&kept), count(&whole));
+        assert_eq!(
+            count_with_gaps(&kept, 600.0),
+            count_with_gaps(&whole, 600.0)
+        );
+        assert_eq!(scores(&kept), scores(&whole));
+        assert_eq!(longest(&kept), longest(&whole));
+        let tasks = [
+            stretch("write", 0.0, Some(90.5)),
+            stretch("read", 90.5, None),
+        ];
+        assert_eq!(
+            by_task(&tasks, &kept, 600.0),
+            by_task(&tasks, &whole, 600.0)
+        );
+        assert_eq!(
+            by_stretch(&tasks, &kept, 600.0),
+            by_stretch(&tasks, &whole, 600.0)
+        );
+        // What is kept is a small part of the line.
+        let size = |lines: &[Value]| lines.iter().map(|l| l.to_string().len()).sum::<usize>();
+        assert!(
+            size(&kept) * 5 < size(&whole),
+            "{} of {}",
+            size(&kept),
+            size(&whole)
+        );
+    }
 }

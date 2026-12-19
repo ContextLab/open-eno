@@ -56,6 +56,41 @@ fn add_category(seconds: &mut StateSeconds, category: Category) {
     }
 }
 
+/// The keys of a line that this module reads.
+pub const KEYS_READ: [&str; 7] = [
+    "second",
+    "in_baseline",
+    "state",
+    "app_state",
+    "focus",
+    "app",
+    "app_clean",
+];
+
+/// `line` with only the keys this module reads: every count, score and run here comes out
+/// the same from it as from the whole line. A running session keeps its lines like this (a
+/// whole line is some 1.9 kB, this about a tenth).
+pub fn slim(line: &Value) -> Value {
+    let mut kept = serde_json::Map::new();
+    for key in KEYS_READ {
+        match line.get(key) {
+            // Of the app-style values only the two ratios are read.
+            Some(Value::Object(app)) if key == "app" => {
+                let ratios: serde_json::Map<String, Value> = ["calm", "focus"]
+                    .iter()
+                    .filter_map(|name| Some((name.to_string(), app.get(*name)?.clone())))
+                    .collect();
+                kept.insert(key.to_string(), Value::Object(ratios));
+            }
+            Some(value) => {
+                kept.insert(key.to_string(), value.clone());
+            }
+            None => {}
+        }
+    }
+    Value::Object(kept)
+}
+
 /// Count one line into `seconds`.
 pub fn add_line(seconds: &mut Seconds, line: &Value) {
     add_category(&mut seconds.own, category(line, Measure::Own));

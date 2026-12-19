@@ -54,6 +54,8 @@ pub fn load(places: &Places) -> Settings {
     fs::read_to_string(&places.settings_file)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
+        // The file can be edited by hand: what `save` would refuse is not used.
+        .filter(|settings| check(settings).is_ok())
         .unwrap_or_default()
 }
 

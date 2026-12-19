@@ -10,7 +10,7 @@
 //! rule gave for those numbers; it is not a measurement of a mental state.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use open_eno::analysis::pipeline::Metrics;
@@ -47,6 +47,62 @@ pub struct TaskStretch {
     pub end_s: Option<f64>,
 }
 
+/// The most lines `metrics.jsonl` of one session holds: the seconds of 24 hours of signal.
+/// The engine ends a session there, and the Log reads no more.
+pub const MAX_LINES: usize = 86_400;
+/// The longest timeline of a session, gaps included: 7 days.
+pub const MAX_SESSION_S: f64 = 7.0 * 86_400.0;
+/// The most task stretches of one session.
+pub const MAX_TASKS: usize = 1000;
+/// The most parts of one session.
+pub const MAX_PARTS: usize = 1000;
+/// The most markers of one session.
+pub const MAX_MARKERS: usize = 100_000;
+
+/// How much one session may hold. The engine keeps a session within these, and the Log
+/// reads a session only within [`Limits::default`]: the app writes no session its own Log
+/// refuses.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    pub lines: usize,
+    pub session_s: f64,
+    pub tasks: usize,
+    pub parts: usize,
+    pub markers: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            lines: MAX_LINES,
+            // An hour less than the Log reads: the recording runs on a little after the
+            // line at which the engine ends the session.
+            session_s: MAX_SESSION_S - 3600.0,
+            tasks: MAX_TASKS,
+            parts: MAX_PARTS,
+            markers: MAX_MARKERS,
+        }
+    }
+}
+
+/// A place inside a part from which its samples lie further on on the session timeline: the
+/// link went silent for longer than the packet counter can express and then carried on, so
+/// the recording's sample numbers run on while the session's time moved by what the clock
+/// measured. A new baseline begins at every jump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Jump {
+    /// The part's sample from which the jump holds.
+    pub sample: u64,
+    /// The position of that sample on the session timeline.
+    pub session_sample: u64,
+    /// The session second at which the baseline begun at the jump closed, if it did.
+    pub baseline_end_s: Option<u64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
 /// One part of the recording: what one link gave.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Part {
@@ -70,6 +126,24 @@ pub struct Part {
     pub lost: Option<u64>,
     /// Rows at the end of the part that the analysis held back and did not use.
     pub unused_rows_at_end: u64,
+    /// False when the part's recording could not be started: the part then has no folder,
+    /// and its lines are in `metrics.jsonl` all the same.
+    #[serde(default = "yes")]
+    pub recorded: bool,
+    /// The jumps inside the part, in order; none in most parts.
+    #[serde(default)]
+    pub jumps: Vec<Jump>,
+}
+
+impl Part {
+    /// The position on the session timeline of the part's sample `sample`:
+    /// `first_session_sample + sample`, or from the last jump at or before `sample`.
+    pub fn session_sample(&self, sample: u64) -> u64 {
+        match self.jumps.iter().rev().find(|jump| jump.sample <= sample) {
+            Some(jump) => jump.session_sample + (sample - jump.sample),
+            None => self.first_session_sample + sample,
+        }
+    }
 }
 
 /// How a session ended.
@@ -79,6 +153,10 @@ pub enum EndedBy {
     User,
     PlannedLength,
     SourceEnded,
+    /// The session reached the most the app keeps of one session.
+    Limit,
+    /// The app was quit or its window closed.
+    Quit,
 }
 
 /// Which of the two measures the screens show first.
@@ -155,6 +233,13 @@ pub struct SessionFile {
     pub scores: Option<Scores>,
     pub parts: Vec<Part>,
     pub tasks: Vec<TaskStretch>,
+    /// The first thing that went wrong while saving, as a sentence; written at the end.
+    #[serde(default)]
+    pub save_error: Option<String>,
+    /// Something else to know about the session, as a sentence: that it ended at a limit,
+    /// or that the analysis stopped for a stretch.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// The folder name of part `part` (from 1): `part-01`, ..., `part-99`, `part-100`.
@@ -239,11 +324,36 @@ pub fn new_folder(sessions_dir: &Path, id: &str) -> io::Result<(String, PathBuf)
     }
 }
 
-/// Write `session.json` whole: pretty JSON under another name, then renamed over the old file.
+/// Ask the system to put what was written to the folder `dir` itself (a new name, a
+/// rename) on the disk.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Ask the system to put every plain file of the folder `dir`, and the folder, on the disk.
+pub fn sync_files(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if fs::symlink_metadata(&path)?.is_file() {
+            File::open(&path)?.sync_all()?;
+        }
+    }
+    sync_dir(dir)
+}
+
+/// Write `session.json` whole: pretty JSON under another name, put on the disk, then renamed
+/// over the old file, and the rename put on the disk. After a power loss the file is the
+/// old one or the new one, never a part of either.
 pub fn write_session(folder: &Path, session: &SessionFile) -> io::Result<()> {
     let text = serde_json::to_vec_pretty(session).map_err(io::Error::other)?;
     let tmp = folder.join("session.json.tmp");
-    let written = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, folder.join(SESSION_FILE)));
+    let written = (|| {
+        let mut file = File::create(&tmp)?;
+        file.write_all(&text)?;
+        file.sync_all()?;
+        fs::rename(&tmp, folder.join(SESSION_FILE))?;
+        sync_dir(folder)
+    })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -280,26 +390,68 @@ pub fn parse_session(name: &str, text: &str) -> Result<SessionFile, String> {
     Ok(session)
 }
 
+/// How many lines are written between two requests to put `metrics.jsonl` on the disk.
+pub const SYNC_EVERY_LINES: u32 = 10;
+
 /// `metrics.jsonl` of a running session: one JSON line a second, each written whole.
 pub struct MetricsLog {
     file: File,
+    /// The length of the file after the last whole line.
+    good: u64,
+    /// Lines written since the file was last put on the disk.
+    unsynced: u32,
 }
 
 impl MetricsLog {
     /// Create the file in `folder`, empty.
     pub fn create(folder: &Path) -> io::Result<MetricsLog> {
+        let file = File::create(folder.join(METRICS_FILE))?;
+        sync_dir(folder)?;
         Ok(MetricsLog {
-            file: File::create(folder.join(METRICS_FILE))?,
+            file,
+            good: 0,
+            unsynced: 0,
         })
     }
 
     /// Add one line. The line and its line break go to the file in one write, with nothing
-    /// kept back in memory.
+    /// kept back in memory; every [`SYNC_EVERY_LINES`] lines the file is put on the disk.
+    /// When the write fails, what it wrote of the line is taken off again, so that the file
+    /// ends with its last whole line; the caller then writes no more.
     pub fn append(&mut self, line: &Metrics) -> io::Result<()> {
         let mut text = serde_json::to_string(line).map_err(io::Error::other)?;
         text.push('\n');
-        self.file.write_all(text.as_bytes())?;
-        self.file.flush()
+        if let Err(e) = self.file.write_all(text.as_bytes()) {
+            let _ = self.file.set_len(self.good);
+            let _ = self.file.seek(io::SeekFrom::Start(self.good));
+            let _ = self.file.sync_all();
+            return Err(e);
+        }
+        self.good += text.len() as u64;
+        self.unsynced += 1;
+        if self.unsynced >= SYNC_EVERY_LINES {
+            self.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Put the file on the disk.
+    pub fn sync(&mut self) -> io::Result<()> {
+        self.unsynced = 0;
+        self.file.sync_all()
+    }
+
+    /// Whether the file the lines go to is still the file named `metrics.jsonl` in `folder`:
+    /// not once the folder was removed, moved away or replaced.
+    pub fn is_in(&self, folder: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match (
+            self.file.metadata(),
+            fs::metadata(folder.join(METRICS_FILE)),
+        ) {
+            (Ok(open), Ok(named)) => open.dev() == named.dev() && open.ino() == named.ino(),
+            _ => false,
+        }
     }
 }
 

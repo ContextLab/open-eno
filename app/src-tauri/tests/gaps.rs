@@ -1,7 +1,9 @@
 //! How a gap is classed: kept by the analysis, or long (a new baseline).
 
 use open_eno::analysis::pipeline::MAX_LOST_SAMPLES;
-use open_eno_app::gaps::{align_up, between_links, inside_link, GapKind, COUNTER_SPAN_S};
+use open_eno_app::gaps::{
+    align_up, between_links, inside_link, unexplained_is_long, GapKind, COUNTER_SPAN_S,
+};
 
 #[test]
 fn the_longest_gap_the_counter_can_express_is_kept() {
@@ -49,4 +51,20 @@ fn align_up_goes_to_a_whole_second() {
     assert_eq!(align_up(250), 250);
     assert_eq!(align_up(115_000), 115_000);
     assert_eq!(align_up(105_536), 105_750);
+}
+
+#[test]
+fn chunks_that_come_at_once_after_a_silence_account_for_it() {
+    // A reader held up for 1.4 s at speed 100: 140 s on the clock, and then the 140 s of
+    // samples all at once. Nothing is unaccounted for.
+    assert!(!unexplained_is_long(140.0, 35_000));
+    // The same silence with only the chunk that ended it: it looks long.
+    assert!(unexplained_is_long(140.0, 25));
+    // A real silence of 300 s with the half second of samples that came while looking.
+    assert!(unexplained_is_long(300.5, 125));
+    // The boundary: half the counter's span, 131.072 s.
+    assert!(unexplained_is_long(131.072, 0));
+    assert!(!unexplained_is_long(131.071, 0));
+    assert!(!unexplained_is_long(131.072 + 1.0, 251));
+    assert!(!unexplained_is_long(f64::NAN, 0));
 }

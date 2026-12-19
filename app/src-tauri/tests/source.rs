@@ -214,7 +214,7 @@ fn parts_follow_each_other_after_the_gap() {
     assert!(matches!(source.next(), Next::Finished));
     assert!(matches!(source.next(), Next::Finished));
 
-    let mut again = source.restart().unwrap();
+    let mut again = source.again();
     let first = link(&mut again);
     assert_eq!(first.gap_s, None);
     let (rows, _) = drain(&first.headset);
@@ -277,7 +277,7 @@ fn every_error_has_a_sentence() {
         ),
         (
             Error::SeveralHeadsets(vec!["A".into(), "B".into()]),
-            "Several enophones are paired (A, B). Choose one.",
+            "2 enophones are paired. Choose one.",
         ),
         (
             Error::NotReady(x()),

@@ -34,18 +34,15 @@ start_part,start_sample,end_part,end_sample";
 // every number and name in one may have been written by someone else. The limits below are
 // checked before a value is used to count, to loop, to allocate or to name a file.
 
-/// The longest session the Log reads, in seconds: 7 days. A session's length includes its
-/// gaps, and a headset's battery lasts hours, so nothing the app records comes near it; a
-/// file that claims more is not believed.
-pub const MAX_SESSION_S: f64 = 7.0 * 86_400.0;
+// The limits a session is kept within are the engine's too (`session_files`): the longest
+// timeline is 7 days, gaps included (a headset's battery lasts hours, so nothing the app
+// records comes near it), and the most lines are those of 24 hours of signal, which bounds
+// what is held of one session: each line kept is exactly a line of the analysis, so at most
+// that many of at most [`MAX_LINE_BYTES`] each.
+pub use crate::session_files::{MAX_LINES, MAX_MARKERS, MAX_PARTS, MAX_SESSION_S, MAX_TASKS};
+
 /// The most sample positions a session of [`MAX_SESSION_S`] holds, at 250 a second.
 const MAX_SAMPLES: u64 = 7 * 86_400 * 250;
-/// The most task stretches the Log reads in one session.
-pub const MAX_TASKS: usize = 1000;
-/// The most parts (links) the Log reads in one session.
-pub const MAX_PARTS: usize = 1000;
-/// The most markers the Log reads from one part.
-pub const MAX_MARKERS: usize = 100_000;
 /// The largest `session.json`, `meta.json` or `markers.jsonl` the Log reads: 4 MiB. The
 /// app's own are a few kilobytes.
 const MAX_SMALL_FILE: u64 = 4 * 1024 * 1024;
@@ -57,11 +54,15 @@ const MAX_METRICS_FILE: u64 = 256 * 1024 * 1024;
 /// wrote in this crate's tests is 1860 bytes (a line with band powers, area values, the
 /// baseline and sensor links has the most in it); the limit is about four times that.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
-/// The most lines of `metrics.jsonl` the Log reads: 86 400, one for each second of 24 hours
-/// of signal. (A session may be longer than that on its timeline, by its gaps, which have no
-/// lines.) This bounds what is held of one session: each line kept is exactly a line of the
-/// analysis, so at most this many of at most [`MAX_LINE_BYTES`] each.
-pub const MAX_LINES: usize = 86_400;
+/// What the Log reads of the recordings of one session, all parts together, in bytes of
+/// `meta.json` and `markers.jsonl`: 16 MiB. The parts are read one after another, so without
+/// this a session of [`MAX_PARTS`] parts could make the Log read 1000 times
+/// [`MAX_SMALL_FILE`].
+const MAX_PART_BYTES: u64 = 16 * 1024 * 1024;
+/// The most jumps the Log reads in one part.
+const MAX_JUMPS: usize = 1000;
+/// The longest sentence of a session file the Log passes on, in characters.
+const MAX_SENTENCE_CHARS: usize = 500;
 /// The latest start the Log reads: the year 3000, in seconds since 1970.
 const MAX_STARTED_UNIX: f64 = 32_503_680_000.0;
 
@@ -89,6 +90,22 @@ pub struct SessionEntry {
     pub tasks: Vec<TaskStretch>,
     /// The counts of each task stretch, in the order of `tasks`.
     pub stretches: Vec<StretchCount>,
+    /// What the session file says went wrong while saving, if anything.
+    pub save_error: Option<String>,
+    /// What else the session file says there is to know (it ended at a limit, the analysis
+    /// stopped for a stretch).
+    pub note: Option<String>,
+}
+
+/// A sentence from a session file, for showing: without control characters and no longer
+/// than [`MAX_SENTENCE_CHARS`].
+fn sentence(text: &Option<String>) -> Option<String> {
+    text.as_ref().map(|text| {
+        text.chars()
+            .take(MAX_SENTENCE_CHARS)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    })
 }
 
 /// A folder that holds a session file the Log could not use.
@@ -236,6 +253,9 @@ fn check_session(folder: &Path, name: &str, session: &SessionFile) -> Result<(),
             ));
         }
         match fs::symlink_metadata(folder.join(&expected)) {
+            // A part whose recording could not be started has no folder, and nothing is
+            // looked for under its name.
+            _ if !part.recorded => {}
             Ok(meta) if meta.file_type().is_dir() => {}
             Ok(_) => {
                 return Err(format!(
@@ -259,6 +279,20 @@ fn check_session(folder: &Path, name: &str, session: &SessionFile) -> Result<(),
             || part.lost.is_some_and(|n| n > MAX_SAMPLES)
         {
             return wrong("a part holds more samples than a session can (7 days)");
+        }
+        if part.jumps.len() > MAX_JUMPS {
+            return wrong("a part lists more jumps than the Log reads");
+        }
+        let (mut sample, mut session_sample) = (0, part.first_session_sample);
+        for jump in &part.jumps {
+            if jump.sample < sample
+                || jump.session_sample < session_sample
+                || jump.sample > MAX_SAMPLES
+                || jump.session_sample > MAX_SAMPLES
+            {
+                return wrong("a jump inside a part is out of order or out of range");
+            }
+            (sample, session_sample) = (jump.sample, jump.session_sample);
         }
     }
     Ok(())
@@ -347,17 +381,56 @@ fn checked_lines(folder: &Path, name: &str) -> Result<Vec<Value>, String> {
     Ok(lines)
 }
 
+/// What is still read of the recordings of one session: see [`MAX_PART_BYTES`].
+struct Budget {
+    left: u64,
+}
+
+impl Budget {
+    fn new() -> Budget {
+        Budget {
+            left: MAX_PART_BYTES,
+        }
+    }
+
+    /// As [`plain_file`] within [`MAX_SMALL_FILE`], and within what is left for the session.
+    fn read(&mut self, path: &Path, what: &str, name: &str) -> Result<Option<String>, String> {
+        let over = || {
+            format!(
+                "The recordings of the session {name} hold more in their meta.json and \
+                 markers.jsonl files than the Log reads of one session (16 MB)."
+            )
+        };
+        if self.left == 0 {
+            return Err(over());
+        }
+        let most = MAX_SMALL_FILE.min(self.left);
+        let text = plain_file(path, what, name, most).map_err(|why| {
+            let plain_and_larger =
+                fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > most);
+            if most < MAX_SMALL_FILE && plain_and_larger {
+                over()
+            } else {
+                why
+            }
+        })?;
+        if let Some(text) = &text {
+            self.left = self.left.saturating_sub(text.len() as u64);
+        }
+        Ok(text)
+    }
+}
+
 /// The sample counts in the metadata of a part's recording: `None` when it has no metadata
 /// file or the file cannot be used as one.
-fn part_counts(folder: &Path, name: &str, dir: &str) -> Result<Option<(u64, u64)>, String> {
+fn part_counts(
+    folder: &Path,
+    name: &str,
+    dir: &str,
+    budget: &mut Budget,
+) -> Result<Option<(u64, u64)>, String> {
     let what = format!("The file meta.json of {dir}");
-    let Some(text) = plain_file(
-        &folder.join(dir).join("meta.json"),
-        &what,
-        name,
-        MAX_SMALL_FILE,
-    )?
-    else {
+    let Some(text) = budget.read(&folder.join(dir).join("meta.json"), &what, name)? else {
         return Ok(None);
     };
     let Ok(meta) = serde_json::from_str::<Meta>(&text) else {
@@ -403,10 +476,13 @@ fn load(folder: &Path) -> Result<Loaded, String> {
             .last()
             .and_then(|line| line["second"].as_u64())
             .unwrap_or(0);
-        let by_parts = session
-            .parts
-            .last()
-            .map_or(0, |part| part.first_session_sample / 250);
+        let by_parts = session.parts.last().map_or(0, |part| {
+            let begins = part
+                .jumps
+                .last()
+                .map_or(part.first_session_sample, |jump| jump.session_sample);
+            begins / 250
+        });
         by_lines.max(by_parts) as f64
     };
     let actual_s = match session.actual_s {
@@ -430,10 +506,12 @@ fn load(folder: &Path) -> Result<Loaded, String> {
         }
     }
     let (mut samples, mut lost) = (0u64, 0u64);
+    let mut budget = Budget::new();
     for part in &session.parts {
         let counts = match (part.samples, part.lost) {
             (Some(samples), Some(lost)) => Some((samples, lost)),
-            _ => part_counts(folder, &name, &part.dir)?,
+            _ if !part.recorded => None,
+            _ => part_counts(folder, &name, &part.dir, &mut budget)?,
         };
         if let Some((part_samples, part_lost)) = counts {
             samples = samples.saturating_add(part_samples);
@@ -457,6 +535,8 @@ fn load(folder: &Path) -> Result<Loaded, String> {
         lost,
         tasks: session.tasks.clone(),
         stretches,
+        save_error: sentence(&session.save_error),
+        note: sentence(&session.note),
     };
     Ok(Loaded {
         entry,
@@ -545,16 +625,18 @@ fn part_markers(
     name: &str,
     part: u32,
     dir: &str,
+    budget: &mut Budget,
+    most: usize,
 ) -> Result<Vec<PartMarker>, String> {
     let what = format!("The file markers.jsonl of {dir}");
     let path = folder.join(dir).join("markers.jsonl");
-    let Some(text) = plain_file(&path, &what, name, MAX_SMALL_FILE)? else {
+    let Some(text) = budget.read(&path, &what, name)? else {
         return Ok(Vec::new());
     };
     Ok(text
         .lines()
         .filter_map(|line| serde_json::from_str::<Marker>(line).ok())
-        .take(MAX_MARKERS)
+        .take(most)
         .map(|marker| PartMarker {
             part,
             label: marker.label,
@@ -577,9 +659,23 @@ pub fn read(sessions_dir: &Path, id: &str) -> Result<SessionDetail, String> {
         session,
         lines,
     } = load(&folder)?;
-    let mut markers = Vec::new();
+    // One budget for all parts: at most [`MAX_MARKERS`] markers and [`MAX_PART_BYTES`]
+    // of their files in all.
+    let mut markers: Vec<PartMarker> = Vec::new();
+    let mut budget = Budget::new();
     for (n, part) in session.parts.iter().enumerate() {
-        markers.extend(part_markers(&folder, &entry.id, n as u32 + 1, &part.dir)?);
+        if !part.recorded || markers.len() >= MAX_MARKERS {
+            continue;
+        }
+        let most = MAX_MARKERS - markers.len();
+        markers.extend(part_markers(
+            &folder,
+            &entry.id,
+            n as u32 + 1,
+            &part.dir,
+            &mut budget,
+            most,
+        )?);
     }
     Ok(SessionDetail {
         longest_s: summary::longest(&lines),

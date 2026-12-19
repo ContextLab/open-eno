@@ -60,6 +60,14 @@ pub fn inside_link(counter_lost: u64, clock_gap_s: f64, rows_between: u64) -> Ga
     }
 }
 
+/// Whether `clock_gap_s` seconds on the source's clock stay unaccounted for by `positions`
+/// sample positions (received and lost) that came with them: at least half the counter's
+/// span more than those positions take. A reader that was only held up delivers the samples
+/// of the silence all at once afterwards, and they account for it.
+pub fn unexplained_is_long(clock_gap_s: f64, positions: u64) -> bool {
+    clock_gap_s.is_finite() && clock_gap_s - positions as f64 / RATE >= COUNTER_SPAN_S / 2.0
+}
+
 /// The next multiple of 250 at or after `position`: the start of a whole second.
 pub fn align_up(position: u64) -> u64 {
     position.div_ceil(250).saturating_mul(250)

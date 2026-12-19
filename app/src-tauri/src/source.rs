@@ -1,23 +1,24 @@
 //! Where a session's link comes from. In this stage: a recording played as if it were the
 //! headset.
 //!
-//! [`ReplayTransport`] is a [`Transport`] that reads a recording's `raw.bin` at a chosen
-//! speed, so the bytes take the path a live link's do: the library's reader thread, its
+//! [`ReplayTransport`] is a [`Transport`] that gives a recording's `raw.bin`, read and
+//! checked once, at a chosen speed, so the bytes take the path a live link's do: the library's reader thread, its
 //! recorder, its chunks. It writes nothing anywhere. A [`Source`] hands out one link for each
 //! part it was given, with a gap between them, and has a clock that runs at the speed.
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use open_eno::error::Error;
 use open_eno::headset::Headset;
 use open_eno::packet::Decoder;
-use open_eno::replay::ReadError;
+use open_eno::record::Marker;
 use open_eno::transport::Transport;
 
-use crate::say::say;
+use crate::say::say_replay;
 use crate::session_files::folder_name;
 
 /// Bytes a second of the headset's stream: 250 packets of 20 bytes.
@@ -71,6 +72,29 @@ pub struct Counts {
 ///
 /// Gives the decoded counts. The error is a sentence that names no path.
 pub fn check_recording(folder: &Path) -> Result<Counts, String> {
+    load_recording(folder).map(|loaded| loaded.counts)
+}
+
+/// The most markers of a recording that are read.
+const MAX_REPLAY_MARKERS: usize = 100_000;
+
+/// A recording that was checked, with the bytes that were checked: what is played is these
+/// bytes and nothing read from the folder later.
+#[derive(Clone)]
+pub struct Loaded {
+    /// The folder's name.
+    pub name: String,
+    pub counts: Counts,
+    /// False when the recording was never closed.
+    pub finished: bool,
+    pub markers: Vec<Marker>,
+    bytes: Arc<[u8]>,
+}
+
+/// [`check_recording`], keeping what was read: `raw.bin` is read once, whole and within
+/// [`MAX_RAW_FILE`], and checked in memory. The clock file is not read: a replay is paced by
+/// the count of its bytes.
+pub fn load_recording(folder: &Path) -> Result<Loaded, String> {
     let name = folder_name(folder);
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() => {}
@@ -146,25 +170,25 @@ pub fn check_recording(folder: &Path) -> Result<Counts, String> {
     if meta.lost > meta.samples {
         return Err(disagrees());
     }
-    // What the bytes decode to. Only the counts are kept.
-    let mut raw = File::open(folder.join("raw.bin"))
-        .map_err(|e| format!("The recording {name} could not be read: {e}."))?
-        .take(MAX_RAW_FILE);
+    // The bytes, read once and never past the limit, whatever the file has become since
+    // its size was looked at.
+    let cannot_read = |e: std::io::Error| format!("The recording {name} could not be read: {e}.");
+    let mut bytes = Vec::new();
+    File::open(folder.join("raw.bin"))
+        .map_err(cannot_read)?
+        .take(MAX_RAW_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(cannot_read)?;
+    if bytes.len() as u64 > MAX_RAW_FILE {
+        return Err(too_long());
+    }
+    // What the bytes decode to, packet by packet, so that the count is looked at after
+    // each jump.
     let mut decoder = Decoder::new();
-    let mut piece = vec![0u8; 64 * 1024];
-    loop {
-        let read = raw
-            .read(&mut piece)
-            .map_err(|e| format!("The recording {name} could not be read: {e}."))?;
-        if read == 0 {
-            break;
-        }
-        // Packet by packet, so that the count is looked at after each jump.
-        for packet in piece[..read].chunks(PACKET_BYTES as usize) {
-            decoder.push(packet);
-            if decoder.samples() > MAX_REPLAY_SAMPLES {
-                return Err(too_long());
-            }
+    for packet in bytes.chunks(PACKET_BYTES as usize) {
+        decoder.push(packet);
+        if decoder.samples() > MAX_REPLAY_SAMPLES {
+            return Err(too_long());
         }
     }
     decoder.finish();
@@ -178,28 +202,47 @@ pub fn check_recording(folder: &Path) -> Result<Counts, String> {
     if meta.finished && (meta.samples, meta.lost) != (counts.positions, counts.lost) {
         return Err(disagrees());
     }
-    Ok(counts)
-}
-
-/// Why `folder` cannot be played, as a sentence that names the folder and not its path.
-fn refusal(folder: &Path, error: &ReadError) -> String {
-    let name = folder_name(folder);
-    match error {
-        ReadError::Missing(file) => format!(
-            "The folder {name} is not a recording: it has no {}.",
-            folder_name(file)
-        ),
-        ReadError::BadMeta(what) => format!("The folder {name} is not a recording: {what}."),
-        ReadError::Io(e) => format!("The recording {name} could not be read: {e}."),
+    let mut markers = Vec::new();
+    let mut text = String::new();
+    match File::open(folder.join("markers.jsonl")) {
+        Ok(file) => {
+            file.take(MAX_SMALL_RECORDING_FILE)
+                .read_to_string(&mut text)
+                .map_err(cannot_read)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(cannot_read(e)),
     }
+    let rows: Vec<&str> = text.lines().filter(|row| !row.trim().is_empty()).collect();
+    for (n, row) in rows.iter().enumerate().take(MAX_REPLAY_MARKERS) {
+        match serde_json::from_str::<Marker>(row) {
+            Ok(marker) => markers.push(marker),
+            // The last line of a recording that was never closed may be cut short.
+            Err(_) if n + 1 == rows.len() && !meta.finished => {}
+            Err(_) => {
+                return Err(format!(
+                    "The folder {name} is not a recording: line {} of its markers.jsonl is \
+                     not a marker.",
+                    n + 1
+                ))
+            }
+        }
+    }
+    Ok(Loaded {
+        name,
+        counts,
+        finished: meta.finished,
+        markers,
+        bytes: bytes.into(),
+    })
 }
 
 /// A recording's bytes, given at `speed` times the rate they were recorded at.
 pub struct ReplayTransport {
-    file: File,
+    bytes: Arc<[u8]>,
     name: String,
     speed: f64,
-    /// Bytes in `raw.bin`.
+    /// Bytes of the recording.
     len: u64,
     /// Bytes given so far.
     given: u64,
@@ -209,29 +252,35 @@ pub struct ReplayTransport {
     /// Whether a read has waited at the end of the recording.
     end_waited: bool,
     /// Counts the positions of the bytes given, so that the limit of
-    /// [`MAX_REPLAY_SAMPLES`] holds whatever the file holds by now.
+    /// [`MAX_REPLAY_SAMPLES`] holds whatever bytes the transport was given.
     decoder: Decoder,
     /// The bytes passed the limit: the link has ended.
     over: bool,
 }
 
 impl ReplayTransport {
-    /// Open the recording folder `recording` for playing at `speed` times its own pace.
+    /// Check and read the recording folder `recording` for playing at `speed` times its own
+    /// pace.
     pub fn open(recording: &Path, speed: f64) -> Result<ReplayTransport, String> {
+        let loaded = load_recording(recording)?;
+        ReplayTransport::of(&loaded, speed)
+    }
+
+    /// A transport that plays the checked recording `loaded`.
+    pub fn of(loaded: &Loaded, speed: f64) -> Result<ReplayTransport, String> {
+        ReplayTransport::from_bytes(&loaded.name, Arc::clone(&loaded.bytes), speed)
+    }
+
+    /// A transport that plays `bytes` as the stream of a link, under the name `name`.
+    pub fn from_bytes(name: &str, bytes: Arc<[u8]>, speed: f64) -> Result<ReplayTransport, String> {
         if !(speed.is_finite() && speed > 0.0) {
             return Err("The replay speed must be a positive number.".into());
         }
-        // The library's own check of the folder: its metadata, markers and clock lines.
-        open_eno::replay::replay(recording, false, 25).map_err(|e| refusal(recording, &e))?;
-        let io = |e: std::io::Error| refusal(recording, &ReadError::Io(e));
-        let mut file = File::open(recording.join("raw.bin")).map_err(io)?;
-        let len = file.seek(SeekFrom::End(0)).map_err(io)?;
-        file.seek(SeekFrom::Start(0)).map_err(io)?;
         Ok(ReplayTransport {
-            file,
-            name: folder_name(recording),
+            len: bytes.len() as u64,
+            bytes,
+            name: name.to_string(),
             speed,
-            len,
             given: 0,
             began: None,
             start_byte_asked: false,
@@ -286,11 +335,10 @@ impl Transport for ReplayTransport {
                 if take == 0 {
                     return Ok(0);
                 }
-                self.file.read_exact(&mut buf[..take]).map_err(|e| {
-                    Error::Disconnected(format!("the recording could not be read: {e}"))
-                })?;
-                // The file was checked when the source was made, and may have changed since:
-                // only bytes that keep the link within the limit are given.
+                let from = self.given as usize;
+                buf[..take].copy_from_slice(&self.bytes[from..from + take]);
+                // Checked when the recording was loaded, and held here once more: only
+                // bytes that keep the link within the limit are given.
                 let mut within = 0;
                 for packet in buf[..take].chunks(PACKET_BYTES as usize) {
                     self.decoder.push(packet);
@@ -377,6 +425,8 @@ pub enum Next {
 /// A replay source: its parts, one link each.
 pub struct Source {
     spec: ReplaySpec,
+    /// The parts as they were checked and read when the source was made.
+    loaded: Vec<Loaded>,
     /// When the source was made: the zero of its clock.
     began: Instant,
     /// The part the next link plays.
@@ -404,12 +454,29 @@ impl Source {
         if !(spec.gap_s.is_finite() && spec.gap_s >= 0.0) {
             return Err("The gap between the parts cannot be negative.".into());
         }
-        for part in &spec.parts {
-            check_recording(part)?;
-            open_eno::replay::replay(part, false, 25).map_err(|e| refusal(part, &e))?;
+        let loaded = spec
+            .parts
+            .iter()
+            .map(|part| load_recording(part))
+            .collect::<Result<Vec<Loaded>, String>>()?;
+        Source::of(spec, loaded)
+    }
+
+    /// As [`Source::replay`], with the parts of `spec` already checked and read: `loaded`
+    /// holds them in the order of `spec.parts`.
+    pub fn of(spec: ReplaySpec, loaded: Vec<Loaded>) -> Result<Source, String> {
+        if loaded.is_empty() || loaded.len() != spec.parts.len() {
+            return Err("There is no recording to play.".into());
+        }
+        if !(1.0..=100.0).contains(&spec.speed) {
+            return Err("The replay speed must be between 1 and 100.".into());
+        }
+        if !(spec.gap_s.is_finite() && spec.gap_s >= 0.0) {
+            return Err("The gap between the parts cannot be negative.".into());
         }
         Ok(Source {
             spec,
+            loaded,
             began: Instant::now(),
             next_part: 0,
             asked_since: None,
@@ -423,7 +490,7 @@ impl Source {
     /// reason, and the part after it is next.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Next {
-        let Some(part) = self.spec.parts.get(self.next_part) else {
+        let Some(part) = self.loaded.get(self.next_part) else {
             return Next::Finished;
         };
         let first = self.next_part == 0;
@@ -435,7 +502,7 @@ impl Source {
         }
         self.next_part += 1;
         self.asked_since = None;
-        let transport = match ReplayTransport::open(part, self.spec.speed) {
+        let transport = match ReplayTransport::of(part, self.spec.speed) {
             Ok(transport) => transport,
             Err(why) => return Next::Wait(why),
         };
@@ -446,7 +513,7 @@ impl Source {
                 gap_s: (!first).then_some(self.spec.gap_s),
                 began_unix,
             }),
-            Err(e) => Next::Wait(say(&e)),
+            Err(e) => Next::Wait(say_replay(&e)),
         }
     }
 
@@ -460,15 +527,21 @@ impl Source {
         self.spec.speed
     }
 
-    /// What the source plays: [`Source::replay`] of it is this source from its first part.
-    /// (That checks the recordings again, which takes time for a long one.)
-    pub fn spec(&self) -> ReplaySpec {
-        self.spec.clone()
+    /// The same source from its first part, with a clock of its own: the same checked bytes,
+    /// with nothing read again.
+    pub fn again(&self) -> Source {
+        Source {
+            spec: self.spec.clone(),
+            loaded: self.loaded.clone(),
+            began: Instant::now(),
+            next_part: 0,
+            asked_since: None,
+        }
     }
 
-    /// The same source from its first part.
-    pub fn restart(&self) -> Result<Source, String> {
-        Source::replay(self.spec.clone())
+    /// The first part as it was checked.
+    pub fn first(&self) -> &Loaded {
+        &self.loaded[0]
     }
 
     /// `"replay"`.
@@ -483,6 +556,6 @@ impl Source {
 
     /// The name of the first part's folder.
     pub fn name(&self) -> String {
-        folder_name(&self.spec.parts[0])
+        self.loaded[0].name.clone()
     }
 }

@@ -25,12 +25,12 @@ use open_eno::headset::{Headset, RecordingHandle, Stream, Wait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::gaps::{align_up, between_links, inside_link, GapKind};
-use crate::say::say;
+use crate::gaps::{align_up, between_links, inside_link, unexplained_is_long, GapKind};
+use crate::say::{say, say_replay};
 use crate::session_files::{
-    folder_name, new_folder, part_dir, session_id, write_session, EndedBy, Measure, MetricsLog,
-    Part, SampleRef, Scores, Seconds, SessionFile, TaskStretch, FORMAT, METRICS_FILE, SESSION_FILE,
-    VERSION,
+    folder_name, new_folder, part_dir, session_id, sync_dir, sync_files, write_session, EndedBy,
+    Jump, Limits, Measure, MetricsLog, Part, SampleRef, Scores, Seconds, SessionFile, TaskStretch,
+    FORMAT, METRICS_FILE, SESSION_FILE, VERSION,
 };
 use crate::settings::Settings;
 use crate::source::{Link, Next, Source, RECORDING_ENDED};
@@ -58,6 +58,11 @@ const LABEL_MOST_CHARS: usize = 60;
 pub const NO_SESSION: &str = "No session is running.";
 /// What a command that needs the link says while it is lost.
 pub const NOT_CONNECTED: &str = "The headset is not connected. Try again when the signal is back.";
+/// The same while a replay is between two of its parts.
+pub const NOT_PLAYING: &str = "The replay is between two parts. Try again when it goes on.";
+/// How long the engine goes on taking chunks that come at once after a silence, to see
+/// whether they account for it.
+const BACKLOG_WAIT: Duration = Duration::from_millis(50);
 
 /// What a session is started with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,6 +136,9 @@ pub struct SessionSummary {
     pub longest_s: LongestBoth,
     pub parts: u32,
     pub tasks: Vec<TaskTotals>,
+    /// Something else to know, as a sentence: that the session ended at a limit, or that
+    /// the analysis stopped for a stretch.
+    pub note: Option<String>,
 }
 
 /// How the link stands.
@@ -200,6 +208,8 @@ pub struct SessionEvent {
     pub saved: bool,
     pub save_error: Option<String>,
     pub ended_by: Option<EndedBy>,
+    /// As `note` of the summary.
+    pub note: Option<String>,
 }
 
 /// Everything the engine sends.
@@ -209,7 +219,7 @@ pub enum Event {
     Contact(ContactEvent),
     Trace(TraceEvent),
     Metrics(Box<Metrics>),
-    Session(SessionEvent),
+    Session(Box<SessionEvent>),
 }
 
 impl Event {
@@ -291,7 +301,8 @@ fn task_marker(label: Option<&str>) -> String {
 enum Command {
     SwitchTask(Option<String>, Sender<Result<TaskStretch, String>>),
     AddMarker(String, Sender<Result<MarkerPlaced, String>>),
-    End(Sender<SessionSummary>),
+    SwitchTaskAt(Option<String>, u64),
+    End(EndedBy, Sender<SessionSummary>),
 }
 
 /// What the engine's thread and its handle share: the summary, once the session has ended.
@@ -442,7 +453,7 @@ struct Worker {
     /// the start.
     offset_s: u64,
     trace: Trace,
-    /// Every line so far, as `metrics.jsonl` holds it.
+    /// Of every line so far, what the summary reads ([`summary::slim`]).
     lines: Vec<Value>,
     seconds: Seconds,
     progress: BaselineProgress,
@@ -457,6 +468,16 @@ struct Worker {
     /// passed on.
     waiting: bool,
     said_at: Option<Instant>,
+    /// The source's clock when the link was lost.
+    lost_at_s: Option<f64>,
+    limits: Limits,
+    /// Task switches asked for a session second that has not come yet.
+    switches: Vec<(u64, Option<String>)>,
+    /// Lines given so far.
+    line_count: usize,
+    /// Markers placed so far, in all parts.
+    markers: usize,
+    note: Option<String>,
     /// The analyzer refused a stretch of the signal: the reason, until the part is ended
     /// for it.
     refused: Option<String>,
@@ -471,11 +492,30 @@ impl Engine {
     /// is made under `sessions_dir` with `part-01` in it, and the recording begins at the
     /// link's first byte. A failure is a sentence, and a folder this call made is removed.
     pub fn start(
+        source: Source,
+        args: StartArgs,
+        settings: &Settings,
+        sessions_dir: &Path,
+        sink: Sink,
+    ) -> Result<(Engine, SessionStarted), String> {
+        Engine::start_within(
+            source,
+            args,
+            settings,
+            sessions_dir,
+            sink,
+            Limits::default(),
+        )
+    }
+
+    /// As [`Engine::start`], with the session kept within `limits` instead of the app's own.
+    pub fn start_within(
         mut source: Source,
         args: StartArgs,
         settings: &Settings,
         sessions_dir: &Path,
         sink: Sink,
+        limits: Limits,
     ) -> Result<(Engine, SessionStarted), String> {
         let task = clean_label(args.task.clone())?;
         if args.planned_s == Some(0) {
@@ -532,8 +572,12 @@ impl Engine {
                 samples: None,
                 lost: None,
                 unused_rows_at_end: 0,
+                recorded: true,
+                jumps: Vec::new(),
             }],
             tasks: Vec::new(),
+            save_error: None,
+            note: None,
         };
 
         let mut folder = None;
@@ -583,6 +627,8 @@ impl Engine {
             })();
             match made {
                 Ok((handle, log)) => {
+                    // The new folder's name is put on the disk with the folder it is in.
+                    let _ = sync_dir(sessions_dir);
                     recording = Some(handle);
                     metrics = Some(log);
                     folder = Some(path);
@@ -653,6 +699,13 @@ impl Engine {
             phase_before: Phase::Baseline,
             waiting: false,
             said_at: None,
+            lost_at_s: None,
+            limits,
+            switches: Vec::new(),
+            line_count: 0,
+            // `session start` and the first task's marker.
+            markers: 2,
+            note: None,
             refused: None,
             analysis_stopped: false,
         };
@@ -691,6 +744,13 @@ impl Engine {
             .unwrap_or_else(|| Err(NO_SESSION.to_string()))
     }
 
+    /// Begin a task stretch with `label` when the line of session second `second` is made:
+    /// placed by the session's own position, not by when the call arrives. Nothing happens
+    /// if that line has been made already or the switch is refused then.
+    pub fn switch_task_at(&self, label: Option<String>, second: u64) {
+        let _ = lock(&self.commands).send(Command::SwitchTaskAt(label, second));
+    }
+
     /// Place the marker `marker: <text>` at the newest sample.
     pub fn add_marker(&self, text: String) -> Result<MarkerPlaced, String> {
         self.ask(|tx| Command::AddMarker(text, tx))
@@ -702,10 +762,35 @@ impl Engine {
         if let Some(summary) = lock(&self.shared.summary).clone() {
             return Ok(summary);
         }
-        match self.ask(Command::End) {
+        match self.ask(|tx| Command::End(EndedBy::User, tx)) {
             Some(summary) => Ok(summary),
             // The session ended by itself in the meantime.
             None => Ok(self.wait()),
+        }
+    }
+
+    /// End the session because the app is quitting, and wait for its end for at most
+    /// `within`. `None` when it had not ended by then: the session folder is then in the
+    /// state a session is in while it runs, which the Log reads as unfinished.
+    pub fn quit(&self, within: Duration) -> Option<SessionSummary> {
+        if let Some(summary) = lock(&self.shared.summary).clone() {
+            return Some(summary);
+        }
+        let (tx, _rx) = channel();
+        let _ = lock(&self.commands).send(Command::End(EndedBy::Quit, tx));
+        let deadline = Instant::now() + within;
+        let mut summary = lock(&self.shared.summary);
+        loop {
+            if let Some(summary) = summary.clone() {
+                return Some(summary);
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            summary = self
+                .shared
+                .ended
+                .wait_timeout(summary, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
@@ -788,7 +873,7 @@ impl Worker {
 
     fn send_session(&self) {
         let task = self.current_task();
-        self.send(Event::Session(SessionEvent {
+        self.send(Event::Session(Box::new(SessionEvent {
             id: self.session.id.clone(),
             phase: self.phase,
             second: self.second,
@@ -799,17 +884,45 @@ impl Worker {
             saved: self.folder.is_some(),
             save_error: self.save_error.clone(),
             ended_by: self.session.ended_by,
-        }));
+            note: self.note.clone(),
+        })));
     }
 
     /// Keep the first thing that went wrong while saving.
     fn note_save_error(&mut self, what: &str, why: &dyn std::fmt::Display) {
+        self.note_not_saved(format!(
+            "{what}: {why}. The session is no longer being saved whole."
+        ));
+    }
+
+    /// As [`Worker::note_save_error`], with the whole sentence. The sentence goes into the
+    /// session file too, at once if the file can be written.
+    fn note_not_saved(&mut self, sentence: String) {
         if self.save_error.is_none() {
-            let sentence = format!("{what}: {why}. The session is no longer being saved whole.");
-            self.save_error = Some(match &self.folder {
+            let sentence = match &self.folder {
                 Some(folder) => scrub(&sentence, folder),
                 None => sentence,
-            });
+            };
+            self.save_error = Some(sentence.clone());
+            self.session.save_error = Some(sentence);
+            self.write_session();
+        }
+    }
+
+    /// Keep the first thing to know about the session that is not a failure to save.
+    fn note(&mut self, sentence: String) {
+        if self.note.is_none() {
+            self.note = Some(sentence.clone());
+            self.session.note = Some(sentence);
+        }
+    }
+
+    /// What is said when something needs the link and there is none.
+    fn no_link(&self) -> String {
+        if self.session.source == "replay" {
+            NOT_PLAYING.to_string()
+        } else {
+            NOT_CONNECTED.to_string()
         }
     }
 
@@ -825,13 +938,18 @@ impl Worker {
     /// Place a marker at the newest sample of the part: in the recording when the session
     /// is saved, otherwise only counted. Returns the part's sample.
     fn mark(&mut self, label: &str) -> Result<u64, String> {
-        let live = self.live.as_ref().ok_or(NOT_CONNECTED)?;
-        match (&live.recording, &live.headset) {
+        let no_link = self.no_link();
+        let Some(live) = self.live.as_ref() else {
+            return Err(no_link);
+        };
+        let sample = match (&live.recording, &live.headset) {
             // The recording closes when the link drops: the marker has no sample to sit on.
-            (Some(recording), _) => recording.mark(label).map_err(|_| NOT_CONNECTED.to_string()),
-            (None, Some(headset)) => Ok(headset.sample_index()),
-            (None, None) => Err(NOT_CONNECTED.to_string()),
-        }
+            (Some(recording), _) => recording.mark(label).map_err(|_| no_link)?,
+            (None, Some(headset)) => headset.sample_index(),
+            (None, None) => return Err(no_link),
+        };
+        self.markers += 1;
+        Ok(sample)
     }
 
     /// The session time of `sample` of the current part.
@@ -841,13 +959,19 @@ impl Worker {
 
     fn switch_task(&mut self, label: Option<String>) -> Result<TaskStretch, String> {
         if self.live.is_none() {
-            return Err(NOT_CONNECTED.to_string());
+            return Err(self.no_link());
         }
         let label = clean_label(label)?;
         if let Some(current) = self.current_task() {
             if current.label == label {
                 return Ok(current.clone());
             }
+        }
+        if self.session.tasks.len() >= self.limits.tasks {
+            return Err(format!(
+                "A session can hold at most {} tasks.",
+                self.limits.tasks
+            ));
         }
         let sample = self.mark(&task_marker(label.as_deref()))?;
         let at = SampleRef {
@@ -874,11 +998,17 @@ impl Worker {
 
     fn add_marker(&mut self, text: &str) -> Result<MarkerPlaced, String> {
         if self.live.is_none() {
-            return Err(NOT_CONNECTED.to_string());
+            return Err(self.no_link());
         }
         let text = clean(text, "marker")?;
         if text.is_empty() {
             return Err("A marker needs a text.".to_string());
+        }
+        if self.markers >= self.limits.markers {
+            return Err(format!(
+                "A session can hold at most {} markers.",
+                self.limits.markers
+            ));
         }
         let sample = self.mark(&format!("marker: {text}"))?;
         Ok(MarkerPlaced {
@@ -890,7 +1020,7 @@ impl Worker {
 
     /// Answer one command. Returns the reply channel of an `End`, which is answered once
     /// the session has ended.
-    fn answer(&mut self, command: Command) -> Option<Sender<SessionSummary>> {
+    fn answer(&mut self, command: Command) -> Option<(EndedBy, Sender<SessionSummary>)> {
         match command {
             Command::SwitchTask(label, reply) => {
                 let _ = reply.send(self.switch_task(label));
@@ -898,13 +1028,14 @@ impl Worker {
             Command::AddMarker(text, reply) => {
                 let _ = reply.send(self.add_marker(&text));
             }
-            Command::End(reply) => return Some(reply),
+            Command::SwitchTaskAt(label, second) => self.switches.push((second, label)),
+            Command::End(by, reply) => return Some((by, reply)),
         }
         None
     }
 
     /// Answer the commands that are waiting; as [`Worker::answer`] for an `End`.
-    fn answer_commands(&mut self) -> Option<Sender<SessionSummary>> {
+    fn answer_commands(&mut self) -> Option<(EndedBy, Sender<SessionSummary>)> {
         while let Ok(command) = self.commands.try_recv() {
             if let Some(reply) = self.answer(command) {
                 return Some(reply);
@@ -939,7 +1070,10 @@ impl Worker {
                 }
             }
             Err(e) => {
-                self.note_save_error("The analysis refused a stretch of the signal", &e);
+                self.note(format!(
+                    "The analysis stopped at a stretch of the signal it could not take ({e}); \
+                     it started again with the next link."
+                ));
                 self.analysis_stopped = true;
                 self.refused = Some(format!(
                     "The analysis could not go on with this stretch of the signal: {e}."
@@ -950,6 +1084,11 @@ impl Worker {
 
     /// One line of the analyzer: placed on the session timeline, saved, counted and sent.
     fn on_line(&mut self, mut line: Metrics) {
+        // The session is ending at its most lines: the seconds still in the stream get none.
+        if self.line_count >= self.limits.lines {
+            return;
+        }
+        self.line_count += 1;
         let own_second = line.second;
         if self.offset_s > 0 {
             line.second += self.offset_s;
@@ -957,14 +1096,31 @@ impl Worker {
                 links.window_end_s += self.offset_s;
             }
         }
-        if let Some(log) = self.metrics.as_mut() {
-            if let Err(e) = log.append(&line) {
-                self.note_save_error(&format!("{METRICS_FILE} could not be written"), &e);
+        if let (Some(log), Some(folder)) = (self.metrics.as_mut(), self.folder.as_ref()) {
+            if !log.is_in(folder) {
+                // Lines added to a file that was removed do not fail: look.
+                self.metrics = None;
+                self.note_not_saved(
+                    "The session's folder is no longer where it was made. The session is no \
+                     longer being saved whole."
+                        .to_string(),
+                );
+            } else if let Err(e) = log.append(&line) {
+                // What was written of the line is taken off again, and no line follows a
+                // line that is missing.
+                self.metrics = None;
+                self.note_save_error(
+                    &format!(
+                        "{METRICS_FILE} could not be written from second {} on",
+                        line.second
+                    ),
+                    &e,
+                );
             }
         }
         let value = serde_json::to_value(&line).unwrap_or(Value::Null);
         summary::add_line(&mut self.seconds, &value);
-        self.lines.push(value);
+        self.lines.push(summary::slim(&value));
         self.second = line.second;
         if line.in_baseline && line.focus.is_some() {
             self.progress.readings_s += 1;
@@ -974,10 +1130,17 @@ impl Worker {
             // Placed when the engine learns of it; the exact second is in `session.json`.
             let _ = self.mark("baseline end");
             let first_part = self.session.parts.len() == 1;
+            let mut first_baseline = false;
             if let Some(part) = self.session.parts.last_mut() {
-                part.baseline_end_s = Some(line.second);
+                match part.jumps.last_mut() {
+                    Some(jump) => jump.baseline_end_s = Some(line.second),
+                    None => {
+                        part.baseline_end_s = Some(line.second);
+                        first_baseline = first_part;
+                    }
+                }
             }
-            if first_part {
+            if first_baseline {
                 self.session.baseline_end_s = Some(line.second);
             }
             self.write_session();
@@ -1000,21 +1163,53 @@ impl Worker {
         if planned && self.ending.is_none() {
             self.ending = Some(EndedBy::PlannedLength);
         }
+        let second = self.second;
+        if let Some(at) = self.switches.iter().position(|(s, _)| *s == second) {
+            let (_, label) = self.switches.remove(at);
+            let _ = self.switch_task(label);
+        }
+        if self.ending.is_none() {
+            if self.line_count >= self.limits.lines {
+                self.end_at_limit(format!(
+                    "it had the most seconds of signal a session can hold ({})",
+                    self.limits.lines
+                ));
+            } else if self.second as f64 >= self.limits.session_s {
+                self.end_at_limit("it had reached the longest a session can last".to_string());
+            }
+        }
+    }
+
+    /// End the session because it reached one of its limits.
+    fn end_at_limit(&mut self, why: String) {
+        self.note(format!("The session was ended: {why}."));
+        self.ending = Some(EndedBy::Limit);
+    }
+
+    /// The time since the chunk before, on the source's clock, when it can be trusted: only
+    /// when the stream was found empty in between.
+    fn clock_gap(&self, now: f64) -> Option<f64> {
+        let live = self.live.as_ref()?;
+        match (live.idle_seen, live.last_arrival_s) {
+            (true, Some(last)) => Some(now - last),
+            _ => None,
+        }
     }
 
     /// One chunk of the stream: to the analyzer on the session timeline, and to the traces.
     /// `arrival_s` is the source's clock when the chunk was taken from the stream, when it
     /// was taken as it came.
-    fn on_chunk(&mut self, chunk: Chunk, arrival_s: Option<f64>) {
+    /// `trust_clock` is false when the chunks that came with this one account for the time
+    /// since the chunk before.
+    fn on_chunk(&mut self, chunk: Chunk, arrival_s: Option<f64>, trust_clock: bool) {
         let mut restart_at = None;
         let mut advance = false;
+        let measured = arrival_s
+            .filter(|_| trust_clock)
+            .and_then(|now| self.clock_gap(now));
         if let Some(live) = self.live.as_mut() {
             // A gap the counter cannot express shows only on the clock.
             if let Some(now) = arrival_s {
-                let measured = match (live.idle_seen, live.last_arrival_s) {
-                    (true, Some(last)) => Some(now - last),
-                    _ => None,
-                };
                 live.last_arrival_s = Some(now);
                 live.idle_seen = false;
                 if let Some(clock_gap_s) = measured {
@@ -1037,8 +1232,16 @@ impl Worker {
             // The recording carries on with its own sample numbers; the session timeline
             // moves on by what the clock measured.
             self.shift = first - chunk.first_sample;
+            if let Some(part) = self.session.parts.last_mut() {
+                part.jumps.push(Jump {
+                    sample: chunk.first_sample,
+                    session_sample: first,
+                    baseline_end_s: None,
+                });
+            }
             self.new_analysis(first);
             self.trace.restart(first);
+            self.write_session();
         } else if advance && !self.analysis_stopped {
             // The positions between the parts were never given: they are lost to the
             // analyzer, and their seconds come out as lines without a reading.
@@ -1079,7 +1282,7 @@ impl Worker {
         // Every complete recorded second gets its line.
         while let Some(item) = self.live.as_mut().and_then(|live| live.stream.next()) {
             if let Ok(chunk) = item {
-                self.on_chunk(chunk, None);
+                self.on_chunk(chunk, None, false);
             }
         }
         let Some(live) = self.live.take() else {
@@ -1087,7 +1290,13 @@ impl Worker {
         };
         let (mut samples, mut lost) = (live.read_end, live.lost);
         if let Some(recording) = live.recording {
-            match recording.close() {
+            let closed = recording.close();
+            // The library writes the recording's files without asking for them to be put
+            // on the disk: asked here, once the part is closed.
+            if let Some(folder) = &self.folder {
+                let _ = sync_files(&folder.join(part_dir(self.part())));
+            }
+            match closed {
                 Ok(meta) => (samples, lost) = (meta.samples, meta.lost),
                 Err(e) => {
                     let dir = part_dir(self.part());
@@ -1130,6 +1339,7 @@ impl Worker {
             longest_s: summary::longest(&self.lines),
             parts: self.part(),
             tasks: summary::by_task(&self.session.tasks, &self.lines, actual_s),
+            note: self.note.clone(),
         }
     }
 
@@ -1155,8 +1365,12 @@ impl Worker {
         self.session.actual_s = Some(actual_s);
         self.session.seconds = Some(self.seconds);
         self.session.scores = Some(summary::scores(&self.lines));
+        if let Some(mut log) = self.metrics.take() {
+            if let Err(e) = log.sync() {
+                self.note_save_error(&format!("{METRICS_FILE} could not be written"), &e);
+            }
+        }
         self.write_session();
-        self.metrics = None;
         self.phase = Phase::Ended;
         self.send_session();
         self.send_link(LinkState::Ended, None);
@@ -1175,6 +1389,7 @@ impl Worker {
             {
                 REPLAY_ENDED.to_string()
             }
+            other if self.session.source == "replay" => say_replay(other),
             other => say(other),
         };
         self.lose_link(reason);
@@ -1188,6 +1403,7 @@ impl Worker {
         self.write_session();
         self.waiting = false;
         self.said_at = None;
+        self.lost_at_s = Some(self.source.now_s());
     }
 
     /// A new link: a new part. After a kept gap the same analyzer goes on; after a long
@@ -1206,6 +1422,7 @@ impl Worker {
         };
         let dir = part_dir(self.part() + 1);
         let mut recording = None;
+        let mut recorded = true;
         if let Some(folder) = self.folder.clone() {
             let started = link
                 .headset
@@ -1216,8 +1433,13 @@ impl Worker {
                 });
             match started {
                 Ok(handle) => recording = Some(handle),
-                Err(e) => self
-                    .note_save_error(&format!("The recording in {dir} could not be started"), &e),
+                Err(e) => {
+                    recorded = false;
+                    self.note_save_error(
+                        &format!("The recording in {dir} could not be started"),
+                        &e,
+                    );
+                }
             }
         }
         self.session.parts.push(Part {
@@ -1230,7 +1452,10 @@ impl Worker {
             samples: None,
             lost: None,
             unused_rows_at_end: 0,
+            recorded,
+            jumps: Vec::new(),
         });
+        self.lost_at_s = None;
         self.shift = first;
         if new_baseline {
             self.new_analysis(first);
@@ -1256,14 +1481,34 @@ impl Worker {
 
     /// One step of waiting for the link: ask the source, and listen for commands for a
     /// quarter of a second. Returns the reply channel of an `End`.
-    fn reconnect(&mut self) -> Option<Sender<SessionSummary>> {
+    fn reconnect(&mut self) -> Option<(EndedBy, Sender<SessionSummary>)> {
+        // The session's time goes on while there is no link.
+        if let Some(lost_at_s) = self.lost_at_s {
+            let now_s = self.end_position() as f64 / RATE + (self.source.now_s() - lost_at_s);
+            if self.planned_s.is_some_and(|p| now_s >= f64::from(p)) {
+                self.ending = Some(EndedBy::PlannedLength);
+                return None;
+            }
+            if now_s >= self.limits.session_s {
+                self.end_at_limit("it had reached the longest a session can last".to_string());
+                return None;
+            }
+        }
         match self.source.next() {
             Next::Finished => {
                 self.ending = Some(EndedBy::SourceEnded);
                 None
             }
             Next::Link(link) => {
-                self.on_link(link);
+                if self.session.parts.len() >= self.limits.parts {
+                    drop(link);
+                    self.end_at_limit(format!(
+                        "it had the most parts a session can hold ({})",
+                        self.limits.parts
+                    ));
+                } else {
+                    self.on_link(link);
+                }
                 None
             }
             Next::Wait(reason) => {
@@ -1289,31 +1534,89 @@ impl Worker {
         }
     }
 
+    /// A chunk came after a silence that looks longer than the packet counter can express.
+    /// Take the chunks that come at once with it: when the link's reader had only been held
+    /// up, they hold the samples of the silence. Returns those chunks, whether the silence
+    /// stays unaccounted for, and what ended the taking if it was not a pause.
+    fn take_backlog(&mut self, first: &Chunk, gap_s: f64) -> (Vec<Chunk>, bool, Option<Wait>) {
+        let mut held = Vec::new();
+        let mut positions = first.data.len() as u64 + first.lost;
+        let began = Instant::now();
+        let mut ended = None;
+        while unexplained_is_long(gap_s, positions) && began.elapsed() < BACKLOG_WAIT {
+            let Some(live) = self.live.as_mut() else {
+                break;
+            };
+            match live.stream.next_timeout(Duration::from_millis(5)) {
+                Wait::Item(Ok(chunk)) => {
+                    positions += chunk.data.len() as u64 + chunk.lost;
+                    held.push(chunk);
+                }
+                Wait::TimedOut => break,
+                other => {
+                    ended = Some(other);
+                    break;
+                }
+            }
+        }
+        // The chunks taken while looking also took time.
+        let waited_s = began.elapsed().as_secs_f64() * self.source.speed();
+        let long = unexplained_is_long(gap_s + waited_s, positions);
+        (held, long, ended)
+    }
+
+    /// One chunk taken from the stream as it came. Returns what ended the stream, if
+    /// looking at the chunks behind this one found its end.
+    fn take_chunk(&mut self, chunk: Chunk) -> Option<Wait> {
+        let now = self.source.now_s();
+        let gap_s = self.clock_gap(now).filter(|gap_s| {
+            let rows = chunk.data.len() as u64;
+            matches!(inside_link(chunk.lost, *gap_s, rows), GapKind::Long { .. })
+        });
+        let Some(gap_s) = gap_s else {
+            self.on_chunk(chunk, Some(now), true);
+            return None;
+        };
+        let (held, long, ended) = self.take_backlog(&chunk, gap_s);
+        self.on_chunk(chunk, Some(now), long);
+        for chunk in held {
+            self.on_chunk(chunk, None, false);
+        }
+        ended
+    }
+
     fn run(mut self) {
         self.send_link(LinkState::Connected, None);
         self.send_session();
         let mut asked_to_end = None;
         while self.ending.is_none() {
-            if let Some(reply) = self.answer_commands() {
+            if let Some((by, reply)) = self.answer_commands() {
                 asked_to_end = Some(reply);
-                self.ending = Some(EndedBy::User);
+                self.ending = Some(by);
                 break;
             }
             let Some(live) = self.live.as_mut() else {
-                if let Some(reply) = self.reconnect() {
+                if let Some((by, reply)) = self.reconnect() {
                     asked_to_end = Some(reply);
-                    self.ending = Some(EndedBy::User);
+                    self.ending = Some(by);
                 }
                 continue;
             };
-            match live.stream.next_timeout(CHUNK_WAIT) {
-                Wait::Item(Ok(chunk)) => {
-                    let now = self.source.now_s();
-                    self.on_chunk(chunk, Some(now));
+            let next = match live.stream.next_timeout(CHUNK_WAIT) {
+                Wait::Item(Ok(chunk)) => self.take_chunk(chunk),
+                other => Some(other),
+            };
+            match next {
+                None | Some(Wait::Item(Ok(_))) => {}
+                Some(Wait::Item(Err(e))) => self.on_lost(&e),
+                Some(Wait::End) => {
+                    self.on_lost(&Error::Disconnected("the stream ended".to_string()));
                 }
-                Wait::Item(Err(e)) => self.on_lost(&e),
-                Wait::End => self.on_lost(&Error::Disconnected("the stream ended".to_string())),
-                Wait::TimedOut => live.idle_seen = true,
+                Some(Wait::TimedOut) => {
+                    if let Some(live) = self.live.as_mut() {
+                        live.idle_seen = true;
+                    }
+                }
             }
             // The analyzer refused the signal: the part ends as when the link is lost.
             if let Some(reason) = self.refused.take() {
@@ -1333,7 +1636,8 @@ impl Worker {
                 Command::AddMarker(_, reply) => {
                     let _ = reply.send(Err(NO_SESSION.to_string()));
                 }
-                Command::End(reply) => {
+                Command::SwitchTaskAt(..) => {}
+                Command::End(_, reply) => {
                     let _ = reply.send(summary.clone());
                 }
             }

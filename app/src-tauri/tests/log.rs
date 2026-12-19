@@ -1232,3 +1232,113 @@ fn the_csv_is_not_written_through_a_link() {
         .unwrap()
         .starts_with(CSV_HEADER));
 }
+
+#[test]
+fn jumps_are_checked_and_a_part_without_a_recording_is_not_looked_for() {
+    let (_dir, sessions) = sessions("log-jumps");
+    // A jump in order and in range is read.
+    copy_of_c(&sessions, "good-jump", |j| {
+        j["parts"][0]["jumps"] = serde_json::json!([
+            { "sample": 100, "session_sample": 5000, "baseline_end_s": null }
+        ]);
+    });
+    let mut expected = Vec::new();
+    let mut bad = |name: &str, jumps: Value| {
+        expected.push(name.to_string());
+        copy_of_c(&sessions, name, move |j| j["parts"][0]["jumps"] = jumps);
+    };
+    let jump = |sample: u64, session_sample: u64| serde_json::json!({ "sample": sample, "session_sample": session_sample, "baseline_end_s": null });
+    bad(
+        "jump-backwards",
+        serde_json::json!([jump(200, 9000), jump(100, 9500)]),
+    );
+    bad(
+        "jump-back-in-time",
+        serde_json::json!([jump(100, 9000), jump(200, 8000)]),
+    );
+    bad("jump-huge", serde_json::json!([jump(100, u64::MAX)]));
+    bad("jump-huge-sample", serde_json::json!([jump(u64::MAX, 100)]));
+    bad(
+        "jumps-too-many",
+        Value::Array((0..1001u64).map(|n| jump(n, n)).collect()),
+    );
+    // A part that says it has no recording: its folder is not looked for, whatever has its
+    // name, and the session is listed.
+    let folder = copy_of_c(&sessions, "unrecorded", |j| {
+        j["parts"][0]["recorded"] = false.into();
+        j["save_error"] = "The recording in part-01 could not be started:\n x.".into();
+        j["note"] = "n".repeat(5000).into();
+    });
+    std::fs::remove_dir_all(folder.join("part-01")).unwrap();
+    std::os::unix::fs::symlink("/", folder.join("part-01")).unwrap();
+    expected.sort();
+    assert_eq!(skipped_names(&sessions), expected);
+    let list = scan(&sessions).unwrap();
+    let entry = list.sessions.iter().find(|s| s.id == "unrecorded").unwrap();
+    // The sentences of the file are passed on without control characters and cut short.
+    assert_eq!(
+        entry.save_error.as_deref(),
+        Some("The recording in part-01 could not be started:  x.")
+    );
+    assert_eq!(entry.note.as_ref().unwrap().chars().count(), 500);
+    assert!(read(&sessions, "unrecorded").unwrap().markers.is_empty());
+    assert!(list.sessions.iter().any(|s| s.id == "good-jump"));
+}
+
+#[test]
+fn the_parts_of_one_session_share_one_budget() {
+    let (_dir, sessions) = sessions("log-budget");
+    // Seven parts, each with 3 MB of markers: each file is within the limit for one file,
+    // and together they are 21 MB, more than the 16 MB read of one session.
+    let folder = copy_of_c(&sessions, "many-markers", |j| {
+        let part = j["parts"][0].clone();
+        let parts: Vec<Value> = (1..=7u32)
+            .map(|n| {
+                let mut p = part.clone();
+                p["dir"] = format!("part-{n:02}").into();
+                p
+            })
+            .collect();
+        j["parts"] = parts.into();
+    });
+    // One marker and lines that are none (which the Log leaves out), so that the bytes and
+    // not the number of markers are what is too much.
+    let line = "{\"label\":\"marker: x\",\"sample\":1,\"unix_time\":1.0}\n";
+    let other = format!("{}\n", "x".repeat(999));
+    let markers = format!("{line}{}", other.repeat(3000));
+    for n in 1..=7u32 {
+        let part = folder.join(format!("part-{n:02}"));
+        if n > 1 {
+            copy_tree(&folder.join("part-01"), &part);
+        }
+        std::fs::write(part.join("markers.jsonl"), &markers).unwrap();
+    }
+    // Listing does not read markers; reading the session whole stops at the budget.
+    assert!(skipped_names(&sessions).is_empty());
+    let began = std::time::Instant::now();
+    let why = read(&sessions, "many-markers").unwrap_err();
+    assert!(began.elapsed() < std::time::Duration::from_secs(5));
+    assert!(why.contains("16 MB") && why.ends_with('.'), "{why}");
+    // Five parts are 15 MB: read.
+    edit(&folder, |j| {
+        j["parts"].as_array_mut().unwrap().truncate(5);
+    });
+    let whole = read(&sessions, "many-markers").unwrap();
+    assert_eq!(whole.markers.len(), 5);
+    // And the markers of all parts together are at most the most of one session: 60 000 in
+    // each of two parts give 100 000.
+    for n in 1..=2u32 {
+        std::fs::write(
+            folder.join(format!("part-{n:02}/markers.jsonl")),
+            line.repeat(60_000),
+        )
+        .unwrap();
+    }
+    edit(&folder, |j| {
+        j["parts"].as_array_mut().unwrap().truncate(2);
+    });
+    assert_eq!(
+        read(&sessions, "many-markers").unwrap().markers.len(),
+        100_000
+    );
+}

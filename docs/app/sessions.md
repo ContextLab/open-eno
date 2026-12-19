@@ -34,7 +34,7 @@ There is always a `part-01`. A session whose link was never lost has only that p
 |`planned_s`|the planned length in seconds, if one was set|
 |`actual_s`|the length in seconds on the session timeline, gaps included; `null` until the session has ended|
 |`finished`|`true` once the session has ended and its files are closed|
-|`ended_by`|`user`, `planned_length` or `source_ended`; `null` until the session has ended|
+|`ended_by`|`user`, `planned_length`, `source_ended`, `limit` (the session reached the most the app keeps of one session) or `quit` (the app was quit or its window closed); `null` until the session has ended|
 |`app_version`, `library_version`|the versions that wrote the session|
 |`model`|the name of the head model of the area values|
 |`measure`|which measure the screens showed first: `app` or `own`|
@@ -46,6 +46,8 @@ There is always a `part-01`. A session whose link was never lost has only that p
 |`scores`|the app-style scores (below); `null` until the session has ended|
 |`parts`|one entry for each part (below)|
 |`tasks`|one entry for each task stretch (below)|
+|`save_error`|the first thing that went wrong while saving, as a sentence; `null` when nothing did|
+|`note`|something else to know, as a sentence (the session ended at a limit, the analysis stopped for a stretch); `null` when there is nothing|
 
 No path appears in `session.json`: parts are named by their folder inside the session folder.
 
@@ -62,6 +64,8 @@ No path appears in `session.json`: parts are named by their folder inside the se
 |`samples`|sample positions in the part, lost ones counted; `null` while the part is open|
 |`lost`|samples lost in the part; `null` while the part is open|
 |`unused_rows_at_end`|rows at the end of the part that the analysis held back and did not use|
+|`recorded`|false when the part's recording could not be started: the part then has no folder, and its lines are in `metrics.jsonl` all the same|
+|`jumps`|places inside the part from which its samples lie further on on the session timeline (below); empty in most parts|
 
 ### Tasks
 
@@ -76,7 +80,9 @@ A task stretch is a stretch of the session with one label. A session always has 
 
 ### Positions
 
-The session timeline counts sample positions from the session's first sample, at 250 a second. Position `p` lies in the last part whose `first_session_sample` is at most `p`, at sample `p − first_session_sample` of that part's recording. A position between two parts lies in a gap and has no sample.
+The session timeline counts sample positions from the session's first sample, at 250 a second. Sample `s` of a part lies at position `first_session_sample + s`, unless the part has jumps: then, from the last jump whose `sample` is at most `s`, it lies at that jump's `session_sample + (s − sample)`. A position between two parts, or skipped by a jump, lies in a gap and has no sample.
+
+A jump is written when a link went silent for longer than the packet counter can express and then carried on: the recording's sample numbers run on, and the session's time moved by what the clock measured. Each jump has `sample`, `session_sample` and `baseline_end_s` (the second at which the baseline begun at the jump closed, if it did).
 
 Line `n` of the analysis covers the positions `(n − 1) × 250` to `n × 250 − 1`.
 
@@ -134,21 +140,42 @@ When the link is lost the session waits. When the link comes back a new part beg
 
 - A gap of at most 65,535 samples (262.14 seconds) keeps the baseline. The seconds of the gap have lines without a reading.
 - A longer gap, or one of unknown length, starts a new part with a new baseline (`new_baseline` true). The part begins at the next whole second of the timeline. The seconds of the gap have no lines and are counted in `gap_without_lines`.
-- The headset numbers its packets with a counter that repeats after 65,536 samples. A gap inside one link that is longer than the counter can express is caught by the clock: when the clock says at least 131.072 seconds more than the counter accounts for, the gap is treated as a long gap. No new part begins, since the link was not lost.
+- The headset numbers its packets with a counter that repeats after 65,536 samples. A gap inside one link that is longer than the counter can express is caught by the clock: when the clock says at least 131.072 seconds more than the counter and the samples that arrived with it account for, the gap is treated as a long gap. No new part begins, since the link was not lost; the part gets a jump (see Positions) and a new baseline begins.
 
 The analysis works on whole seconds and holds back rows until it has a whole chunk in place. Rows it still held when a part ended are not used; their number is `unused_rows_at_end`.
 
-If a part's recording cannot be started or closed, the session goes on and says so; the session is then not saved whole.
+If a part's recording cannot be started or closed, the session goes on and says so; the session is then not saved whole. A part whose recording could not be started has `recorded` false and no folder, and the Log lists the session with what it has.
 
-## An unfinished session
+A planned length also ends a session that is waiting for its link.
 
-If the app quits or crashes during a session, the folder stays as it was at that moment:
+## What a session can hold
+
+The app ends a session, with `ended_by` `limit` and a sentence in `note`, when it has 86,400 lines (the seconds of 24 hours of signal) or its timeline reaches 7 days less one hour. A session holds at most 1000 parts (the link that would begin part 1001 ends the session) and at most 1000 task stretches and 100,000 markers (one more is refused with a sentence). These are the limits within which the Log reads a session, so the app writes no session its own Log refuses.
+
+## Quitting, crashes and power loss
+
+Quitting the app or closing its window ends a running session as ending it by hand does, with `ended_by` `quit`. The app waits at most 10 seconds for the session's files; if they are not written by then, the folder is left as an unfinished session.
+
+If the app crashes or is killed during a session, the folder stays as it was at that moment:
 
 - `session.json` has `finished` false, and `actual_s`, `ended_by`, `seconds` and `scores` are `null`. The last task stretch has no `end`.
 - `metrics.jsonl` holds the lines written so far. Its last line may be cut short.
 - The open part is a recording that was not closed. It still reads, with `finished` false in its `meta.json`.
 
 The Log lists such a session as unfinished, with its length and counts taken from the lines that are there.
+
+What the app asks the system to put on the disk, and so what is there after the power fails (this was not tested by cutting the power):
+
+- `session.json` is written under another name, put on the disk, and renamed over the old file; then the rename is put on the disk. After a power loss it is the version of the last change that was written (the start, a task switch, the close of a baseline, a lost or a new link, a jump, the first save error, the end), never a part of one.
+- `metrics.jsonl` is put on the disk every 10 lines and at the end of the session. Up to the last 10 lines can be missing, and the last line there may be cut short.
+- The files of a part's recording are written by the library, which does not ask for them to be put on the disk; the app asks once the part is closed (the link was lost or the session ended). Of a part that was open, what is on the disk is whatever the system had written by itself.
+
+## When saving fails
+
+The first thing that goes wrong while saving is said in the `session` event at once (`save_error`), written into `session.json`, and shown in the Log. The session itself goes on.
+
+- A line that cannot be written whole (a full disk) is taken off the file again, and no more lines are written: `metrics.jsonl` ends with its last whole line.
+- If the session folder is removed, moved or replaced during the session, this is noticed at the next line.
 
 ## The Log and the CSV
 
@@ -195,8 +222,9 @@ Session folders are passed from person to person, so the Log treats a session fo
 - each line must be exactly a line of the analysis: a line with a key the analysis does not write, at any depth, is refused. Only a last line that was cut short is forgiven;
 - the seconds of the lines must rise from line to line;
 - `session.json`, a part's `meta.json` and its `markers.jsonl` are at most 4 MB each;
-- at most 1000 tasks and 1000 parts;
-- a part's folder must be named as the app names it (`part-01` for the first, and so on);
+- at most 1000 tasks and 1000 parts, at most 1000 jumps in a part, and every jump in order and within 7 days;
+- of the recordings of one session, all parts together, at most 16 MB of `meta.json` and `markers.jsonl` files and at most 100,000 markers are read;
+- a part's folder must be named as the app names it (`part-01` for the first, and so on); for a part with `recorded` false nothing is looked for under that name;
 - the session folder, its part folders and the files read in them must be real folders and files, not links.
 
 The CSV is never written through a link: if something that is not a plain file has the name chosen for it, nothing is written.
@@ -206,7 +234,7 @@ The CSV is never written through a link: if something that is not a plain file h
 A recording folder, or a session folder (its `part-01` is played), can be opened for viewing. The folder is chosen with the system's folder chooser and is checked before anything in it is played:
 
 - it must be a real folder, and `raw.bin`, `meta.json`, `markers.jsonl` and `clock.jsonl` in it must be plain files, not links;
-- a recording that is played is at most 24 hours long: `raw.bin` at most 432 MB and at most 21,600,000 sample positions, lost samples counted. The positions are counted from the bytes of `raw.bin` themselves, not taken from `meta.json`, and the count is held while playing too. The reader holds a whole recording in memory;
+- a recording that is played is at most 24 hours long: `raw.bin` at most 432 MB and at most 21,600,000 sample positions, lost samples counted. The positions are counted from the bytes of `raw.bin` themselves, not taken from `meta.json`, and the count is held while playing too. `raw.bin` is read once, whole, and what is played is the bytes that were checked: nothing is read from the folder afterwards. `clock.jsonl` is not read;
 - the counts in the `meta.json` of a closed recording must be exactly those its `raw.bin` decodes to. A recording that was never closed has no counts in its `meta.json`, and the decoded ones are used;
 - `meta.json` and `markers.jsonl` are at most 4 MB each, `clock.jsonl` at most 16 MB.
 
@@ -224,15 +252,44 @@ The app's window is a web page that asks the Rust side for things by command. Th
 |`use_default_sessions_folder`|nothing|sets the folder back to the default|
 |`open_replay`|a speed|the folder comes from the folder chooser and is checked as above|
 |`start_session`|kind, planned length, task label, whether to save, sound settings|a label is at most 60 characters with no control characters; the sound settings are stored as data|
-|`switch_task`|a label|as the task label|
-|`add_marker`|a text|as the task label|
+|`switch_task`|a label|as the task label; at most 1000 task stretches|
+|`add_marker`|a text|as the task label; at most 100,000 markers|
 |`end_session`|nothing||
 |`list_sessions`|nothing|reads the sessions folder by the limits above|
 |`read_session`|an id|the id must be the plain name of one folder in the sessions folder; that folder is read by the limits above|
 |`export_csv`|nothing|the file's place comes from the system's save panel|
 |`reveal`|an id, or nothing for the sessions folder|as `read_session`'s id; only a real folder inside the sessions folder is shown in the Finder|
 
-The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`.
+The commands as the page calls them, with their arguments:
+
+```text
+load_settings()
+save_settings({ settings })
+choose_sessions_folder()
+use_default_sessions_folder()
+open_replay({ speed })                 speed may be left out (1)
+start_session({ args })                args: kind, planned_s, task, save, sound
+switch_task({ label })
+add_marker({ text })
+end_session()
+list_sessions()
+read_session({ id })
+export_csv()
+reveal({ id })                         id null: the sessions folder
+```
+
+A self-test run of the app (started by the tests with a folder of its own) has six more commands, which a normal run does not register. They take no path from the page either: the recordings to play are named in the run's scenario file.
+
+```text
+selftest_scenario()
+selftest_source()
+selftest_open_replay()
+selftest_export_csv({ name })          a plain .csv name, written into the run's folder
+selftest_switch_task_at({ label, second })
+selftest_quit({ how })                 how: "exit" or "close"
+```
+
+The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`. The `session` event and the summary a session ends with carry `save_error` and `note` as `session.json` does.
 
 ## Reading a session folder
 

@@ -32,6 +32,8 @@ fn main() {
     } else {
         builder.invoke_handler(open_eno_app::commands::alone())
     };
+    // Ends a running session when the app quits or its window is closed.
+    let builder = builder.plugin(open_eno_app::commands::quit_plugin());
     builder
         .setup(move |app| {
             let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()))

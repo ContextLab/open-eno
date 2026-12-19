@@ -2,7 +2,7 @@
 // it received. The backend plays recordings as the link; the scenario file names them.
 //
 // One check is registered, named after the scenario's `name`:
-// session, order, replay, crash or log.
+// session, order, replay, crash, quit or log.
 
 import { expect, invoke, listen, register } from "./run.js";
 
@@ -81,9 +81,6 @@ async function session() {
   await seen.previewed;
   if (scenario.switch_at) {
     seen.onSecond = (second) => {
-      if (second === scenario.switch_at) {
-        invoke("switch_task", { label: "read" }).catch((e) => seen.errors.push(`switch_task: ${e}`));
-      }
       if (second === scenario.switch_at + 10) {
         invoke("add_marker", { text: "door" }).catch((e) => seen.errors.push(`add_marker: ${e}`));
       }
@@ -91,6 +88,11 @@ async function session() {
   }
   seen.asked = true;
   const started = await invoke("start_session", { args: scenario.args });
+  if (scenario.switch_at) {
+    // The backend makes the switch when the session reaches that second, so the stretch
+    // begins where the session is and not where a call from the page happens to arrive.
+    await invoke("selftest_switch_task_at", { label: "read", second: scenario.switch_at });
+  }
   await seen.ended;
   const list = await invoke("list_sessions");
   const detail = list.sessions.length ? await invoke("read_session", { id: list.sessions[0].id }) : null;
@@ -165,6 +167,11 @@ async function replay() {
   const opened = await invoke("selftest_open_replay");
   seen.asked = true;
   const started = await invoke("start_session", { args: scenario.args });
+  if (scenario.switch_at) {
+    // The backend makes the switch when the session reaches that second, so the stretch
+    // begins where the session is and not where a call from the page happens to arrive.
+    await invoke("selftest_switch_task_at", { label: "read", second: scenario.switch_at });
+  }
   await seen.ended;
   const list = await invoke("list_sessions");
   return {
@@ -185,12 +192,23 @@ async function crash() {
   await new Promise(() => {});
 }
 
+async function quit() {
+  const seen = await watch();
+  await source();
+  seen.onSecond = (second) => {
+    if (second === scenario.quit_at) invoke("selftest_quit", { how: scenario.how });
+  };
+  await invoke("start_session", { args: scenario.args });
+  // Never reports: the app quits while the session runs.
+  await new Promise(() => {});
+}
+
 async function log() {
   const list = await invoke("list_sessions");
   const detail = list.sessions.length ? await invoke("read_session", { id: list.sessions[0].id }) : null;
   return { list, detail };
 }
 
-const checks = { session, order, replay, crash, log };
+const checks = { session, order, replay, crash, quit, log };
 expect(scenario.name in checks, `no scenario named ${scenario.name}`);
 register(scenario.name, checks[scenario.name], LIMIT_MS);

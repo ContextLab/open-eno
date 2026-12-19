@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use open_eno::analysis::pipeline::Config;
 use open_eno::analysis::state::SessionKind;
 use open_eno::replay::read_recording;
-use open_eno_app::engine::{Event, LinkState, Phase, NOT_CONNECTED};
-use open_eno_app::session_files::{EndedBy, SampleRef, StateSeconds};
+use open_eno_app::engine::{Event, LinkState, Phase, NOT_PLAYING};
+use open_eno_app::log::scan;
+use open_eno_app::session_files::{EndedBy, Jump, Limits, SampleRef, StateSeconds};
 use open_eno_app::summary::by_task;
 use serde_json::Value;
 use support::session::{
-    args, args_with_task, assert_own_state, link, link_at, names, run, stepped_dir,
+    args, args_with_task, assert_own_state, link, link_at, names, run, run_within, stepped_dir,
     two_part_direct, two_parts,
 };
 use support::{direct, fixture, packets, recording, signals, TempDir};
@@ -334,7 +335,36 @@ fn a_long_gap_by_the_clock_inside_one_link() {
     // The recording carries on with its own sample numbers.
     let part = read_recording(&s.folder().join("part-01")).unwrap();
     assert_eq!(part.meta.samples, 40000);
-    assert_eq!(s.session_file().parts[0].baseline_end_s, Some(60));
+    let file = s.session_file();
+    assert_eq!(file.parts[0].baseline_end_s, Some(60));
+    // The session file says where the part's samples lie on the session timeline from the
+    // gap on: the first sample after it is the first sample of the first second after it.
+    let after = (120 + gap) * 250;
+    assert_eq!(
+        file.parts[0].jumps,
+        [Jump {
+            sample: 30000,
+            session_sample: after,
+            baseline_end_s: None
+        }]
+    );
+    assert_eq!(file.parts[0].session_sample(29999), 29999);
+    assert_eq!(file.parts[0].session_sample(30000), after);
+    assert_eq!(
+        file.parts[0].session_sample(40000) as f64 / 250.0,
+        summary.actual_s
+    );
+    // Every line after the gap holds the second its samples map to.
+    for (n, line) in lines[120..].iter().enumerate() {
+        let last_sample = 30000 + (n as u64 + 1) * 250;
+        assert_eq!(
+            file.parts[0].session_sample(last_sample) / 250,
+            line["second"].as_u64().unwrap()
+        );
+    }
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.sessions[0].actual_s, summary.actual_s);
 }
 
 /// One start-up packet, as a link begins with: the decoder then takes the next ordinary
@@ -406,14 +436,15 @@ fn commands_while_the_link_is_lost() {
         "lost link",
         |e| matches!(e, Event::Link(l) if l.state == LinkState::Lost),
     );
-    assert_eq!(s.engine.add_marker("x".into()).unwrap_err(), NOT_CONNECTED);
+    // The source is a replay: the sentence does not speak of a headset.
+    assert_eq!(s.engine.add_marker("x".into()).unwrap_err(), NOT_PLAYING);
     assert_eq!(
         s.engine.switch_task(Some("y".into())).unwrap_err(),
-        NOT_CONNECTED
+        NOT_PLAYING
     );
     assert_eq!(
-        NOT_CONNECTED,
-        "The headset is not connected. Try again when the signal is back."
+        NOT_PLAYING,
+        "The replay is between two parts. Try again when it goes on."
     );
     assert!(s.engine.is_running());
     let summary = s.engine.end().unwrap();
@@ -551,4 +582,102 @@ fn a_part_whose_recording_cannot_start_is_said_and_the_session_goes_on() {
     assert_eq!(std::fs::read_to_string(&taken).unwrap(), "not a folder");
     let last = s.events.sessions().last().unwrap().save_error.clone();
     assert_eq!(last.as_deref(), Some(why.as_str()));
+    // The session file says the part has no recording, and the Log lists the session with
+    // what it has.
+    assert!(file.parts[0].recorded && !file.parts[1].recorded);
+    assert_eq!(file.save_error.as_deref(), Some(why.as_str()));
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.sessions.len(), 1);
+    let entry = &found.sessions[0];
+    assert_eq!((entry.parts, entry.actual_s), (2, 330.0));
+    assert_eq!(entry.seconds, summary.seconds);
+    assert_eq!(entry.save_error.as_deref(), Some(why.as_str()));
+    let whole = open_eno_app::log::read(&dir.join("sessions"), &entry.id).unwrap();
+    assert_eq!(whole.metrics.len(), 330);
+    assert!(whole.markers.iter().all(|m| m.part == 1));
+}
+
+#[test]
+fn a_link_that_never_gets_a_recording_still_leaves_a_session_the_log_lists() {
+    let dir = TempDir::new("reconnect-no-folder");
+    let mut s = run(
+        two_parts(&dir, 200.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+    );
+    s.events.wait_for(
+        "lost link",
+        |e| matches!(e, Event::Link(l) if l.state == LinkState::Lost),
+    );
+    // The session folder cannot take a new part: the recording of the next link fails as
+    // it does when the link drops before the recording begins, and no folder is made.
+    let folder = s.folder();
+    let mut closed = std::fs::metadata(&folder).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut closed, 0o555);
+    std::fs::set_permissions(&folder, closed.clone()).unwrap();
+    s.events.wait_for(
+        "second link",
+        |e| matches!(e, Event::Link(l) if l.state == LinkState::Connected && l.part == 2),
+    );
+    std::os::unix::fs::PermissionsExt::set_mode(&mut closed, 0o755);
+    std::fs::set_permissions(&folder, closed).unwrap();
+    let summary = s.engine.wait();
+    s.events.rest();
+    assert!(summary.save_error.is_some());
+    assert!(!folder.join("part-02").exists());
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.sessions.len(), 1);
+    assert_eq!(found.sessions[0].parts, 2);
+    assert!(!s.session_file().parts[1].recorded);
+}
+
+#[test]
+fn the_planned_length_ends_a_session_that_is_waiting_for_its_link() {
+    let dir = TempDir::new("reconnect-planned");
+    let mut planned = args(SessionKind::Focus);
+    planned.planned_s = Some(150);
+    // The link is lost at second 120 and the next one is 600 s away: the planned 150 s
+    // pass while there is no link.
+    let began = std::time::Instant::now();
+    let mut s = run(two_parts(&dir, 600.0), planned, &dir.join("sessions"));
+    let summary = s.engine.wait();
+    let took = began.elapsed().as_secs_f64();
+    s.events.rest();
+    assert_eq!(summary.ended_by, EndedBy::PlannedLength);
+    assert_eq!(summary.parts, 1);
+    assert_eq!(summary.actual_s, 120.0);
+    // At speed 50: 150 s are 3 s, the next link would have come after 14.4 s.
+    assert!((3.0..8.0).contains(&took), "{took}");
+    assert!(s.session_file().finished);
+}
+
+#[test]
+fn a_session_stops_at_the_most_parts_and_the_log_lists_it() {
+    let dir = TempDir::new("reconnect-most-parts");
+    let limits = Limits {
+        parts: 1,
+        ..Limits::default()
+    };
+    let mut s = run_within(
+        two_parts(&dir, 30.0),
+        args(SessionKind::Focus),
+        &dir.join("sessions"),
+        limits,
+    );
+    let summary = s.engine.wait();
+    s.events.rest();
+    assert_eq!(summary.ended_by, EndedBy::Limit);
+    assert_eq!(summary.parts, 1);
+    assert_eq!(
+        summary.note.as_deref(),
+        Some("The session was ended: it had the most parts a session can hold (1).")
+    );
+    let file = s.session_file();
+    assert!(file.finished);
+    assert_eq!(file.note, summary.note);
+    let found = scan(&dir.join("sessions")).unwrap();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.sessions[0].note, summary.note);
 }

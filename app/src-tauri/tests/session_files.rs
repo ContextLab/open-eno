@@ -103,6 +103,8 @@ fn example() -> SessionFile {
             samples: None,
             lost: None,
             unused_rows_at_end: 0,
+            recorded: true,
+            jumps: Vec::new(),
         }],
         tasks: vec![TaskStretch {
             label: Some("write".into()),
@@ -111,6 +113,8 @@ fn example() -> SessionFile {
             end: None,
             end_s: None,
         }],
+        save_error: None,
+        note: None,
     }
 }
 
@@ -311,6 +315,22 @@ fn settings_are_checked_and_kept() {
     assert_eq!(old.measure, Measure::App);
     assert_eq!(old.ui, serde_json::json!({}));
     assert_eq!((old.mains_hz, old.baseline_s), (50, 120));
+
+    // A file edited by hand to what `save` refuses is not used: the defaults are.
+    for (key, value) in [
+        ("baseline_s", "100000"),
+        ("baseline_s", "0"),
+        ("mains_hz", "55"),
+    ] {
+        let mut edited = serde_json::to_value(&wanted).unwrap();
+        edited[key] = serde_json::from_str(value).unwrap();
+        std::fs::write(&places.settings_file, edited.to_string()).unwrap();
+        assert_eq!(
+            settings::load(&places),
+            Settings::default(),
+            "{key} {value}"
+        );
+    }
 
     // A file that cannot be read as settings gives the default.
     std::fs::write(&places.settings_file, "not json").unwrap();

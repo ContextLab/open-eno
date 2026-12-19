@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use open_eno::headset::Wait;
 use open_eno_app::commands::recording_to_play;
 use open_eno_app::source::{
-    check_recording, Next, ReplaySpec, Source, MAX_CLOCK_FILE, MAX_RAW_FILE, MAX_REPLAY_SAMPLES,
-    MAX_SMALL_RECORDING_FILE,
+    check_recording, Next, ReplaySpec, ReplayTransport, Source, MAX_CLOCK_FILE, MAX_RAW_FILE,
+    MAX_REPLAY_SAMPLES, MAX_SMALL_RECORDING_FILE,
 };
 use serde_json::Value;
 use support::{fixture, packets, recording, signals, TempDir};
@@ -74,8 +74,9 @@ fn what_is_not_a_recording_folder_is_refused() {
     let raw = dir.join("capture.bin");
     std::fs::write(&raw, fixture("start_6s.bin")).unwrap();
     let why = refused(&dir, &raw);
+    // Said to a person using the app: no developer's example is named.
     assert!(
-        why.contains("capture.bin") && why.contains("examples/bin_to_recording.rs"),
+        why == "capture.bin is a file, not a recording folder." && !why.contains("examples"),
         "{why}"
     );
     let why = refused(&dir, &dir.join("nothing-here"));
@@ -267,8 +268,26 @@ fn a_closed_recording_whose_metadata_disagrees_with_its_bytes_is_refused() {
     );
 }
 
+/// What a link gives until it ends: the last position it reached and why it ended.
+fn play(headset: &open_eno::headset::Headset) -> (u64, String) {
+    let mut stream = headset.stream(100_000);
+    let began = std::time::Instant::now();
+    let reason = loop {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "no end"
+        );
+        match stream.next_timeout(std::time::Duration::from_millis(200)) {
+            Wait::Item(Ok(_)) | Wait::TimedOut => {}
+            Wait::Item(Err(e)) => break e.to_string(),
+            Wait::End => break "the stream ended".to_string(),
+        }
+    };
+    (headset.sample_index(), reason)
+}
+
 #[test]
-fn a_recording_changed_after_it_was_checked_still_ends_at_the_limit() {
+fn a_recording_changed_after_it_was_checked_is_played_as_it_was_checked() {
     let dir = TempDir::new("open-changed");
     let folder = dir.join("changed");
     let mut bytes = start_up_packet();
@@ -281,34 +300,37 @@ fn a_recording_changed_after_it_was_checked_still_ends_at_the_limit() {
         as_link: true,
     })
     .unwrap();
-    // The check has passed. Now the bytes become ones that decode to far more than 24
-    // hours: 2000 packets, 131 million positions.
+    // The check has passed. Now the bytes on the disk become ones that decode to far more
+    // than 24 hours, and then the folder goes altogether.
     std::fs::write(folder.join("raw.bin"), jumping(2000)).unwrap();
     let Next::Link(link) = source.next() else {
         panic!("no link");
     };
-    let mut stream = link.headset.stream(100_000);
-    let began = std::time::Instant::now();
-    let mut end = 0u64;
-    let reason = loop {
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(30),
-            "no end"
-        );
-        match stream.next_timeout(std::time::Duration::from_millis(200)) {
-            Wait::Item(Ok(chunk)) => end = chunk.first_sample + chunk.data.len() as u64,
-            Wait::Item(Err(e)) => break e.to_string(),
-            Wait::End => break "the stream ended".to_string(),
-            Wait::TimedOut => {}
-        }
+    std::fs::remove_dir_all(&folder).unwrap();
+    // The link plays what was checked: the 1000 samples, to their end. Nothing is read
+    // from the folder after the check.
+    let (reached, reason) = play(&link.headset);
+    assert_eq!(reached, 1000);
+    assert!(reason.contains("the recording ended"), "{reason}");
+    let _ = link.headset.close();
+    // And the same source again, from the same bytes.
+    let mut again = source.again();
+    let Next::Link(link) = again.next() else {
+        panic!("no link");
     };
+    assert_eq!(play(&link.headset).0, 1000);
+    let _ = link.headset.close();
+}
+
+#[test]
+fn a_replayed_link_ends_at_the_limit_whatever_bytes_it_is_given() {
+    // Bytes that never went through the check: 2000 packets, 131 million positions.
+    let transport = ReplayTransport::from_bytes("unchecked", jumping(2000).into(), 100.0).unwrap();
+    let headset = open_eno::headset::Headset::start(Box::new(transport)).unwrap();
+    let (reached, reason) = play(&headset);
     assert!(reason.contains("24 hours"), "{reason}");
-    // The link gave no position past the limit and was cut at the last packet within it:
-    // the next would have been 65 536 positions on. (The chunks end a little earlier: the
-    // last few samples had not filled a chunk when the link ended.)
-    assert!(end <= MAX_REPLAY_SAMPLES, "{end}");
-    let reached = link.headset.sample_index();
+    // Cut at the last packet within the limit: the next would have been 65 536 positions on.
     assert_eq!(reached, 329 * 65_536 + 1);
     assert!(reached <= MAX_REPLAY_SAMPLES && reached + 65_536 > MAX_REPLAY_SAMPLES);
-    let _ = link.headset.close();
+    let _ = headset.close();
 }
