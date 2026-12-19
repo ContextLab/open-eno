@@ -433,6 +433,10 @@ pub struct Source {
     next_part: usize,
     /// When `next` was first asked after the last link was given.
     asked_since: Option<Instant>,
+    /// The host time the source's clock is taken to have begun at, when one was set
+    /// ([`Source::beginning_at`]): links then begin at that time plus the source's clock,
+    /// and not at the time of the computer's clock.
+    began_at: Option<f64>,
 }
 
 fn now_unix() -> f64 {
@@ -480,7 +484,15 @@ impl Source {
             began: Instant::now(),
             next_part: 0,
             asked_since: None,
+            began_at: None,
         })
+    }
+
+    /// The same source with its links placed in time from `unix` on: a link begins at
+    /// `unix` plus the source's clock. For tests that need sessions on known days.
+    pub fn beginning_at(mut self, unix: f64) -> Source {
+        self.began_at = Some(unix);
+        self
     }
 
     /// The next link. The first call starts a headset on part 1. After a link, calls give
@@ -506,7 +518,10 @@ impl Source {
             Ok(transport) => transport,
             Err(why) => return Next::Wait(why),
         };
-        let began_unix = now_unix();
+        let began_unix = match self.began_at {
+            Some(unix) => unix + self.now_s(),
+            None => now_unix(),
+        };
         match Headset::start(Box::new(transport)) {
             Ok(headset) => Next::Link(Link {
                 headset,
@@ -536,6 +551,7 @@ impl Source {
             began: Instant::now(),
             next_part: 0,
             asked_since: None,
+            began_at: self.began_at,
         }
     }
 

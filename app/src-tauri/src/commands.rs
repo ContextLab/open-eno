@@ -304,14 +304,83 @@ fn in_use(app: &AppHandle) -> Result<(Settings, PathBuf), String> {
     Ok((settings, sessions))
 }
 
-/// A sink that sends every event to the page under the event's name.
+/// The newest of what the page is sent, kept so that a page that missed events (a hidden
+/// page can be held back whole for minutes) can ask where things stand. Its lock is taken
+/// only to put one value in or to copy them out, never together with the hub's.
+#[derive(Default)]
+struct Latest {
+    source: Option<ReplayInfo>,
+    link: Option<Value>,
+    contact: Option<Value>,
+    metrics: Option<Value>,
+    session: Option<Value>,
+}
+
+static LATEST: Mutex<Latest> = Mutex::new(Latest {
+    source: None,
+    link: None,
+    contact: None,
+    metrics: None,
+    session: None,
+});
+
+fn latest() -> MutexGuard<'static, Latest> {
+    LATEST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Where things stand: what [`current_state`] answers.
+#[derive(Debug, Clone, Serialize)]
+pub struct CurrentState {
+    /// The recording that is open, as `open_replay` described it.
+    pub source: Option<ReplayInfo>,
+    /// The payload of the last `link` event.
+    pub link: Option<Value>,
+    /// The payload of the last `contact` event.
+    pub contact: Option<Value>,
+    /// The last `metrics` line of the running or last session.
+    pub metrics: Option<Value>,
+    /// The payload of the last `session` event.
+    pub session: Option<Value>,
+}
+
+/// A sink that sends every event to the page under the event's name, and keeps the newest
+/// of each kind but the traces for [`current_state`].
 fn sink(app: &AppHandle) -> Sink {
     let app = app.clone();
     Box::new(move |event| {
-        if !QUITTING.load(Ordering::SeqCst) {
-            let _ = app.emit(event.name(), event.payload());
+        if QUITTING.load(Ordering::SeqCst) {
+            return;
         }
+        let payload = event.payload();
+        {
+            let mut latest = latest();
+            match &event {
+                Event::Link(_) => latest.link = Some(payload.clone()),
+                Event::Contact(_) => latest.contact = Some(payload.clone()),
+                Event::Metrics(_) => latest.metrics = Some(payload.clone()),
+                Event::Session(_) => latest.session = Some(payload.clone()),
+                Event::Trace(_) => {}
+            }
+        }
+        let _ = app.emit(event.name(), payload);
     })
+}
+
+/// Where things stand now: the open recording, and the newest `link`, `contact`, `metrics`
+/// and `session` payloads. The page asks when it loads and when it becomes visible again,
+/// since it may have missed events. No path is in the answer.
+#[tauri::command]
+pub fn current_state() -> CurrentState {
+    let latest = latest();
+    CurrentState {
+        source: latest.source.clone(),
+        link: latest.link.clone(),
+        contact: latest.contact.clone(),
+        metrics: latest.metrics.clone(),
+        session: latest.session.clone(),
+    }
 }
 
 fn mains(settings: &Settings) -> Mains {
@@ -401,6 +470,7 @@ fn open(app: &AppHandle, name: String, mut source: Source) -> Result<ReplayInfo,
         hub.source = Some(source);
         hub.preview.replace(preview)
     };
+    latest().source = Some(info.clone());
     if let Some(old) = old {
         old.end();
     }
@@ -505,6 +575,12 @@ pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, 
         hub.starting = true;
         (source, hub.preview.take())
     };
+    // What is kept of a session before this one is not this session's.
+    {
+        let mut latest = latest();
+        latest.metrics = None;
+        latest.session = None;
+    }
     let started = (|| {
         if let Some(preview) = preview {
             preview.end();
@@ -637,7 +713,8 @@ pub fn selftest_scenario() -> Result<Value, String> {
     scenario()
 }
 
-/// In a self-test run: the recordings the scenario names (`parts`, `speed`, `gap_s`), played
+/// In a self-test run: the recordings the scenario names (`parts`, `speed`, `gap_s`, and
+/// `began_unix` to place the session in time), played
 /// as the link, so that a session on them may be saved. The page passes no path: with
 /// `which` it names one entry of the scenario's `sources` object (each with the same three
 /// fields), and a name that is not there is refused.
@@ -663,7 +740,13 @@ pub fn selftest_source(app: AppHandle, which: Option<String>) -> Result<ReplayIn
         gap_s: entry["gap_s"].as_f64().unwrap_or(0.0),
         as_link: true,
     };
-    open(&app, name, Source::replay(spec)?)
+    let source = Source::replay(spec)?;
+    // A scenario can place its sessions in time, for checks of days and weeks.
+    let source = match entry["began_unix"].as_f64() {
+        Some(unix) => source.beginning_at(unix),
+        None => source,
+    };
+    open(&app, name, source)
 }
 
 /// In a self-test run: what `open_replay` does once the person has chosen a folder, with
@@ -754,7 +837,7 @@ const SELFTEST_ONLY: [&str; 6] = [
     "selftest_switch_task_at",
 ];
 /// The names of the session commands.
-const OWN: [&str; 13] = [
+const OWN: [&str; 14] = [
     "load_settings",
     "save_settings",
     "choose_sessions_folder",
@@ -768,6 +851,7 @@ const OWN: [&str; 13] = [
     "read_session",
     "export_csv",
     "reveal",
+    "current_state",
 ];
 
 /// The handler of the session commands: what a normal run registers.
@@ -785,7 +869,8 @@ pub fn alone() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         list_sessions,
         read_session,
         export_csv,
-        reveal
+        reveal,
+        current_state
     ]
 }
 
@@ -808,6 +893,7 @@ pub fn beside(
         read_session,
         export_csv,
         reveal,
+        current_state,
         selftest_source,
         selftest_scenario,
         selftest_open_replay,

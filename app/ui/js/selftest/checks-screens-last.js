@@ -1,0 +1,137 @@
+// Run last in the front run, when every screen exists: each screen and dialog reached and
+// used with the keyboard alone, and on each the contrast, the wording, the names of the
+// controls and what Tab reaches.
+import { WORDS } from "../wording.js";
+import { contrastAudit, controlsWithoutName, motionAudit, showing, tabAudit, textAudit, textMatching } from "./audit.js";
+import { app, el, press, setReplay, sessionEnded, tabTo, until, untilSecond } from "./drive.js";
+import { expect, invoke, register, sleep } from "./run.js";
+
+const CAUTION = "They are not a measurement of how calm or focused you were";
+
+register(
+  "shell",
+  async () => {
+    const a = app();
+    await a.ready;
+    const info = {
+      screens_reached_by_keyboard: [],
+      dialogs_reached_by_keyboard: [],
+      contrast: {},
+      audits: {},
+      controls_without_a_name: [],
+      controls_tab_cannot_reach: [],
+      text_not_from_wording_file: [],
+      left_or_right_in_text: [],
+      first_minute_in_text: [],
+      caution_sentence_on_a_screen: false,
+    };
+    let headingFocused = true;
+    let ringVisible = true;
+    const list = await invoke("list_sessions");
+    const fromData = () => {
+      const s = a.state.session;
+      return [
+        ...list.sessions.flatMap((entry) => [entry.id, ...entry.tasks.map((t) => t.label)]),
+        ...list.skipped.flatMap((entry) => [entry.folder, entry.reason]),
+        a.state.source?.name,
+        s?.id,
+        s?.folder_name,
+        ...(s?.stretches ?? []).map((t) => t.label),
+        ...(a.state.ui.task_labels ?? []),
+        a.frame.alertText(),
+        a.state.link?.reason,
+        "open-eno-work-log.csv",
+      ];
+    };
+    const audit = async (name, isDialog = false) => {
+      const root = showing();
+      const contrast = contrastAudit(root);
+      const tab = await tabAudit(root);
+      if (!isDialog) info.contrast[name] = contrast;
+      info.audits[name] = { contrast, tab };
+      info.controls_without_a_name.push(...controlsWithoutName(root).map((c) => `${name}: ${c}`));
+      info.controls_tab_cannot_reach.push(...tab.missed.map((c) => `${name}: ${c}`));
+      info.text_not_from_wording_file.push(...textAudit(root, fromData()).map((t) => `${name}: ${t}`));
+      info.left_or_right_in_text.push(...textMatching(/\b(left|right)\b/i, root).map((t) => `${name}: ${t}`));
+      info.first_minute_in_text.push(...textMatching(/first minute|first 60/i, root).map((t) => `${name}: ${t}`));
+      if (textMatching(new RegExp(CAUTION), root).length) info.caution_sentence_on_a_screen = true;
+      if (tab.controls > 0 && !tab.ring_visible) ringVisible = false;
+    };
+    const arrive = async (screen) => {
+      await until(() => a.screen() === screen, 20000, `the ${screen} screen`);
+      await sleep(150);
+      if (document.activeElement?.dataset?.role !== "heading") headingFocused = false;
+      info.screens_reached_by_keyboard.push(screen);
+    };
+    const use = async (role) => {
+      expect(await tabTo(role), `Tab never reached ${role}`, info);
+      await press("space");
+    };
+    const dialog = async (opener, name) => {
+      await use(opener);
+      await until(() => a.dialog() === name, 5000, `the ${name} dialog`);
+      await sleep(150);
+      info.dialogs_reached_by_keyboard.push(name);
+      await audit(name, true);
+      await press("escape");
+      await until(() => a.dialog() === null, 5000, `the ${name} dialog to close`);
+    };
+
+    // Start, with no source and then with a recording.
+    await a.saveSettings({ measure: "app" });
+    await a.saveUi({ kind: "focus", planned_s: null, music: true, brain_view: true, volume: 0, replay_speed: 16 });
+    a.go("start");
+    await arrive("start");
+    setReplay("demo");
+    await use("open-recording");
+    await until(() => a.state.source?.name === "demo", 10000, "the recording to open");
+    await audit("start");
+    await dialog("open-settings", "settings");
+    await dialog("open-about", "about");
+
+    // A command the backend refuses is said in the alert line.
+    await a.call("read_session", { id: "../x" }).catch(() => {});
+    info.alert_after_refusal = a.frame.alertText();
+    info.rejected_command_sentence_in_alert = /saved session/.test(info.alert_after_refusal) && el("alert").getClientRects().length > 0;
+
+    await use("check-fit");
+    await arrive("fit");
+    await until(() => a.state.contact?.contact, 10000, "a contact reading").catch(() => {});
+    await audit("fit");
+    await use("fit-start");
+    await arrive("session");
+    await untilSecond(45, 60000);
+    await audit("session");
+    await dialog("sound-settings", "sound");
+    await use("end-session");
+    await arrive("summary");
+    await sessionEnded(20000);
+    await audit("summary");
+    await use("explore-network");
+    await arrive("network");
+    await audit("network");
+    await use("network-back");
+    await until(() => a.screen() === "summary", 10000, "the summary again");
+    await use("open-log");
+    await arrive("log");
+    await audit("log");
+
+    // Reduced motion: with the app still nothing has a transition that takes time.
+    const root = document.documentElement;
+    const before = root.dataset.still;
+    a.go("start");
+    root.dataset.still = "false";
+    const moving = motionAudit();
+    root.dataset.still = "true";
+    const still = motionAudit();
+    root.dataset.still = before;
+    info.motion = { moving, still, system_asks_for_less: matchMedia("(prefers-reduced-motion: reduce)").matches };
+    info.still_stops_transitions =
+      still.transitions === 0 && still.animations === 0 && (moving.transitions > 0 || info.motion.system_asks_for_less);
+    info.focus_on_heading_after_each_change = headingFocused;
+    info.focus_ring_visible = ringVisible;
+    info.words = Object.keys(WORDS).length;
+    return info;
+  },
+  420000,
+);

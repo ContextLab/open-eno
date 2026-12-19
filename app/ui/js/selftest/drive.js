@@ -98,3 +98,32 @@ export function webglWorks() {
   const gl = probe.getContext("webgl2") ?? probe.getContext("webgl");
   return gl !== null && !gl.isContextLost() && gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.HIGH_FLOAT) !== null;
 }
+
+let replayWhich = "demo";
+/** Which of the scenario's recordings the next "Open a recording" opens. */
+export const setReplay = (which) => (replayWhich = which);
+
+/**
+ * The commands that show a system panel, replaced for the run: the backend's self-test
+ * commands do what the real ones do once a person has chosen, with a recording the scenario
+ * names and a file in the run's own folder.
+ */
+export const ROUTES = {
+  open_replay: ({ speed }) => invoke("selftest_open_replay", { which: replayWhich, speed }),
+  export_csv: () => invoke("selftest_export_csv", { name: "open-eno-work-log.csv" }),
+};
+
+/** Open one of the scenario's sources as the link (a session on it may be saved). */
+export async function openLink(which) {
+  const info = await invoke("selftest_source", { which });
+  await app().refresh();
+  return info;
+}
+
+/** Wait until the running session has ended and its summary has arrived. */
+export const sessionEnded = (ms = 120000) =>
+  until(() => app().state.session && !app().state.session.live && app().state.session.ended_summary, ms, "the end of the session");
+
+/** Wait until the session has the line of `second`. */
+export const untilSecond = (second, ms = 120000) =>
+  until(() => (app().state.session?.second ?? 0) >= second, ms, `second ${second}`);

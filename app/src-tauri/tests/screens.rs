@@ -31,9 +31,17 @@ fn scenario() -> &'static PathBuf {
         let dir = fresh_target_dir("screens-recordings");
         let made = demo::write_all(&dir);
         let text = |p: &Path| p.to_str().unwrap().to_string();
-        let source = |parts: &[&Path], speed: f64, gap_s: f64| {
-            json!({ "parts": parts.iter().map(|p| text(p)).collect::<Vec<_>>(), "speed": speed, "gap_s": gap_s })
+        // Each source begins at its recording's own start time, so that the sessions fall
+        // on known days.
+        let source = |parts: &[&Path], speed: f64, gap_s: f64, began: f64| {
+            json!({
+                "parts": parts.iter().map(|p| text(p)).collect::<Vec<_>>(),
+                "speed": speed,
+                "gap_s": gap_s,
+                "began_unix": began,
+            })
         };
+        let (demo, late) = (demo::DEMO_START, demo::DEMO_LATE_START);
         let scenario = json!({
             "recordings": {
                 "demo": text(&made.demo),
@@ -41,13 +49,13 @@ fn scenario() -> &'static PathBuf {
                 "desk": text(&made.desk),
             },
             "sources": {
-                "demo1": source(&[&made.demo], 1.0, 0.0),
-                "demo16": source(&[&made.demo], 16.0, 0.0),
-                "demo20": source(&[&made.demo], 20.0, 0.0),
-                "demo50": source(&[&made.demo], 50.0, 0.0),
-                "demo_late20": source(&[&made.demo_late], 20.0, 0.0),
-                "desk20": source(&[&made.desk], 20.0, 0.0),
-                "demo_parts20": source(&[&made.demo_first, &made.demo_second], 20.0, 30.0),
+                "demo1": source(&[&made.demo], 1.0, 0.0, demo),
+                "demo16": source(&[&made.demo], 16.0, 0.0, demo + 1800.0),
+                "demo20": source(&[&made.demo], 20.0, 0.0, demo + 3600.0),
+                "demo50": source(&[&made.demo], 50.0, 0.0, demo),
+                "demo_late20": source(&[&made.demo_late], 20.0, 0.0, late),
+                "desk20": source(&[&made.desk], 20.0, 0.0, demo + 7200.0),
+                "demo_parts20": source(&[&made.demo_first, &made.demo_second], 20.0, 30.0, demo + 14_400.0),
             },
         });
         let file = dir.join("scenario.json");
@@ -168,4 +176,91 @@ fn both_pages_mount_the_same_app() {
     };
     assert_eq!(body("index.html"), body("selftest-screens.html"));
     assert_eq!(front().result("app_mounts")["info"]["screen"], "start");
+}
+
+#[test]
+fn the_tally_adds_up() {
+    let t = &front().result("tally")["info"];
+    for m in ["app", "own"] {
+        assert_eq!(t[m]["parts_sum_to_lines"], true, "{m}");
+        assert_eq!(t[m]["equals_backend_seconds"], true, "{m}");
+        assert_eq!(t[m]["by_stretch_equals_backend_stretches"], true, "{m}");
+        assert!(
+            t[m]["longest_focused"].as_u64().unwrap() <= t[m]["focused"].as_u64().unwrap(),
+            "{m}"
+        );
+    }
+    // Derived from the library's tests of the same gap shape (Plan B, Task 3).
+    assert_eq!(t["own"]["no_index_covers_255_to_285"], true);
+    assert_eq!(
+        t["app_null_seconds_in_251_to_290"],
+        serde_json::json!((251..=289).collect::<Vec<u64>>())
+    );
+    assert!(area_shares_equal_the_crates(t));
+}
+
+/// Whether the shares the page computed for the lines of seconds 60, 120 and 200 are those
+/// the crate's `AreaValues::share` gives for the same lines of the session's `metrics.jsonl`.
+fn area_shares_equal_the_crates(t: &serde_json::Value) -> bool {
+    use open_eno::analysis::areas::AreaBand;
+    use open_eno::analysis::pipeline::Metrics;
+    let folder = front()
+        .dir
+        .join("sessions")
+        .join(t["session_id"].as_str().unwrap());
+    let text = std::fs::read_to_string(folder.join("metrics.jsonl")).unwrap();
+    let lines: Vec<Metrics> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut compared = 0;
+    for second in [60u64, 120, 200] {
+        let line = lines.iter().find(|l| l.second == second).unwrap();
+        let areas = line.areas.as_ref().unwrap();
+        for (band, name) in [
+            (AreaBand::Theta, "theta"),
+            (AreaBand::Alpha, "alpha"),
+            (AreaBand::Beta, "beta"),
+        ] {
+            let ours = &t["area_shares"][second.to_string()][name];
+            for (i, share) in areas.share(band).iter().enumerate() {
+                if (ours[i].as_f64().unwrap() - share).abs() > 1e-12 {
+                    return false;
+                }
+                compared += 1;
+            }
+        }
+    }
+    compared == 45
+}
+
+#[test]
+fn every_screen_is_reached_and_used_by_keyboard() {
+    let s = &front().result("shell")["info"];
+    assert_eq!(
+        s["screens_reached_by_keyboard"],
+        serde_json::json!(["start", "fit", "session", "summary", "network", "log"]),
+        "{s:#}"
+    );
+    assert_eq!(
+        s["dialogs_reached_by_keyboard"],
+        serde_json::json!(["settings", "about", "sound"])
+    );
+    assert_eq!(s["focus_on_heading_after_each_change"], true);
+    assert_eq!(s["controls_without_a_name"], serde_json::json!([]));
+    assert_eq!(s["controls_tab_cannot_reach"], serde_json::json!([]));
+    assert_eq!(s["focus_ring_visible"], true);
+    assert_eq!(s["still_stops_transitions"], true);
+    assert_eq!(s["rejected_command_sentence_in_alert"], true);
+    assert_eq!(s["text_not_from_wording_file"], serde_json::json!([]));
+    assert_eq!(s["left_or_right_in_text"], serde_json::json!([]));
+    assert_eq!(s["first_minute_in_text"], serde_json::json!([]));
+    assert_eq!(s["caution_sentence_on_a_screen"], false);
+    for screen in ["start", "fit", "session", "summary", "network", "log"] {
+        assert_eq!(
+            s["contrast"][screen]["below_limits"],
+            serde_json::json!([]),
+            "{screen}"
+        );
+    }
 }

@@ -24,6 +24,13 @@ pub const DEMO_LATE_START: f64 = 1_797_811_080.0;
 /// 5, and on C4 and C3 a 6 Hz tone of amplitude 10, a 10 Hz tone of 20 (60 from second 200
 /// to 240) and a 20 Hz tone of 30 from second 90 to 150 and otherwise 9 or 11 as the tens of
 /// the second are even or odd.
+///
+/// Two stretches differ from the plan's first signal, which gave the app-style measure no
+/// second labelled calm or neither (every second with a value was labelled focused; measured
+/// on 2026-12-19). From second 160 to 190, C4 and C3 carry a 6 Hz tone of 30, no 10 Hz tone
+/// and a 20 Hz tone of 15, and A1 a 6 Hz tone of 30: both app-style ratios are then below
+/// their levels. From second 200 to 240, A1 also carries a 6 Hz tone of 30 and a 10 Hz tone
+/// of 40: the focus ratio is then below its level and the calm ratio above.
 pub fn rows() -> Vec<[f64; 4]> {
     let mut rows = signals::lagged_noise(1, SAMPLES);
     for (i, row) in rows.iter_mut().enumerate() {
@@ -32,19 +39,36 @@ pub fn rows() -> Vec<[f64; 4]> {
         }
         let s = i / 250;
         let t = i as f64 / 250.0;
-        let alpha = if (200..240).contains(&s) { 60.0 } else { 20.0 };
+        let low = (160..190).contains(&s);
+        let calm = (200..240).contains(&s);
+        let theta = if low { 30.0 } else { 10.0 };
+        let alpha = if calm {
+            60.0
+        } else if low {
+            0.0
+        } else {
+            20.0
+        };
         let beta = if (90..150).contains(&s) {
             30.0
+        } else if low {
+            15.0
         } else if (s / 10) % 2 == 0 {
             9.0
         } else {
             11.0
         };
-        let tones = 10.0 * (TAU * 6.0 * t).sin()
+        let tones = theta * (TAU * 6.0 * t).sin()
             + alpha * (TAU * 10.0 * t).sin()
             + beta * (TAU * 20.0 * t).sin();
         row[2] += tones;
         row[3] += tones;
+        if low {
+            row[1] += 30.0 * (TAU * 6.0 * t).cos();
+        }
+        if calm {
+            row[1] += 30.0 * (TAU * 6.0 * t).cos() + 40.0 * (TAU * 10.0 * t).cos();
+        }
     }
     rows
 }

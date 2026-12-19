@@ -31,6 +31,15 @@
   --field-edge: #6876a0;
   /* The unfilled part of a slider's track: at least 3 to 1 against --navy, --navy-2 and --navy-3. */
   --slider-track: #8794bd;
+  /* A contact's state. Never shown by colour alone: good is a circle, weak a square, off a
+     triangle, each with its word. */
+  --good: #3ed6c8;
+  --weak: var(--amber);
+  --off: #ff6b6b;
+  /* The ring around whatever has the keyboard's focus. */
+  --focus-ring: var(--amber);
+  /* A value from a window that was not usable: a dim of --text-3, still 4.5 to 1 on the grounds. */
+  --not-clean: #8f9bbb;
   /* Spacing and corner radii. */
   --space-1: 4px;
   --space-2: 8px;

@@ -1,17 +1,488 @@
-// The app: shared state and the switch between screens.
-export function mountApp(root, { still = false } = {}) {
-  let screen = "start";
-  root.dataset.screen = screen;
+// The app: the shared state, the events of the backend, and the switch between screens.
+//
+// Screens draw from `state` and call the functions here. The page can miss events (a hidden
+// page may be held back whole), so nothing here assumes it saw every one: on load and each
+// time the page becomes visible again the backend is asked where things stand.
+import { call as backendCall, on, setRoutes } from "./backend.js";
+import { createFrame } from "./screens/frame.js";
+import { createSound } from "./sound/sound.js";
+import { defaultsFor, normalise } from "./sound/settings.js";
+import { parseSaved } from "./sound/presets.js";
+import { DIALOGS, SCREENS } from "./screens/index.js";
+import { WORDS } from "./wording.js";
+
+/** What `Settings.ui` holds when the settings file has none of it. */
+const UI_DEFAULTS = {
+  kind: "focus",
+  planned_s: 1500,
+  music: true,
+  brain_view: true,
+  volume: 0.4,
+  muted: false,
+  sound: {},
+  sound_presets: [],
+  task_labels: [],
+  replay_speed: 1,
+  band: "alpha",
+  show_links: true,
+};
+
+const KINDS = ["focus", "meditation", "record_only"];
+const LENGTHS = [900, 1500, 2700, null];
+const SPEEDS = [1, 4, 16];
+
+/** `ui` as the screens can use it: every key there, each of a usable kind. */
+function repairUi(ui) {
+  const from = ui !== null && typeof ui === "object" ? ui : {};
+  const out = { ...UI_DEFAULTS, ...from };
+  if (!KINDS.includes(out.kind)) out.kind = UI_DEFAULTS.kind;
+  if (!LENGTHS.includes(out.planned_s)) out.planned_s = UI_DEFAULTS.planned_s;
+  if (!SPEEDS.includes(out.replay_speed)) out.replay_speed = 1;
+  for (const flag of ["music", "brain_view", "muted", "show_links"]) out[flag] = Boolean(out[flag]);
+  if (typeof out.volume !== "number" || !(out.volume >= 0 && out.volume <= 1)) out.volume = UI_DEFAULTS.volume;
+  if (!["theta", "alpha", "beta"].includes(out.band)) out.band = "alpha";
+  out.task_labels = (Array.isArray(out.task_labels) ? out.task_labels : [])
+    .filter((label) => typeof label === "string" && label.trim().length > 0 && label.length <= 60)
+    .slice(0, 12);
+  out.sound = out.sound !== null && typeof out.sound === "object" ? out.sound : {};
+  out.sound_presets = parseSaved(JSON.stringify(Array.isArray(out.sound_presets) ? out.sound_presets : []));
+  return out;
+}
+
+/**
+ * Mount the app in `root`. `still` true stops everything that moves on its own; left out, it
+ * follows the system's reduced-motion setting. `routes` replaces single backend commands (see
+ * backend.js).
+ */
+export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIALOGS } = {}) {
+  setRoutes(routes);
+  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const forcedStill = still === true;
+  const listeners = new Set();
+  const stops = [];
+  let frame = createFrame(root);
+  let current = null;
+  let currentName = null;
+  let openDialogs = [];
+  let disposed = false;
+  let starting = false;
+  let ending = null;
+  let saving = Promise.resolve();
+  let refreshing = null;
+
+  const state = {
+    still: forcedStill || motion.matches,
+    settings: null,
+    ui: { ...UI_DEFAULTS },
+    source: null,
+    link: null,
+    contact: null,
+    session: null,
+    /** The newest trace points, for the small signal strips: `{ first_sample, samples_per_point, points }`. */
+    trace: null,
+  };
+
+  const notify = (topic, detail) => {
+    for (const fn of [...listeners]) {
+      try {
+        fn(topic, detail);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+
+  const applyStill = () => {
+    state.still = forcedStill || motion.matches;
+    root.dataset.still = String(state.still);
+    document.documentElement.dataset.still = String(state.still);
+    notify("still");
+  };
+  const onMotion = () => applyStill();
+  motion.addEventListener("change", onMotion);
+  stops.push(() => motion.removeEventListener("change", onMotion));
+  root.dataset.still = String(state.still);
+  document.documentElement.dataset.still = String(state.still);
+
+  const sound = createSound();
+
+  /** Call a command; a refusal is shown in the alert line and thrown on. */
+  async function call(command, args) {
+    try {
+      return await backendCall(command, args);
+    } catch (error) {
+      const sentence = typeof error === "string" ? error : String(error?.message ?? error);
+      frame.alert(sentence);
+      throw error;
+    }
+  }
+
+  function setSettings(settings) {
+    state.settings = settings;
+    state.ui = repairUi(settings.ui);
+    notify("settings");
+  }
+
+  /** Store a change of the settings; changes are stored one after the other. */
+  function saveSettings(patch) {
+    if (!state.settings) return Promise.resolve();
+    // Shown at once; the stored answer replaces it.
+    state.settings = { ...state.settings, ...patch };
+    if (patch.ui) state.ui = repairUi(state.settings.ui);
+    notify("settings");
+    saving = saving
+      .catch(() => {})
+      .then(() => call("save_settings", { settings: state.settings }))
+      .then((stored) => {
+        // The folder is the backend's to say; everything else is as the page has it now.
+        state.settings = { ...state.settings, sessions_dir: stored.sessions_dir };
+        return stored;
+      });
+    return saving.catch(() => {});
+  }
+
+  const saveUi = (patch) => saveSettings({ ui: { ...state.ui, ...patch } });
+
+  /** The sound settings of a session kind: the stored ones, repaired, or the kind's defaults. */
+  const soundSettings = (kind) => normalise(state.ui.sound?.[kind] ?? defaultsFor(kind), kind);
+
+  // --- the session -----------------------------------------------------------------------
+
+  function newSession(started, args) {
+    state.session = {
+      id: started.id,
+      kind: args.kind,
+      planned_s: args.planned_s ?? null,
+      measure: started.measure,
+      numbers: started.numbers,
+      saved: started.saved,
+      folder_name: started.folder_name,
+      baseline_s: started.baseline_s,
+      music: false,
+      live: true,
+      lines: [],
+      /** Seconds the page knows it has no line of, as `[from, to]` runs. */
+      missed: [],
+      stretches: [{ label: args.task ?? null, start_s: 0 }],
+      markers: [],
+      phase: "baseline",
+      second: 0,
+      task: args.task ?? null,
+      task_s: 0,
+      baseline: { setting_s: started.baseline_s, readings_s: 0, needed: 45, closed_at_s: null },
+      seconds: null,
+      save_error: null,
+      note: null,
+      ended_by: null,
+      ended_summary: null,
+    };
+  }
+
+  function takeLine(line) {
+    const s = state.session;
+    if (!s || !s.live) return;
+    const last = s.lines.length ? s.lines[s.lines.length - 1].second : 0;
+    if (!(line.second > last)) return;
+    if (line.second > last + 1 && last > 0) s.missed.push([last + 1, line.second - 1]);
+    s.lines.push(line);
+    if (line.second > s.second) s.second = line.second;
+    if (s.music) sound.onMetrics(line);
+    notify("metrics", line);
+  }
+
+  function takeSession(event) {
+    const s = state.session;
+    if (!s || event.id !== s.id) return;
+    if (!s.live && event.phase !== "ended") return;
+    const before = s.phase;
+    s.phase = event.phase;
+    s.second = Math.max(s.second, event.second);
+    s.baseline = event.baseline;
+    s.seconds = event.seconds;
+    s.save_error = event.save_error ?? null;
+    s.note = event.note ?? null;
+    s.ended_by = event.ended_by ?? null;
+    s.saved = event.saved;
+    s.task_s = event.task_s;
+    // A task switch the backend made (or answered) begins a stretch where it says.
+    const open = s.stretches[s.stretches.length - 1];
+    const label = event.task ?? null;
+    const start = Math.max(0, event.second - event.task_s);
+    if (label !== open.label || Math.abs(start - open.start_s) > 0.75) {
+      if (start > open.start_s) s.stretches.push({ label, start_s: start });
+      else open.label = label;
+    }
+    s.task = label;
+    if (s.music && s.live) {
+      if (event.phase === "reconnecting" && before !== "reconnecting") sound.pause();
+      if (event.phase !== "reconnecting" && event.phase !== "ended" && before === "reconnecting") sound.resume().catch(() => {});
+    }
+    notify("session", event);
+    if (event.phase === "ended" && s.live) finish().catch(() => {});
+  }
+
+  /** Start a session on the open source with the choices of the Start screen. */
+  async function startSession() {
+    if (starting || state.session?.live) return null;
+    starting = true;
+    const ui = state.ui;
+    const kind = ui.kind;
+    const music = kind !== "record_only" && ui.music;
+    const sounds = music ? soundSettings(kind) : null;
+    // Sound starts inside the click that starts the session: an audio context made later
+    // may not be allowed to run.
+    const soundStarted = music
+      ? sound.start({ kind, settings: sounds, volume: ui.volume, muted: ui.muted }).then(
+          () => true,
+          () => false,
+        )
+      : Promise.resolve(false);
+    const args = {
+      kind,
+      planned_s: ui.planned_s,
+      task: null,
+      save: Boolean(state.settings?.save_sessions),
+      sound: sounds,
+    };
+    try {
+      frame.alert("");
+      const started = await call("start_session", { args });
+      newSession(started, args);
+      state.session.music = music;
+      await soundStarted;
+      notify("session");
+      go("session");
+      return started;
+    } catch (error) {
+      await soundStarted;
+      if (music) sound.stop().catch(() => {});
+      return null;
+    } finally {
+      starting = false;
+    }
+  }
+
+  /** End the session and show its summary. Asked twice, the command is still sent once. */
+  function finish() {
+    const s = state.session;
+    if (!s || !s.live) return Promise.resolve(null);
+    if (ending) return ending;
+    notify("ending");
+    ending = (async () => {
+      try {
+        const summary = await call("end_session");
+        s.live = false;
+        s.phase = "ended";
+        s.ended_summary = summary;
+        s.seconds = summary.seconds;
+        s.ended_by = summary.ended_by;
+        s.save_error = summary.save_error ?? s.save_error;
+        s.note = summary.note ?? s.note;
+        if (s.music) sound.stop().catch(() => {});
+        for (const dialog of [...openDialogs]) dialog.close();
+        notify("session");
+        go("summary", { live: true });
+        return summary;
+      } finally {
+        ending = null;
+      }
+    })();
+    return ending;
+  }
+
+  async function switchTask(label) {
+    const stretch = await call("switch_task", { label });
+    const s = state.session;
+    if (s && s.live) {
+      const open = s.stretches[s.stretches.length - 1];
+      if (stretch.start_s > open.start_s) s.stretches.push({ label: stretch.label ?? null, start_s: stretch.start_s });
+      else open.label = stretch.label ?? null;
+      s.task = stretch.label ?? null;
+      s.task_s = Math.max(0, s.second - stretch.start_s);
+      notify("session");
+    }
+    return stretch;
+  }
+
+  async function addMarker(text) {
+    const placed = await call("add_marker", { text });
+    if (state.session) state.session.markers.push({ text, session_s: placed.session_s });
+    return placed;
+  }
+
+  // --- the source ------------------------------------------------------------------------
+
+  /** Let the person choose a recording and open it at the chosen speed. */
+  async function openRecording() {
+    const info = await call("open_replay", { speed: state.ui.replay_speed });
+    if (!info) return null;
+    state.source = info;
+    state.contact = null;
+    state.trace = null;
+    notify("source");
+    return info;
+  }
+
+  // --- where things stand ----------------------------------------------------------------
+
+  /** Ask the backend where things stand and show that. */
+  function refresh() {
+    if (refreshing) return refreshing;
+    refreshing = (async () => {
+      try {
+        const now = await backendCall("current_state");
+        if (disposed) return;
+        state.source = now.source ?? null;
+        if (now.link) state.link = now.link;
+        if (now.contact) state.contact = now.contact;
+        notify("source");
+        notify("link");
+        notify("contact");
+        const s = state.session;
+        if (s && now.session && now.session.id === s.id) {
+          const last = s.lines.length ? s.lines[s.lines.length - 1].second : 0;
+          if (s.live && now.session.second > last + 1) {
+            // Lines were missed. A saved session's lines are on the disk: read them back.
+            // Otherwise the newest line is taken and the gap is said.
+            if (s.saved) {
+              try {
+                const detail = await backendCall("read_session", { id: s.id });
+                if (detail.metrics.length >= s.lines.length) {
+                  s.lines = detail.metrics;
+                  s.missed = [];
+                }
+              } catch {
+                // What the page has is kept.
+              }
+            }
+            // The newest line is taken either way; what lies between is said as missed. The
+            // sound then follows where the signal is now, not what was missed.
+            if (now.metrics) takeLine(now.metrics);
+          }
+          takeSession(now.session);
+        }
+      } catch {
+        // The next event or the next time the page shows will bring it.
+      } finally {
+        refreshing = null;
+      }
+    })();
+    return refreshing;
+  }
+
+  const onVisible = () => {
+    if (document.visibilityState === "visible") refresh();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  stops.push(() => document.removeEventListener("visibilitychange", onVisible));
+
+  stops.push(
+    on("link", (payload) => {
+      state.link = payload;
+      // The reason a link gives is shown as it is.
+      if ((payload.state === "lost" || payload.state === "reconnecting") && payload.reason) frame.alert(payload.reason);
+      notify("link", payload);
+    }),
+    on("contact", (payload) => {
+      state.contact = payload;
+      notify("contact", payload);
+    }),
+    on("trace", (payload) => {
+      state.trace = payload;
+      notify("trace", payload);
+    }),
+    on("metrics", takeLine),
+    on("session", takeSession),
+  );
+
+  // --- screens and dialogs ---------------------------------------------------------------
+
+  function go(name, params = {}) {
+    if (disposed) return;
+    current?.dispose?.();
+    current = null;
+    frame.clear();
+    frame.alert("");
+    frame.status("");
+    currentName = name;
+    root.dataset.screen = name;
+    window.scrollTo(0, 0);
+    const make = screens[name];
+    if (make) current = make(app, frame, params) ?? null;
+    else frame.heading(name);
+    notify("screen", name);
+  }
+
+  function open(name, params = {}) {
+    const make = dialogs[name];
+    if (!make) return null;
+    const already = openDialogs.find((d) => d.name === name);
+    if (already) return already;
+    const entry = { name, close: () => {} };
+    const made = make(app, {
+      ...params,
+      onClose: () => {
+        openDialogs = openDialogs.filter((d) => d !== entry);
+        notify("dialog", null);
+      },
+    });
+    entry.close = () => made.close();
+    entry.made = made;
+    openDialogs.push(entry);
+    notify("dialog", name);
+    return entry;
+  }
+
   const app = {
-    state: { still },
-    screen: () => screen,
-    go(next) {
-      screen = next;
-      root.dataset.screen = screen;
+    state,
+    sound,
+    frame,
+    words: WORDS,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
     },
+    call,
+    go,
+    open,
+    screen: () => currentName,
+    dialog: () => (openDialogs.length ? openDialogs[openDialogs.length - 1].name : null),
+    closeDialogs() {
+      for (const dialog of [...openDialogs]) dialog.close();
+    },
+    setSettings,
+    saveSettings,
+    saveUi,
+    soundSettings,
+    openRecording,
+    startSession,
+    endSession: finish,
+    switchTask,
+    addMarker,
+    refresh,
+    /** Whether the system's reduced-motion setting is being followed (not forced by the caller). */
+    followsSystemMotion: () => !forcedStill,
+    /** Resolves once the settings and the backend's standing have been read. */
+    ready: null,
     dispose() {
-      root.replaceChildren();
+      disposed = true;
+      current?.dispose?.();
+      for (const dialog of [...openDialogs]) dialog.close();
+      for (const stop of stops) stop();
+      sound.stop().catch(() => {});
+      frame.dispose();
+      listeners.clear();
     },
   };
+
+  go("start");
+  app.ready = (async () => {
+    try {
+      setSettings(await call("load_settings"));
+    } catch {
+      setSettings({ sessions_dir: null, mains_hz: 60, baseline_s: 60, save_sessions: true, measure: "app", ui: {} });
+    }
+    await refresh();
+  })();
   return app;
 }
