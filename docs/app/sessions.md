@@ -295,12 +295,12 @@ export_csv()
 reveal({ id })                         id null: the sessions folder
 ```
 
-A self-test run of the app (started by the tests with a folder of its own) has six more commands, which a normal run does not register. They take no path from the page either: the recordings to play are named in the run's scenario file.
+A self-test run of the app (started by the tests with a folder of its own) has six more commands, which a normal run does not register. They take no path from the page either: the recordings to play are named in the run's scenario file, and the page can only pick one of them by the name the scenario gives it.
 
 ```text
 selftest_scenario()
-selftest_source()
-selftest_open_replay()
+selftest_source({ which })              which: a name in the scenario's "sources"; may be left out
+selftest_open_replay({ which, speed })  which: a name in the scenario's "recordings"; may be left out
 selftest_export_csv({ name })          a plain .csv name, written into the run's folder
 selftest_switch_task_at({ label, second })
 selftest_quit({ how })                 how: "exit" or "close"

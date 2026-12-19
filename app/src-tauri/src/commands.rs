@@ -638,11 +638,19 @@ pub fn selftest_scenario() -> Result<Value, String> {
 }
 
 /// In a self-test run: the recordings the scenario names (`parts`, `speed`, `gap_s`), played
-/// as the link, so that a session on them may be saved. The page passes nothing.
+/// as the link, so that a session on them may be saved. The page passes no path: with
+/// `which` it names one entry of the scenario's `sources` object (each with the same three
+/// fields), and a name that is not there is refused.
 #[tauri::command(async)]
-pub fn selftest_source(app: AppHandle) -> Result<ReplayInfo, String> {
+pub fn selftest_source(app: AppHandle, which: Option<String>) -> Result<ReplayInfo, String> {
     let scenario = scenario()?;
-    let parts: Vec<PathBuf> = scenario["parts"]
+    let entry = match &which {
+        None => &scenario,
+        Some(key) => scenario["sources"]
+            .get(key)
+            .ok_or_else(|| format!("The scenario names no source {key}."))?,
+    };
+    let parts: Vec<PathBuf> = entry["parts"]
         .as_array()
         .ok_or("the scenario names no parts")?
         .iter()
@@ -651,22 +659,31 @@ pub fn selftest_source(app: AppHandle) -> Result<ReplayInfo, String> {
     let name = parts.first().map(|p| folder_name(p)).unwrap_or_default();
     let spec = ReplaySpec {
         parts,
-        speed: scenario["speed"].as_f64().unwrap_or(1.0),
-        gap_s: scenario["gap_s"].as_f64().unwrap_or(0.0),
+        speed: entry["speed"].as_f64().unwrap_or(1.0),
+        gap_s: entry["gap_s"].as_f64().unwrap_or(0.0),
         as_link: true,
     };
     open(&app, name, Source::replay(spec)?)
 }
 
 /// In a self-test run: what `open_replay` does once the person has chosen a folder, with
-/// the folder the scenario names (`path`, `replay_speed`). The page passes nothing.
+/// the folder the scenario names (`path`, `replay_speed`). The page passes no path: with
+/// `which` it names one entry of the scenario's `recordings` object, and a name that is not
+/// there is refused; `speed` is the page's, as `open_replay`'s is.
 #[tauri::command(async)]
-pub fn selftest_open_replay(app: AppHandle) -> Result<ReplayInfo, String> {
+pub fn selftest_open_replay(
+    app: AppHandle,
+    which: Option<String>,
+    speed: Option<f64>,
+) -> Result<ReplayInfo, String> {
     let scenario = scenario()?;
-    let path = scenario["path"]
-        .as_str()
-        .ok_or("the scenario names no path")?;
-    open_for_viewing(&app, Path::new(path), scenario["replay_speed"].as_f64())
+    let path = match &which {
+        None => scenario["path"].as_str(),
+        Some(key) => scenario["recordings"].get(key).and_then(Value::as_str),
+    }
+    .ok_or("the scenario names no such recording")?;
+    let speed = speed.or_else(|| scenario["replay_speed"].as_f64());
+    open_for_viewing(&app, Path::new(path), speed)
 }
 
 /// In a self-test run: begin the task `label` when the session reaches `second`, placed by

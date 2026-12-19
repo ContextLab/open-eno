@@ -33,7 +33,8 @@ fn main() {
             selftest::selftest_resize,
             selftest::selftest_assets,
             selftest::selftest_window,
-            selftest::selftest_burst
+            selftest::selftest_burst,
+            selftest::selftest_checks
         ]))
     } else {
         builder.invoke_handler(open_eno_app::commands::alone())

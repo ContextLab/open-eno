@@ -32,6 +32,15 @@ tauri-build = { version = "2.8.1", features = [] }
 
 [dev-dependencies]
 sha2 = "0.10"
+# Decodes the pictures the screens' tests take. Already a dependency of Tauri.
+png = "0.18.1"
+
+# On by default and empty: it only lets the tests include the library's own test signals
+# (`tests/common/signals.rs` of the repository), which keeps its noise signals behind a
+# feature of this name.
+[features]
+default = ["analysis"]
+analysis = []
 
 # The session engine and its file types, beside the program: `open_eno_app`.
 [lib]

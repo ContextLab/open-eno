@@ -19,12 +19,13 @@ pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_NO_REPORT: i32 = 2;
 
 /// Pages a self-test run may load.
-const PAGES: [&str; 5] = [
+const PAGES: [&str; 6] = [
     "selftest.html",
     "selftest-silent.html",
     "selftest-sound.html",
     "selftest-listen.html",
     "selftest-live.html",
+    "selftest-screens.html",
 ];
 const DEFAULT_TIMEOUT_S: u64 = 60;
 const PNG_PREFIX: &str = "data:image/png;base64,";
@@ -150,6 +151,13 @@ pub fn selftest_report(
     std::process::exit(if passed { EXIT_PASS } else { EXIT_FAILED });
 }
 
+/// Which group of the screens' checks to run (`OPEN_ENO_APP_SELFTEST_CHECKS`); `"front"` when
+/// the variable is not set.
+#[tauri::command]
+pub fn selftest_checks() -> String {
+    std::env::var("OPEN_ENO_APP_SELFTEST_CHECKS").unwrap_or_else(|_| "front".to_string())
+}
+
 /// What the page has so far, written as `progress.json` after every check, so that a run that
 /// never reports still shows which checks ended, which was running and what the page logged.
 #[tauri::command]
@@ -263,6 +271,8 @@ mod keys {
             "down" => (125, "\u{f701}", ARROW),
             "up" => (126, "\u{f700}", ARROW),
             "space" => (49, " ", 0),
+            "enter" => (36, "\r", 0),
+            "escape" => (53, "\u{1b}", 0),
             _ => return None,
         })
     }

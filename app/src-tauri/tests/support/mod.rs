@@ -11,7 +11,7 @@ use open_eno::record::RecordingWriter;
 
 /// The library's own test signals (`tests/common/signals.rs` of the repository). Its
 /// `use super::fixture` finds the function below. The functions it marks for the library's
-/// `analysis` feature are left out here.
+/// `analysis` feature are included through this crate's own empty feature of that name.
 #[allow(unexpected_cfgs)]
 #[path = "../../../../tests/common/signals.rs"]
 pub mod signals;
@@ -104,4 +104,5 @@ pub fn direct(
 }
 
 pub mod app;
+pub mod demo;
 pub mod session;

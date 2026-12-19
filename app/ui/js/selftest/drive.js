@@ -1,0 +1,100 @@
+// What the screens' checks use to drive the page as a person would: finding elements by
+// their `data-role`, real key presses and pictures from the backend, and waiting.
+import { invoke, sleep } from "./run.js";
+
+let mounted = null;
+/** The app the page mounted, for the checks. */
+export const app = () => mounted;
+export const setApp = (next) => (mounted = next);
+
+/** Every element with that role that is in the page. */
+export const all = (role, root = document) => [...root.querySelectorAll(`[data-role="${role}"]`)];
+
+/** The one element with `data-role="<role>"`; fails if there is none or several. */
+export function el(role, root = document) {
+  const found = all(role, root);
+  if (found.length !== 1) throw new Error(`${found.length} elements have the role ${role}`);
+  return found[0];
+}
+
+export const has = (role, root = document) => all(role, root).length > 0;
+export const text = (role, root = document) => el(role, root).textContent.trim();
+
+/** Whether an element takes up room on the page. */
+export const shown = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
+
+export function click(role, root = document) {
+  const node = el(role, root);
+  if (node.disabled) throw new Error(`${role} is disabled`);
+  node.click();
+  return node;
+}
+
+/** Have the backend press a real key in the app's window; with `role`, on that element. */
+export async function press(key, role, count = 1) {
+  if (role) el(role).focus();
+  await invoke("selftest_key", { key, count });
+  await sleep(60 + 25 * count);
+}
+
+/** Press Tab until the element with `role` has the focus; false when it never gets it. */
+export async function tabTo(role, most = 80) {
+  for (let i = 0; i < most; i += 1) {
+    if (document.activeElement?.dataset?.role === role) return true;
+    await press("tab");
+  }
+  return document.activeElement?.dataset?.role === role;
+}
+
+/** Put `value` into a text field the way typing does: the field's value, then its events. */
+export function type(role, value) {
+  const node = el(role);
+  node.focus();
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), "value").set;
+  setter.call(node, value);
+  node.dispatchEvent(new Event("input", { bubbles: true }));
+  return node;
+}
+
+/** Wait until `fn()` gives something truthy, looking every 25 ms; fails after `ms`. */
+export async function until(fn, ms = 10000, what = "the awaited state") {
+  const end = performance.now() + ms;
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (performance.now() > end) throw new Error(`${what} did not come within ${ms / 1000} s`);
+    await sleep(25);
+  }
+}
+
+/** Two animation frames, or 500 ms when the window gets none (hidden or covered). */
+export const settle = () =>
+  Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), sleep(500)]);
+
+/** A picture of the visible web view saved as `<name>.png`; `region` is an element. */
+export async function snap(name, region) {
+  await settle();
+  await sleep(120);
+  let part = null;
+  if (region) {
+    const box = region.getBoundingClientRect();
+    part = [box.left / innerWidth, box.top / innerHeight, box.width / innerWidth, box.height / innerHeight];
+  }
+  const answer = await invoke("selftest_snapshot", { name, region: part });
+  return { ...answer, device_pixel_ratio: devicePixelRatio };
+}
+
+/** Give the window an inner size in points and wait for the page to follow. */
+export async function size(width, height) {
+  await invoke("selftest_resize", { width, height });
+  await until(() => innerWidth === width && innerHeight === height, 3000, `the size ${width} by ${height}`).catch(() => {});
+  await settle();
+  await sleep(150);
+}
+
+/** A usable WebGL context exists in this web view (one runner hands over a lost one). */
+export function webglWorks() {
+  const probe = document.createElement("canvas");
+  const gl = probe.getContext("webgl2") ?? probe.getContext("webgl");
+  return gl !== null && !gl.isContextLost() && gl.getShaderPrecisionFormat(gl.VERTEX_SHADER, gl.HIGH_FLOAT) !== null;
+}
