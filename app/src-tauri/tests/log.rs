@@ -1199,3 +1199,35 @@ fn no_piece_of_a_text_field_begins_as_a_formula() {
     }
     assert!(neutralised > 1000, "{neutralised}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_csv_is_not_written_through_a_link() {
+    let (dir, sessions) = sessions("log-csv-link");
+    let target = dir.join("someone-elses.csv");
+    std::fs::write(&target, "untouched").unwrap();
+    // The default place.
+    std::os::unix::fs::symlink(&target, sessions.join("open-eno-work-log.csv")).unwrap();
+    let why = export_csv(&sessions, None).unwrap_err();
+    assert!(
+        why.ends_with('.') && why.contains("open-eno-work-log.csv"),
+        "{why}"
+    );
+    assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    // A place that was given.
+    let link = dir.join("given.csv");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(export_csv(&sessions, Some(&link)).is_err());
+    // A folder of that name.
+    let folder = dir.join("folder.csv");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(export_csv(&sessions, Some(&folder)).is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    // A plain file that is already there is replaced.
+    let plain = dir.join("plain.csv");
+    std::fs::write(&plain, "old").unwrap();
+    assert_eq!(export_csv(&sessions, Some(&plain)).unwrap().rows, 4);
+    assert!(std::fs::read_to_string(&plain)
+        .unwrap()
+        .starts_with(CSV_HEADER));
+}

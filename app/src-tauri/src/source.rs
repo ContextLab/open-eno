@@ -6,7 +6,7 @@
 //! recorder, its chunks. It writes nothing anywhere. A [`Source`] hands out one link for each
 //! part it was given, with a gap between them, and has a clock that runs at the speed.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,6 +27,90 @@ const PACKET_BYTES: u64 = 20;
 pub const RECORDING_ENDED: &str = "the recording ended";
 /// What a source says while the next link is not there yet.
 pub const WAITING: &str = "Waiting for the signal to come back.";
+
+/// The most sample positions of a recording that is played: 24 hours at 250 a second. The
+/// library's reader holds a whole recording in memory (its bytes and its samples, about
+/// 1.1 GB at this limit), and a headset's battery lasts hours.
+pub const MAX_REPLAY_SAMPLES: u64 = 24 * 3600 * 250;
+/// The largest `raw.bin` that is played: 20 bytes for each sample of [`MAX_REPLAY_SAMPLES`],
+/// and 1 MiB for the start-up packets and bytes that are no packet.
+pub const MAX_RAW_FILE: u64 = MAX_REPLAY_SAMPLES * 20 + 1024 * 1024;
+/// The largest `meta.json` or `markers.jsonl` of a recording that is played: 4 MiB. The
+/// library's own are a few hundred bytes and a line for each marker.
+pub const MAX_SMALL_RECORDING_FILE: u64 = 4 * 1024 * 1024;
+/// The largest `clock.jsonl` of a recording that is played: 16 MiB. The library writes
+/// about one line of some 50 bytes a second, 4.3 MB in 24 hours.
+pub const MAX_CLOCK_FILE: u64 = 16 * 1024 * 1024;
+
+/// Check a recording folder before anything in it is played. The folder is input that
+/// cannot be trusted (a person chose it, and may have got it from someone else): it must be
+/// a real folder, the files the reader opens must be plain files and not links, none may be
+/// larger than a recording of 24 hours can have, and its metadata must not count more
+/// samples than that. The error is a sentence that names no path.
+pub fn check_recording(folder: &Path) -> Result<(), String> {
+    let name = folder_name(folder);
+    match fs::symlink_metadata(folder) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "{name} is a link to another place and is not opened."
+            ))
+        }
+        Ok(_) => return Err(format!("{name} is not a folder.")),
+        Err(_) => return Err(format!("There is no folder named {name}.")),
+    }
+    let files = [
+        ("raw.bin", MAX_RAW_FILE, true),
+        ("meta.json", MAX_SMALL_RECORDING_FILE, true),
+        ("markers.jsonl", MAX_SMALL_RECORDING_FILE, false),
+        ("clock.jsonl", MAX_CLOCK_FILE, false),
+    ];
+    for (file, limit, required) in files {
+        let meta = match fs::symlink_metadata(folder.join(file)) {
+            Ok(meta) => meta,
+            Err(_) if !required => continue,
+            Err(_) => {
+                return Err(format!(
+                    "The folder {name} is not a recording: it has no {file}."
+                ))
+            }
+        };
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "The file {file} of the recording {name} is not a plain file (it may be a                  link to another place) and is not opened."
+            ));
+        }
+        if meta.len() > limit {
+            return Err(if file == "raw.bin" {
+                format!(
+                    "The file {file} of the recording {name} is larger than a recording of                      24 hours, the longest that is played."
+                )
+            } else {
+                format!(
+                    "The file {file} of the recording {name} is larger than such a file of                      a recording can be ({} MB).",
+                    limit / (1024 * 1024)
+                )
+            });
+        }
+    }
+    // The metadata's own counts, read within the limit that was just checked.
+    let mut text = String::new();
+    File::open(folder.join("meta.json"))
+        .and_then(|file| {
+            file.take(MAX_SMALL_RECORDING_FILE)
+                .read_to_string(&mut text)
+        })
+        .map_err(|e| format!("The recording {name} could not be read: {e}."))?;
+    let meta: open_eno::record::Meta = serde_json::from_str(&text).map_err(|e| {
+        format!("The folder {name} is not a recording: its meta.json cannot be used ({e}).")
+    })?;
+    if meta.samples.saturating_add(meta.lost) > MAX_REPLAY_SAMPLES {
+        return Err(format!(
+            "The recording {name} says it holds more samples than 24 hours do, the longest              that is played."
+        ));
+    }
+    Ok(())
+}
 
 /// Why `folder` cannot be played, as a sentence that names the folder and not its path.
 fn refusal(folder: &Path, error: &ReadError) -> String {
@@ -228,6 +312,7 @@ impl Source {
             return Err("The gap between the parts cannot be negative.".into());
         }
         for part in &spec.parts {
+            check_recording(part)?;
             open_eno::replay::replay(part, false, 25).map_err(|e| refusal(part, &e))?;
         }
         Ok(Source {

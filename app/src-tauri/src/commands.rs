@@ -4,17 +4,30 @@
 //! last session. The page asks; a failure is a sentence. Events go out under the names
 //! `link`, `contact`, `trace`, `metrics` and `session`.
 //!
-//! What the page may pass, and how each argument is confined:
-//! - `read_session` and `reveal` take an id, which must be the name of one direct subfolder
-//!   of the sessions folder ([`crate::log::check_id`]) before anything is opened or shown.
-//! - `export_csv` takes the path of the file to write, as a save panel would give it; with
-//!   none, the file goes into the sessions folder. Only that one file is written.
-//! - `open_replay` takes the path of a folder to play, as the folder chooser would give it.
-//!   The folder is only read, through the library's recording reader, which opens the
-//!   recording's own file names inside it; of a session folder, `part-01` is played, by that
-//!   name and never by a name taken from the session's files.
+//! The page never names a place on the disk. What each command takes, and how it is
+//! confined:
+//!
+//! |Command|Takes from the page|Confined by|
+//! |-|-|-|
+//! |`load_settings`|nothing|reads the app's own settings file|
+//! |`save_settings`|the settings|the sessions folder in them must be the stored one; the numbers are checked|
+//! |`choose_sessions_folder`|nothing|the folder comes from the system's folder chooser|
+//! |`use_default_sessions_folder`|nothing|sets the folder back to the default|
+//! |`open_replay`|a speed|the folder comes from the folder chooser and is checked by [`recording_to_play`] before anything in it is played|
+//! |`start_session`|kind, planned length, task label, whether to save, sound settings|the label is at most 60 characters without control characters; the sound settings are stored as data|
+//! |`switch_task`, `add_marker`|a label, a text|as the task label|
+//! |`end_session`|nothing||
+//! |`list_sessions`|nothing|reads the sessions folder as untrusted input ([`crate::log`])|
+//! |`read_session`|an id|one plain name of a folder in the sessions folder ([`crate::log::check_id`]); the folder is read as untrusted input|
+//! |`export_csv`|nothing|the file's place comes from the system's save panel; nothing is written through a link|
+//! |`reveal`|an id, or nothing for the sessions folder|as `read_session`'s id; only a real folder inside the sessions folder is shown|
+//!
+//! In a self-test run only, four more: `selftest_scenario` (the file the test named in the
+//! environment), `selftest_source` and `selftest_open_replay` (the recordings that file
+//! names; the page passes none), and `selftest_export_csv` (a plain file name ending in
+//! `.csv`, written inside the run's own folder).
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -36,10 +49,10 @@ use crate::engine::{
     ContactEvent, Engine, Event, LinkEvent, LinkState, MarkerPlaced, SessionStarted,
     SessionSummary, Sink, StartArgs, Trace, NO_SESSION, REPLAY_ENDED, STREAM_CHUNKS,
 };
-use crate::log::{self, CsvWritten, SessionDetail, SessionList};
+use crate::log::{self, CsvWritten, SessionDetail, SessionList, CSV_FILE};
 use crate::session_files::{folder_name, part_dir, TaskStretch, SESSION_FILE};
 use crate::settings::{self, Places, Settings};
-use crate::source::{Link, Next, ReplaySpec, Source};
+use crate::source::{check_recording, Link, Next, ReplaySpec, Source};
 
 /// The environment variable that names a self-test run's folder.
 const SELFTEST: &str = "OPEN_ENO_APP_SELFTEST";
@@ -53,6 +66,11 @@ pub const SELFTEST_PAGES: [&str; 1] = ["selftest-session.html"];
 pub const SESSION_RUNNING: &str = "A session is running. End it first.";
 /// What `start_session` says while a session runs.
 pub const ALREADY_RUNNING: &str = "A session is already running.";
+/// What `save_settings` says when the page asks for another sessions folder.
+pub const SESSIONS_FOLDER_BY_CHOOSER: &str =
+    "The sessions folder is chosen with the folder chooser.";
+/// What `selftest_export_csv` says to a name that is not a plain `.csv` name.
+pub const NOT_A_CSV_NAME: &str = "The file's name must be a plain name that ends with .csv.";
 /// What `start_session` says with no source.
 pub const NOTHING_CONNECTED: &str = "Nothing is connected. Open a recording first.";
 
@@ -219,23 +237,39 @@ fn mains(settings: &Settings) -> Mains {
 
 /// The recording folder to play for what the person chose: the folder itself when it is a
 /// recording, `part-01` of a session folder, and a sentence for anything else.
-fn recording_in(chosen: &Path) -> Result<PathBuf, String> {
+///
+/// What was chosen is input that cannot be trusted. Nothing in it is opened before
+/// [`check_recording`] has passed: real folders and plain files only, no links, within the
+/// sizes a recording of 24 hours can have. Of a session folder the first part is played
+/// under the name the app gives it, never a name taken from the session's files.
+pub fn recording_to_play(chosen: &Path) -> Result<PathBuf, String> {
     let name = folder_name(chosen);
-    if chosen.is_file() {
-        return Err(format!(
-            "{name} is a file, not a recording folder. A raw capture file can be made into a \
-             recording folder with examples/bin_to_recording.rs."
-        ));
+    let exists = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    let plain_file =
+        |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
+    match std::fs::symlink_metadata(chosen) {
+        Err(_) => return Err(format!("There is no folder named {name}.")),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "{name} is a link to another place and is not opened."
+            ))
+        }
+        Ok(meta) if meta.file_type().is_file() => {
+            return Err(format!(
+                "{name} is a file, not a recording folder. A raw capture file can be made \
+                 into a recording folder with examples/bin_to_recording.rs."
+            ))
+        }
+        Ok(meta) if !meta.file_type().is_dir() => return Err(format!("{name} is not a folder.")),
+        Ok(_) => {}
     }
-    if !chosen.is_dir() {
-        return Err(format!("There is no folder named {name}."));
-    }
-    if chosen.join("raw.bin").is_file() && chosen.join("meta.json").is_file() {
+    if exists(&chosen.join("raw.bin")) || exists(&chosen.join("meta.json")) {
+        check_recording(chosen)?;
         return Ok(chosen.to_path_buf());
     }
-    // Of a session folder its first part is played, under the name the app gives it.
     let first = chosen.join(part_dir(1));
-    if chosen.join(SESSION_FILE).is_file() && first.join("raw.bin").is_file() {
+    if plain_file(&chosen.join(SESSION_FILE)) && exists(&first) {
+        check_recording(&first)?;
         return Ok(first);
     }
     Err(format!(
@@ -243,30 +277,38 @@ fn recording_in(chosen: &Path) -> Result<PathBuf, String> {
     ))
 }
 
-/// Make `spec` the source, describe its first part and start its preview.
+/// Make `spec` the source, describe its first part and start its preview. The recordings
+/// are checked and read before the shared state is taken, so a slow folder holds nothing up.
 fn open(app: &AppHandle, name: String, spec: ReplaySpec) -> Result<ReplayInfo, String> {
-    let mut hub = hub();
-    if hub.running() {
+    if hub().running() {
         return Err(SESSION_RUNNING.to_string());
     }
     let first = spec.parts.first().cloned().unwrap_or_default();
     let speed = spec.speed;
+    // Checks every part ([`check_recording`]) before it reads any.
     let mut source = Source::replay(spec)?;
     let recording = read_recording(&first)
         .map_err(|e| format!("The recording {name} could not be read: {}.", describe(&e)))?;
+    let positions = recording.meta.samples.saturating_add(recording.meta.lost);
     let info = ReplayInfo {
         name,
-        seconds: (recording.meta.samples + recording.meta.lost) as f64 / 250.0,
+        seconds: positions as f64 / 250.0,
         samples: recording.meta.samples,
         lost: recording.meta.lost,
         finished: recording.meta.finished,
         markers: recording.markers,
         speed,
     };
+    drop(recording.data);
+    let (settings, _) = in_use(app)?;
+
+    let mut hub = hub();
+    if hub.running() {
+        return Err(SESSION_RUNNING.to_string());
+    }
     if let Some(old) = hub.preview.take() {
         old.end();
     }
-    let (settings, _) = in_use(app)?;
     let link = match source.next() {
         Next::Link(link) => link,
         Next::Wait(why) => return Err(why),
@@ -298,38 +340,74 @@ pub fn load_settings(app: AppHandle) -> Result<Settings, String> {
     Ok(settings::load(&places(&app)?))
 }
 
-/// Store `settings`; answers them as stored.
+/// Store `settings`; answers them as stored. The page cannot change where sessions are
+/// saved: the sessions folder in `settings` must be the one already stored.
 #[tauri::command]
 pub fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
-    settings::save(&places(&app)?, &settings)
+    let places = places(&app)?;
+    if settings.sessions_dir != settings::load(&places).sessions_dir {
+        return Err(SESSIONS_FOLDER_BY_CHOOSER.to_string());
+    }
+    settings::save(&places, &settings)
 }
 
-/// Open a recording folder for viewing and start its preview. With no path the folder
-/// chooser is shown; `None` when the person cancelled it.
+/// Let the person choose the folder sessions are saved in, with the system's folder chooser,
+/// and store it. Answers the settings as stored, or `None` when the person cancelled.
 #[tauri::command(async)]
-pub fn open_replay(
-    app: AppHandle,
-    path: Option<String>,
+pub fn choose_sessions_folder(app: AppHandle) -> Result<Option<Settings>, String> {
+    let Some(folder) = chooser::choose_folder(&app)? else {
+        return Ok(None);
+    };
+    let folder = folder
+        .to_str()
+        .ok_or("The folder's name cannot be stored.")?
+        .to_string();
+    let places = places(&app)?;
+    let mut stored = settings::load(&places);
+    stored.sessions_dir = Some(folder);
+    settings::save(&places, &stored).map(Some)
+}
+
+/// Save sessions in the default folder again. Answers the settings as stored.
+#[tauri::command]
+pub fn use_default_sessions_folder(app: AppHandle) -> Result<Settings, String> {
+    let places = places(&app)?;
+    let mut stored = settings::load(&places);
+    stored.sessions_dir = None;
+    settings::save(&places, &stored)
+}
+
+/// Play `chosen` for viewing at `speed`, after it has been checked.
+fn open_for_viewing(
+    app: &AppHandle,
+    chosen: &Path,
     speed: Option<f64>,
-) -> Result<Option<ReplayInfo>, String> {
+) -> Result<ReplayInfo, String> {
     if hub().running() {
         return Err(SESSION_RUNNING.to_string());
     }
-    let chosen = match path {
-        Some(path) => PathBuf::from(path),
-        None => match chooser::choose_folder(&app)? {
-            Some(folder) => folder,
-            None => return Ok(None),
-        },
-    };
-    let recording = recording_in(&chosen)?;
+    let recording = recording_to_play(chosen)?;
     let spec = ReplaySpec {
         parts: vec![recording],
         speed: speed.unwrap_or(1.0),
         gap_s: 0.0,
         as_link: false,
     };
-    open(&app, folder_name(&chosen), spec).map(Some)
+    open(app, folder_name(chosen), spec)
+}
+
+/// Let the person choose a recording folder with the system's folder chooser, open it for
+/// viewing and start its preview. `None` when the person cancelled. The page names no
+/// folder.
+#[tauri::command(async)]
+pub fn open_replay(app: AppHandle, speed: Option<f64>) -> Result<Option<ReplayInfo>, String> {
+    if hub().running() {
+        return Err(SESSION_RUNNING.to_string());
+    }
+    let Some(chosen) = chooser::choose_folder(&app)? else {
+        return Ok(None);
+    };
+    open_for_viewing(&app, &chosen, speed).map(Some)
 }
 
 /// Start a session on the source that was opened, played from its beginning.
@@ -383,32 +461,44 @@ pub fn read_session(app: AppHandle, id: String) -> Result<SessionDetail, String>
     log::read(&in_use(&app)?.1, &id)
 }
 
-/// Write the CSV of every saved session to `path`, or into the sessions folder.
+/// Write the CSV of every saved session where the person says, with the system's save
+/// panel. `None` when the person cancelled. The page names no place.
 #[tauri::command(async)]
-pub fn export_csv(app: AppHandle, path: Option<String>) -> Result<CsvWritten, String> {
-    let out = path.map(PathBuf::from);
-    log::export_csv(&in_use(&app)?.1, out.as_deref())
+pub fn export_csv(app: AppHandle) -> Result<Option<CsvWritten>, String> {
+    let sessions = in_use(&app)?.1;
+    let Some(out) = chooser::choose_save_file(&app, CSV_FILE)? else {
+        return Ok(None);
+    };
+    log::export_csv(&sessions, Some(&out)).map(Some)
 }
 
-/// Show a session's folder, or the sessions folder, in the Finder.
+/// Show a session's folder, or the sessions folder, in the Finder. Only a real folder
+/// inside the sessions folder is shown: the id must be one plain name, and a link is not
+/// followed.
 #[tauri::command(async)]
 pub fn reveal(app: AppHandle, id: Option<String>) -> Result<(), String> {
     let sessions = in_use(&app)?.1;
     let folder = match &id {
         Some(id) => {
             log::check_id(id)?;
-            sessions.join(id)
-        }
-        None => sessions,
-    };
-    if !folder.is_dir() {
-        return Err(match &id {
-            Some(id) => format!("There is no saved session named {id}."),
-            None => {
-                "The sessions folder has not been made yet: no session has been saved.".to_string()
+            let folder = sessions.join(id);
+            let real =
+                std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_dir());
+            if !real {
+                return Err(format!("There is no saved session named {id}."));
             }
-        });
-    }
+            folder
+        }
+        None => {
+            if !sessions.is_dir() {
+                return Err(
+                    "The sessions folder has not been made yet: no session has been saved."
+                        .to_string(),
+                );
+            }
+            sessions
+        }
+    };
     // The folder is one argument of the program, never part of a command line.
     std::process::Command::new("/usr/bin/open")
         .arg("-R")
@@ -418,39 +508,96 @@ pub fn reveal(app: AppHandle, id: Option<String>) -> Result<(), String> {
         .map_err(|e| format!("The Finder could not be asked to show the folder: {e}."))
 }
 
-/// In a self-test run: recordings played as the link (a session on them may be saved).
-#[tauri::command(async)]
-pub fn selftest_source(
-    app: AppHandle,
-    parts: Vec<String>,
-    speed: f64,
-    gap_s: f64,
-) -> Result<ReplayInfo, String> {
-    let parts: Vec<PathBuf> = parts.into_iter().map(PathBuf::from).collect();
-    let name = parts.first().map(|p| folder_name(p)).unwrap_or_default();
-    let spec = ReplaySpec {
-        parts,
-        speed,
-        gap_s,
-        as_link: true,
-    };
-    open(&app, name, spec)
-}
-
-/// In a self-test run: the scenario the test wrote.
-#[tauri::command]
-pub fn selftest_scenario() -> Result<Value, String> {
+/// The scenario of a self-test run: the file the test named in the environment.
+fn scenario() -> Result<Value, String> {
     let file = std::env::var_os(SCENARIO).ok_or("no scenario file was named")?;
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// In a self-test run: the scenario the test wrote.
+#[tauri::command]
+pub fn selftest_scenario() -> Result<Value, String> {
+    scenario()
+}
+
+/// In a self-test run: the recordings the scenario names (`parts`, `speed`, `gap_s`), played
+/// as the link, so that a session on them may be saved. The page passes nothing.
+#[tauri::command(async)]
+pub fn selftest_source(app: AppHandle) -> Result<ReplayInfo, String> {
+    let scenario = scenario()?;
+    let parts: Vec<PathBuf> = scenario["parts"]
+        .as_array()
+        .ok_or("the scenario names no parts")?
+        .iter()
+        .filter_map(|part| part.as_str().map(PathBuf::from))
+        .collect();
+    let name = parts.first().map(|p| folder_name(p)).unwrap_or_default();
+    let spec = ReplaySpec {
+        parts,
+        speed: scenario["speed"].as_f64().unwrap_or(1.0),
+        gap_s: scenario["gap_s"].as_f64().unwrap_or(0.0),
+        as_link: true,
+    };
+    open(&app, name, spec)
+}
+
+/// In a self-test run: what `open_replay` does once the person has chosen a folder, with
+/// the folder the scenario names (`path`, `replay_speed`). The page passes nothing.
+#[tauri::command(async)]
+pub fn selftest_open_replay(app: AppHandle) -> Result<ReplayInfo, String> {
+    let scenario = scenario()?;
+    let path = scenario["path"]
+        .as_str()
+        .ok_or("the scenario names no path")?;
+    open_for_viewing(&app, Path::new(path), scenario["replay_speed"].as_f64())
+}
+
+/// Whether `name` is one plain file name that ends with `.csv`.
+fn is_csv_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    let one_plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part.to_str() == Some(name)
+    );
+    one_plain
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0'])
+        && name.len() <= 100
+        && name.ends_with(".csv")
+        && name.len() > ".csv".len()
+}
+
+/// In a self-test run: write the CSV into the run's own folder under `name`, a plain file
+/// name that ends with `.csv`. (Outside a self-test run the place comes from the save
+/// panel.)
+#[tauri::command(async)]
+pub fn selftest_export_csv(app: AppHandle, name: String) -> Result<CsvWritten, String> {
+    let dir = selftest_dir().ok_or("this is not a self-test run")?;
+    if !is_csv_name(&name) {
+        return Err(NOT_A_CSV_NAME.to_string());
+    }
+    let out = dir.join(&name);
+    // A name that is taken by anything but a plain file is refused like a bad name.
+    if std::fs::symlink_metadata(&out).is_ok_and(|meta| !meta.file_type().is_file()) {
+        return Err(NOT_A_CSV_NAME.to_string());
+    }
+    log::export_csv(&in_use(&app)?.1, Some(&out))
+}
+
 /// The names of the commands of a self-test run only.
-const SELFTEST_ONLY: [&str; 2] = ["selftest_source", "selftest_scenario"];
+const SELFTEST_ONLY: [&str; 4] = [
+    "selftest_source",
+    "selftest_scenario",
+    "selftest_open_replay",
+    "selftest_export_csv",
+];
 /// The names of the session commands.
-const OWN: [&str; 11] = [
+const OWN: [&str; 13] = [
     "load_settings",
     "save_settings",
+    "choose_sessions_folder",
+    "use_default_sessions_folder",
     "open_replay",
     "start_session",
     "switch_task",
@@ -467,6 +614,8 @@ pub fn alone() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         load_settings,
         save_settings,
+        choose_sessions_folder,
+        use_default_sessions_folder,
         open_replay,
         start_session,
         switch_task,
@@ -487,6 +636,8 @@ pub fn beside(
     let own: Box<dyn Fn(Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
         load_settings,
         save_settings,
+        choose_sessions_folder,
+        use_default_sessions_folder,
         open_replay,
         start_session,
         switch_task,
@@ -497,7 +648,9 @@ pub fn beside(
         export_csv,
         reveal,
         selftest_source,
-        selftest_scenario
+        selftest_scenario,
+        selftest_open_replay,
+        selftest_export_csv
     ]);
     move |invoke| {
         let name = invoke.message.command();

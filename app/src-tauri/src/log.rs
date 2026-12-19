@@ -709,6 +709,16 @@ pub fn export_csv(sessions_dir: &Path, out: Option<&Path>) -> Result<CsvWritten,
         }
     };
     let file_name = folder_name(&path);
+    // Never through a link: what is already at the path is replaced only if it is a plain
+    // file.
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "The file {file_name} could not be written: something that is not a plain \
+                 file (it may be a link to another place) has that name."
+            ));
+        }
+    }
     fs::write(&path, text)
         .map_err(|e| format!("The file {file_name} could not be written: {e}."))?;
     Ok(CsvWritten {

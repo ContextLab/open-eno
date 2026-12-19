@@ -48,7 +48,7 @@ fn session_folder(run_dir: &Path) -> PathBuf {
     let folders: Vec<PathBuf> = std::fs::read_dir(&sessions)
         .unwrap_or_else(|e| panic!("no sessions folder in {}: {e}", run_dir.display()))
         .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir())
+        .filter(|p| std::fs::symlink_metadata(p).unwrap().file_type().is_dir())
         .collect();
     assert_eq!(folders.len(), 1, "{folders:?}");
     folders.into_iter().next().unwrap()
@@ -186,7 +186,9 @@ fn a_focus_session_runs_end_to_end_in_the_app() {
         info["csv"],
         json!({ "file_name": "open-eno-work-log.csv", "rows": 2 })
     );
-    assert!(run.dir.join("sessions/open-eno-work-log.csv").is_file());
+    // The self-test's CSV is written into the run folder, under the name the page gave.
+    assert!(run.dir.join("open-eno-work-log.csv").is_file());
+    assert!(!run.dir.join("sessions/open-eno-work-log.csv").exists());
     let write = file.tasks[0].end_s.unwrap() - file.tasks[0].start_s;
     let read = file.tasks[1].end_s.unwrap() - file.tasks[1].start_s;
     assert!((90.0..=92.0).contains(&write), "{write}");
@@ -199,7 +201,15 @@ fn a_focus_session_runs_end_to_end_in_the_app() {
     // and the run folder holds only what a run writes.
     let mut top = names(&run.dir);
     top.retain(|name| name != "settings.json");
-    assert_eq!(top, ["progress.json", "results.json", "sessions"]);
+    assert_eq!(
+        top,
+        [
+            "open-eno-work-log.csv",
+            "progress.json",
+            "results.json",
+            "sessions"
+        ]
+    );
 }
 
 #[test]
@@ -325,6 +335,7 @@ fn a_recording_opened_for_viewing_runs_a_whole_session_and_saves_nothing() {
     let scenario = json!({
         "name": "replay",
         "path": text(&stepped),
+        "replay_speed": 20,
         "args": { "kind": "focus", "save": true },
     });
     let run = run_scenario(&dir, &scenario, &[]);
@@ -352,17 +363,44 @@ fn a_recording_opened_for_viewing_runs_a_whole_session_and_saves_nothing() {
 #[test]
 fn commands_out_of_order_are_refused_with_sentences() {
     let dir = TempDir::new("app-order");
-    let raw = dir.join("capture.bin");
-    std::fs::write(&raw, fixture("start_6s.bin")).unwrap();
+    let stepped = stepped_dir(&dir);
+    // A folder outside the run folder, which no command may write to or show.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let bad_csv_names = [
+        "../x.csv".to_string(),
+        "a/b.csv".to_string(),
+        elsewhere.join("x.csv").to_str().unwrap().to_string(),
+        "x.txt".to_string(),
+        ".csv".to_string(),
+        "..".to_string(),
+        String::new(),
+        "linked.csv".to_string(),
+    ];
     let scenario = json!({
         "name": "order",
-        "parts": [text(&stepped_dir(&dir))],
+        "parts": [text(&stepped)],
         "speed": 16,
-        "raw_file": text(&raw),
+        "path": text(&stepped),
+        "elsewhere": text(&elsewhere),
+        "bad_csv_names": bad_csv_names,
         "args": { "kind": "focus", "save": true },
     });
+    // Before the run: a name in the run folder that is a link to a file elsewhere, and a
+    // name in the sessions folder that is a link to a folder elsewhere.
+    let (run_dir, _) = environment(&dir, &scenario);
+    std::fs::create_dir_all(run_dir.join("sessions")).unwrap();
+    let target = elsewhere.join("target.csv");
+    std::fs::write(&target, "untouched").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, run_dir.join("linked.csv")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, run_dir.join("sessions/a-link")).unwrap();
+    }
     let run = run_scenario(&dir, &scenario, &[]);
     let info = run.info("order");
+    let by_chooser = "The sessions folder is chosen with the folder chooser.";
+    let not_a_name = "That is not the name of a saved session.";
     let expected = [
         (
             "start_without_source",
@@ -371,6 +409,7 @@ fn commands_out_of_order_are_refused_with_sentences() {
         ("end_without_session", "No session is running."),
         ("switch_without_session", "No session is running."),
         ("marker_without_session", "No session is running."),
+        ("sessions_dir_from_page", by_chooser),
         ("second_start", "A session is already running."),
         (
             "source_while_running",
@@ -381,27 +420,47 @@ fn commands_out_of_order_are_refused_with_sentences() {
             "A session is running. End it first.",
         ),
         ("switch_after_end", "No session is running."),
-        ("read_bad_id", "That is not the name of a saved session."),
-        ("reveal_bad_id", "That is not the name of a saved session."),
+        ("read_bad_id", not_a_name),
+        ("read_absolute_id", not_a_name),
+        ("reveal_bad_id", not_a_name),
+        ("reveal_absolute_id", not_a_name),
+        ("reveal_nobody", "There is no saved session named nobody."),
+        ("reveal_a_link", "There is no saved session named a-link."),
     ];
     for (key, sentence) in expected {
         assert_eq!(info[key], sentence, "{key}");
     }
+    for key in ["bad_baseline", "long_marker", "marker_with_a_line_break"] {
+        let why = info[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{key} was not refused"));
+        assert!(why.ends_with('.'), "{key}: {why}");
+    }
+    // The settings: what the page may change was stored, in the run folder; the sessions
+    // folder stayed the run's own.
+    assert_eq!(info["loaded"]["baseline_s"], 60);
+    assert!(info["loaded"]["sessions_dir"].is_null());
+    assert_eq!(info["saved_baseline_s"], 90);
+    assert_eq!(info["after"]["baseline_s"], 90);
+    assert!(info["after"]["sessions_dir"].is_null());
+    assert_eq!(info["started"]["baseline_s"], 90);
+    assert!(run.dir.join("settings.json").is_file());
     assert_eq!(info["ended_by"], "user");
     assert_eq!(info["end_twice_same"], true);
-    let raw_file = info["raw_file"].as_str().unwrap();
-    assert!(
-        raw_file.contains("examples/bin_to_recording.rs"),
-        "{raw_file}"
-    );
-    // The file is named, not its path: the only slash is the one in the example's own path.
-    assert!(raw_file.contains("capture.bin"), "{raw_file}");
-    assert!(
-        !raw_file
-            .replace("examples/bin_to_recording.rs", "")
-            .contains('/'),
-        "{raw_file}"
-    );
+    // The CSV names.
+    for name in &bad_csv_names {
+        let why = info["csv_names"][name]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name:?} was not refused"));
+        assert_eq!(
+            why,
+            "The file's name must be a plain name that ends with .csv."
+        );
+    }
+    assert_eq!(info["csv"], json!({ "file_name": "log.csv", "rows": 1 }));
+    assert!(run.dir.join("log.csv").is_file());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    assert_eq!(names(&elsewhere), ["target.csv"]);
     let folder = session_folder(&run.dir);
     assert!(read_session_file(&folder).unwrap().finished);
 }

@@ -71,8 +71,9 @@ async function watch() {
   return seen;
 }
 
-const source = () =>
-  invoke("selftest_source", { parts: scenario.parts, speed: scenario.speed, gapS: scenario.gap_s ?? 0 });
+// The backend reads the recordings to play from the scenario file itself: the page names
+// no path.
+const source = () => invoke("selftest_source");
 
 async function session() {
   const seen = await watch();
@@ -93,7 +94,7 @@ async function session() {
   await seen.ended;
   const list = await invoke("list_sessions");
   const detail = list.sessions.length ? await invoke("read_session", { id: list.sessions[0].id }) : null;
-  const csv = await invoke("export_csv", {});
+  const csv = await invoke("selftest_export_csv", { name: "open-eno-work-log.csv" });
   expect(seen.errors.length === 0, "a command during the session was refused", { errors: seen.errors });
   return {
     opened,
@@ -120,30 +121,48 @@ async function order() {
   info.end_without_session = await refusal("end_session");
   info.switch_without_session = await refusal("switch_task", { label: "x" });
   info.marker_without_session = await refusal("add_marker", { text: "x" });
+  // Settings: the page may change them, but not where sessions are saved.
+  const loaded = await invoke("load_settings");
+  info.loaded = loaded;
+  const saved = await invoke("save_settings", { settings: { ...loaded, baseline_s: 90 } });
+  info.saved_baseline_s = saved.baseline_s;
+  info.sessions_dir_from_page = await refusal("save_settings", {
+    settings: { ...saved, sessions_dir: scenario.elsewhere },
+  });
+  info.bad_baseline = await refusal("save_settings", { settings: { ...saved, baseline_s: 5 } });
+  info.after = await invoke("load_settings");
   await source();
   const started = await invoke("start_session", { args: scenario.args });
   info.started = started;
   info.second_start = await refusal("start_session", { args: scenario.args });
-  info.source_while_running = await refusal("selftest_source", {
-    parts: scenario.parts,
-    speed: scenario.speed,
-    gapS: 0,
-  });
-  info.replay_while_running = await refusal("open_replay", { path: scenario.parts[0] });
+  info.source_while_running = await refusal("selftest_source");
+  info.replay_while_running = await refusal("selftest_open_replay");
+  info.long_marker = await refusal("add_marker", { text: "x".repeat(61) });
+  info.marker_with_a_line_break = await refusal("add_marker", { text: "a\nb" });
   const first = await invoke("end_session");
   const second = await invoke("end_session");
   info.ended_by = first.ended_by;
   info.end_twice_same = JSON.stringify(first) === JSON.stringify(second);
   info.switch_after_end = await refusal("switch_task", { label: "x" });
   info.read_bad_id = await refusal("read_session", { id: "../x" });
+  info.read_absolute_id = await refusal("read_session", { id: scenario.elsewhere });
   info.reveal_bad_id = await refusal("reveal", { id: "../x" });
-  info.raw_file = await refusal("open_replay", { path: scenario.raw_file });
+  info.reveal_absolute_id = await refusal("reveal", { id: scenario.elsewhere });
+  info.reveal_nobody = await refusal("reveal", { id: "nobody" });
+  info.reveal_a_link = await refusal("reveal", { id: "a-link" });
+  // The self-test's own CSV goes into the run folder under a plain name and nowhere else.
+  info.csv_names = {};
+  for (const name of scenario.bad_csv_names) {
+    info.csv_names[name] = await refusal("selftest_export_csv", { name });
+  }
+  const csv = await invoke("selftest_export_csv", { name: "log.csv" });
+  info.csv = { file_name: csv.file_name, rows: csv.rows };
   return info;
 }
 
 async function replay() {
   const seen = await watch();
-  const opened = await invoke("open_replay", { path: scenario.path, speed: 20 });
+  const opened = await invoke("selftest_open_replay");
   seen.asked = true;
   const started = await invoke("start_session", { args: scenario.args });
   await seen.ended;
