@@ -85,7 +85,11 @@ register(
     const one = wav(new Float32Array(8), new Float32Array(8), SR);
     info.bad_name_refused = await refused(invoke("selftest_save_wav", { name: "../deep_work", data: base64(one) }));
     info.not_a_wav_refused = await refused(invoke("selftest_save_wav", { name: "not_sound", data: btoa("x".repeat(64)) }));
-    expect(info.bad_name_refused && info.not_a_wav_refused, "a file that should be refused was saved", info);
+    // A file past the size limit (12 MiB): 70 s of silence with a true WAV header.
+    const long = wav(new Float32Array(70 * SR), new Float32Array(70 * SR), SR);
+    info.too_large_bytes = long.length;
+    info.too_large_refused = await refused(invoke("selftest_save_wav", { name: "too_large", data: base64(long) }));
+    expect(info.bad_name_refused && info.not_a_wav_refused && info.too_large_refused, "a file that should be refused was saved", info);
     return info;
   },
   240000,

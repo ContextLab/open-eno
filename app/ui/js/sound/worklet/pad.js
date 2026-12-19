@@ -19,11 +19,21 @@ for (let i = 0; i < TABLE; i++) SINE[i] = Math.sin((TAU * i) / TABLE);
 
 const hold = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
+/** How many tables exist, and how many of them were built while a block was being made. */
+export const tableCounts = { ready: 0, built_in_process: 0 };
+let inProcess = false;
+/** The layers processor says when it is inside its audio callback. */
+export const markProcess = (on) => {
+  inProcess = on;
+};
+
 /**
  * The 16 tables of a palette using its first `limit` partials. Partial n has the palette's
  * weight times exp(-(n - 1) rollOff(b)) at brightness b; each table has RMS 0.5.
  */
 function buildTables(partials, limit) {
+  tableCounts.ready += BRIGHTNESSES;
+  if (inProcess) tableCounts.built_in_process += BRIGHTNESSES;
   const tables = [];
   for (let b = 0; b < BRIGHTNESSES; b++) {
     const slope = rollOff(b / (BRIGHTNESSES - 1));
@@ -46,13 +56,22 @@ function buildTables(partials, limit) {
   return tables;
 }
 
+/**
+ * Every table the pad can ask for, built when the module is loaded (before the processor
+ * exists, so never inside the audio callback): for each palette, one set of 16 for each
+ * partial limit.
+ */
+const TABLES = {};
+for (const name of Object.keys(PALETTES)) {
+  TABLES[name] = PARTIAL_LIMITS.map((limit) => buildTables(PALETTES[name].partials, limit));
+}
+
 export class Pad {
   /** `random` supplies the detune, the phases and the slow movements of each voice. */
   constructor(sampleRate, random) {
     this.sr = sampleRate;
     this.random = random;
     this.chords = [];
-    this.tables = new Map();
     /** Where between the tables the pad reads now, 0 to 7; follows the brightness. */
     this.position = null;
   }
@@ -63,14 +82,14 @@ export class Pad {
   }
 
   tablesFor(paletteName, hz) {
-    const limit = PARTIAL_LIMITS.find((k) => k * hz <= 0.45 * this.sr) ?? 1;
-    const name = `${paletteName}/${limit}`;
-    let tables = this.tables.get(name);
-    if (!tables) {
-      tables = buildTables(PALETTES[paletteName].partials, limit);
-      this.tables.set(name, tables);
+    let index = PARTIAL_LIMITS.length - 1;
+    for (let i = 0; i < PARTIAL_LIMITS.length; i++) {
+      if (PARTIAL_LIMITS[i] * hz <= 0.45 * this.sr) {
+        index = i;
+        break;
+      }
     }
-    return tables;
+    return TABLES[paletteName][index];
   }
 
   /**
@@ -176,6 +195,12 @@ export class Pad {
       }
     }
     // A chord that has faded out is dropped; its last block ended at a gain of zero.
-    this.chords = this.chords.filter((c) => c.outLength === 0 || c.outAge < c.outLength);
+    const chords = this.chords;
+    let kept = 0;
+    for (let i = 0; i < chords.length; i++) {
+      const chord = chords[i];
+      if (chord.outLength === 0 || chord.outAge < chord.outLength) chords[kept++] = chord;
+    }
+    chords.length = kept;
   }
 }

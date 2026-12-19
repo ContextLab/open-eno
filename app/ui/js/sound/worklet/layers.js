@@ -4,11 +4,11 @@
 // Three stereo outputs: everything dry; the melody alone; the pad alone (the last two feed the
 // delay and the reverb of the graph in engine.js).
 import { rng } from "../rng.js";
-import { normalise, targets } from "../settings.js";
+import { normalise, targets, targetsInto } from "../settings.js";
 import { chordNotes, progression } from "../theory.js";
 import { Bed } from "./bed.js";
 import { Melody } from "./melody.js";
-import { Pad } from "./pad.js";
+import { Pad, markProcess, tableCounts } from "./pad.js";
 import { Pedal } from "./pedal.js";
 import { Pulse } from "./pulse.js";
 
@@ -47,6 +47,8 @@ class Layers extends AudioWorkletProcessor {
     this.reading = asControl(given.control === undefined ? 0.5 : given.control);
     this.control = this.reading ?? 0.5;
     this.now = targets(this.settings, this.control);
+    // What the settings and the control value ask for, written afresh each block.
+    this.want = targets(this.settings, this.control);
     // Changes to apply at a set time, for renders that must be repeatable.
     this.script = (Array.isArray(given.script) ? given.script : [])
       .filter((entry) => entry && Number.isFinite(entry.at_s))
@@ -113,13 +115,25 @@ class Layers extends AudioWorkletProcessor {
     this.nextChord = this.frames + Math.round(s.chord_seconds * sampleRate);
   }
 
+  /** Buffers for blocks of `n` samples: only ever called if a block is not 128 long. */
+  resize(n) {
+    this.padLeft = new Float32Array(n);
+    this.padRight = new Float32Array(n);
+    this.melodyLeft = new Float32Array(n);
+    this.melodyRight = new Float32Array(n);
+    this.melody.resize(n);
+  }
+
   sounds(layer) {
     return this.solo === null || this.solo === layer;
   }
 
   process(_inputs, outputs) {
     if (this.stopped) return false;
-    const [dry, melodyOut, padOut] = outputs;
+    markProcess(true);
+    const dry = outputs[0];
+    const melodyOut = outputs[1];
+    const padOut = outputs[2];
     const left = dry[0];
     const right = dry[1] ?? dry[0];
     const n = left.length;
@@ -132,7 +146,7 @@ class Layers extends AudioWorkletProcessor {
     this.control += (toward - this.control) * (1 - Math.exp(-seconds / controlS));
 
     // The properties of the sound ease toward what the settings and the control value ask.
-    const want = targets(this.settings, this.control);
+    const want = targetsInto(this.want, this.settings, this.control);
     const ease = 1 - Math.exp(-seconds / EASE_S);
     const easeMode = 1 - Math.exp(-seconds / MODE_S);
     const p = this.now;
@@ -150,8 +164,9 @@ class Layers extends AudioWorkletProcessor {
     }
     this.mostChords = Math.max(this.mostChords, this.pad.count);
 
-    const padLeft = this.padLeft.length === n ? this.padLeft : (this.padLeft = new Float32Array(n));
-    const padRight = this.padRight.length === n ? this.padRight : (this.padRight = new Float32Array(n));
+    if (this.padLeft.length !== n) this.resize(n);
+    const padLeft = this.padLeft;
+    const padRight = this.padRight;
     padLeft.fill(0);
     padRight.fill(0);
     this.pad.render(padLeft, padRight, n, p.bright, p.width);
@@ -167,10 +182,6 @@ class Layers extends AudioWorkletProcessor {
     }
     if (this.sounds("pedal")) this.pedal.render(left, right, n, p);
 
-    if (this.melodyLeft.length !== n) {
-      this.melodyLeft = new Float32Array(n);
-      this.melodyRight = new Float32Array(n);
-    }
     const melodyLeft = this.melodyLeft;
     const melodyRight = this.melodyRight;
     melodyLeft.fill(0);
@@ -210,8 +221,11 @@ class Layers extends AudioWorkletProcessor {
         most_notes: this.melody.most,
         notes_started: this.melody.started,
         notes: this.melody.takeKept(),
+        tables_ready: tableCounts.ready,
+        tables_built_in_process: tableCounts.built_in_process,
       });
     }
+    markProcess(false);
     return true;
   }
 }

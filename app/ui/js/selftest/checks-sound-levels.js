@@ -152,17 +152,19 @@ register(
     const settings = defaultsFor("focus");
     const layers = (seed) => renderLayers({ settings, control: 0.5, seed, seconds: 10 });
     const engine = (seed) => renderEngine({ settings, control: 0.5, seed, seconds: 10 });
-    const [l1, l2, l3, e1, e2] = await inBatches([
+    const [l1, l2, l3, e1, e2, e3] = await inBatches([
       () => layers(7),
       () => layers(7),
       () => layers(8),
       () => engine(7),
       () => engine(7),
+      () => engine(8),
     ]);
     return {
       layers_largest_difference: largestDifference(l1, l2),
       engine_largest_difference: largestDifference(e1, e2),
       other_seed_largest_difference: largestDifference(l1, l3),
+      engine_other_seed_largest_difference: largestDifference(e1, e3),
       layers_peak: Math.max(stats(l1.left).peak, stats(l1.right).peak),
     };
   },

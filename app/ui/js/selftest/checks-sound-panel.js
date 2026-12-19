@@ -8,7 +8,7 @@ import { FOLLOW_TARGETS, RANGES, defaultsFor } from "../sound/settings.js";
 import { WORDS } from "../wording.js";
 import { stats } from "./measure.js";
 import { channels, collect, framesToRender, postsToExpect, renderEngine } from "./render.js";
-import { expect, register, sleep } from "./run.js";
+import { expect, invoke, register, sleep } from "./run.js";
 
 const SR = 48000;
 const W = WORDS.sound;
@@ -22,6 +22,12 @@ function wordsOf(value, into = new Set()) {
   if (typeof value === "string") into.add(value);
   else if (value && typeof value === "object") for (const inner of Object.values(value)) wordsOf(inner, into);
   return into;
+}
+
+/** Have the backend press a real key in the app's window, and give the page time to act on it. */
+async function press(key, count = 1) {
+  await invoke("selftest_key", { key, count });
+  await sleep(40 + 25 * count);
 }
 
 /** Type a name and press the save button, as a person would. */
@@ -70,13 +76,11 @@ async function toneStep(info) {
     tone.dispatchEvent(new KeyboardEvent(type, { key: "ArrowRight", code: "ArrowRight", bubbles: true }));
   }
   // A key event made by a script is not trusted, and the web view does not let it move a
-  // slider. What a real arrow key does to a native slider is one step up and an input event,
-  // so that is done here when the made-up key did nothing.
+  // slider: that is recorded, and then the backend presses the real right-arrow key in the
+  // app's window (see `selftest_key`).
   info.synthetic_arrow_key_moved_the_slider = Number(tone.value) !== before;
-  if (!info.synthetic_arrow_key_moved_the_slider) {
-    tone.stepUp();
-    fire(tone, "input");
-  }
+  await press("right");
+  info.real_arrow_key_moved_the_slider = Number(tone.value) !== before;
   info.tone_before = before;
   info.tone_after = Number(tone.value);
   info.tone_had_focus = document.activeElement === tone;
@@ -140,7 +144,7 @@ async function choosePreset(info) {
 }
 
 /** Labels, the tab key, every choice, saving and wording, on a panel with nothing behind it. */
-function everyControl(info) {
+async function everyControl(info) {
   let settings = defaultsFor("focus");
   let saved = [];
   let savedCalls = 0;
@@ -186,11 +190,23 @@ function everyControl(info) {
     const label = c.id ? root.querySelector(`label[for="${c.id}"]`) : null;
     return !label || label.textContent.trim() === "" || label.offsetParent === null;
   }).length;
-  info.controls_not_reachable_by_tab = controls.filter((c) => {
+  info.controls_not_focusable = controls.filter((c) => {
     c.focus();
     return c.disabled || c.tabIndex < 0 || document.activeElement !== c || c.offsetParent === null;
   }).length;
-  // No picture of the window could be taken, so the layout is read from the page instead.
+  // The real Tab key, pressed once for every control, starting with nothing in focus.
+  document.activeElement?.blur();
+  const visited = [];
+  for (let i = 0; i < controls.length; i++) {
+    await press("tab");
+    visited.push(controls.indexOf(document.activeElement));
+  }
+  info.tab_key_visited = visited;
+  info.tab_order_is_the_order_on_the_page = visited.every((index, i) => index === i);
+  info.controls_not_reachable_by_tab = controls.filter((_, i) => !visited.includes(i)).length;
+  await press("shift_tab");
+  info.shift_tab_went_back_one = controls.indexOf(document.activeElement) === controls.length - 2;
+  // The layout as the page reports it.
   const frame = root.getBoundingClientRect();
   const boxes = controls.map((c) => c.getBoundingClientRect());
   info.panel_size = [Math.round(frame.width), Math.round(frame.height)];
@@ -201,7 +217,6 @@ function everyControl(info) {
   info.controls_overlapping = boxes.filter((a, i) =>
     boxes.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1),
   ).length;
-  info.fonts_used = [...new Set([root, ...controls].map((c) => getComputedStyle(c).fontFamily))];
   info.controls_with_their_own_tab_order = controls.filter((c) => c.hasAttribute("tabindex")).length;
 
   // Every visible word is the wording file's, a number with one of its units, or the name the
@@ -289,7 +304,7 @@ register(
     expect(mount() !== null, "the page has no place for the panel", info);
     await toneStep(info);
     await choosePreset(info);
-    everyControl(info);
+    await everyControl(info);
     await badFiles(info);
     return info;
   },

@@ -27,6 +27,9 @@ const PAGES: [&str; 4] = [
 ];
 const DEFAULT_TIMEOUT_S: u64 = 60;
 const PNG_PREFIX: &str = "data:image/png;base64,";
+/// The largest WAV file the page may save: a little more than a minute of 16-bit stereo at
+/// 48 kHz. The listening files are half a minute (5.8 MB).
+const WAV_MOST_BYTES: usize = 12 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Values in one `selftest-tick` event: about what one update of four signal traces holds.
 const TICK_VALUES: usize = 52;
@@ -204,6 +207,12 @@ pub fn selftest_save_wav(
     if !plain_name(&name) {
         return Err(format!("{name:?} is not a name a sound can be saved under"));
     }
+    // Four characters of base64 hold three bytes: refused before anything is decoded.
+    if data.len() / 4 * 3 > WAV_MOST_BYTES {
+        return Err(format!(
+            "the sound is larger than the {WAV_MOST_BYTES} bytes a self-test may save"
+        ));
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|e| e.to_string())?;
@@ -212,6 +221,108 @@ pub fn selftest_save_wav(
     }
     std::fs::write(out.0.join(format!("{name}.wav")), &bytes).map_err(|e| e.to_string())?;
     Ok(bytes.len() as u64)
+}
+
+/// Real key presses for the self-test: events made by AppKit and handed to the app's own
+/// window, which the web view treats as a person's typing (a key event made by a script in the
+/// page is not trusted and moves no native control).
+#[cfg(target_os = "macos")]
+mod keys {
+    use objc2::encode::{Encode, Encoding};
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use std::ffi::{c_void, CString};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+
+    // SAFETY: the layout and the name are those of CGPoint.
+    unsafe impl Encode for Point {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    const KEY_DOWN: usize = 10;
+    const KEY_UP: usize = 11;
+    const SHIFT: usize = 1 << 17;
+    /// The flags an arrow key carries: numeric pad and function.
+    const ARROW: usize = (1 << 21) | (1 << 23);
+
+    /// The key code, the characters and the modifier flags of a key the self-test may press.
+    pub fn known(key: &str) -> Option<(u16, &'static str, usize)> {
+        Some(match key {
+            "tab" => (48, "\t", 0),
+            "shift_tab" => (48, "\u{19}", SHIFT),
+            "left" => (123, "\u{f702}", ARROW),
+            "right" => (124, "\u{f703}", ARROW),
+            "down" => (125, "\u{f701}", ARROW),
+            "up" => (126, "\u{f700}", ARROW),
+            "space" => (49, " ", 0),
+            _ => return None,
+        })
+    }
+
+    /// Press and release a key in `window`, with `view` (the web view) as the one that gets it.
+    ///
+    /// # Safety
+    /// On the main thread, with `window` an NSWindow and `view` a view inside it.
+    pub unsafe fn press(window: *mut c_void, view: *mut c_void, key: (u16, &str, usize)) {
+        let window = window.cast::<AnyObject>();
+        let view = view.cast::<AnyObject>();
+        let (code, characters, flags) = key;
+        let text = CString::new(characters).expect("no NUL in a key's characters");
+        let _: bool = msg_send![window, makeFirstResponder: view];
+        let characters: *mut AnyObject =
+            msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()];
+        let number: isize = msg_send![window, windowNumber];
+        for kind in [KEY_DOWN, KEY_UP] {
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                keyEventWithType: kind,
+                location: Point { x: 0.0, y: 0.0 },
+                modifierFlags: flags,
+                timestamp: 0.0f64,
+                windowNumber: number,
+                context: std::ptr::null_mut::<AnyObject>(),
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: code,
+            ];
+            let _: () = msg_send![window, sendEvent: event];
+        }
+    }
+}
+
+/// Press a key `count` times in the app's own window, as a person would (see `keys`). The
+/// presses happen on the main thread soon after this returns.
+#[tauri::command]
+pub fn selftest_key(window: tauri::WebviewWindow, key: String, count: u32) -> Result<(), String> {
+    if count == 0 || count > 200 {
+        return Err("a key is pressed 1 to 200 times".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let known =
+            keys::known(&key).ok_or(format!("{key:?} is not a key the self-test presses"))?;
+        window
+            .with_webview(move |webview| {
+                for _ in 0..count {
+                    // SAFETY: Tauri runs this on the main thread and hands over its own window
+                    // and web view.
+                    unsafe { keys::press(webview.ns_window(), webview.inner(), known) };
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, key);
+        Err("real key presses are made on macOS only".into())
+    }
 }
 
 /// Send `count` `selftest-tick` events from a thread of the backend, `per_second` a second.

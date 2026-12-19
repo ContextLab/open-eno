@@ -11,8 +11,19 @@ export const LOOKAHEAD_S = 0.005;
 /** Time constant with which the limiter lets the level back up, in seconds. */
 export const RELEASE_S = 0.25;
 
-/** The gain of the volume control at slider position `v` (0 to 1). */
-export const volumeGain = (v) => Math.max(0, Math.min(1, v)) ** 1.5;
+/** The volume a session starts at, and the one used when a stored volume is unusable. */
+export const DEFAULT_VOLUME = 0.4;
+
+/**
+ * A slider position from anything at all (a settings file, for example), as `normalise`
+ * repairs settings: a number is held to 0 to 1; anything that is not a finite number (null,
+ * a missing value, NaN, text) becomes DEFAULT_VOLUME.
+ */
+export const repairVolume = (v) =>
+  typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : DEFAULT_VOLUME;
+
+/** The gain of the volume control at slider position `v`: never above 1, never NaN. */
+export const volumeGain = (v) => repairVolume(v) ** 1.5;
 
 /** Fade in at the start of a session, in seconds. */
 export const FADE_IN_S = 3;

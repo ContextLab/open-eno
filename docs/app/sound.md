@@ -24,6 +24,15 @@ last stage that can change a sample's size before the fade, mute and volume gain
 |Pulse|A soft low thump and a brush of noise at the chosen tempo|
 |Background|White, pink or brown noise, rain or ocean, all made from seeded noise|
 
+A change of key moves the pedal tone's pitch to the new note as a glide: its frequency is eased
+like every other property, with a time constant of 1.5 s, while the pad crosses to a new chord.
+
+Every wavetable (5 palettes, 8 partial limits, 16 brightnesses: 640) is built when the module
+is loaded, none inside the audio callback. The code that runs for every block of 128 samples
+makes no array and no object. What still allocates inside the callback is tied to an event,
+not to a block: the voices of a new chord, the partials of a new melody note, the choice of
+that note, and the state message posted four times a second.
+
 The layers pass through a delay and a generated reverb, a 35 Hz high-pass filter, the limiter,
 then the fade, mute and volume gains.
 
@@ -81,8 +90,20 @@ is a number computed from the signal, and the sound follows that number.
 
 No sample leaves the limiter above 0.7079 of full scale (−3 dBFS). The limiter looks 5 ms
 ahead, lowers its gain in time for a peak, releases over 0.25 s, clamps anything that would
-still pass, and puts out zero for a sample that is not a finite number. After it come only
-gains of at most 1: fade, mute and volume.
+still pass, and puts out zero for a sample that is not a finite number.
+
+After it come three gains, each at most 1 by construction, so none can raise the level:
+
+- the fade and the mute move through one function (`line` in `engine.js`) that holds every
+  target to 0 to 1 and ignores one that is not a number, whoever asks;
+- the volume is only ever set from `volumeGain`, which is `v^1.5` of a position held to 0 to 1.
+
+A volume that is not a finite number (null, missing, NaN, text, as a damaged settings file
+could hold) becomes the default, 0.4; a number out of range is held to the range
+(`repairVolume` in `limits.js`). If a start fails after its audio context was made, the context
+is closed before the error is passed on. A stop fades to silence before it closes the context,
+also when it comes in the middle of a pause's fade: from a partly faded level the fade takes
+that share of 1.5 s.
 
 This is a limit on the digital signal. The app cannot know how loud that signal is in a pair of
 headphones or speakers; that depends on the output device and the system volume.
@@ -163,7 +184,12 @@ non-finite sample. Given a square wave of size 4 by itself, it put out a peak of
 first 200 ms against 0.0675 from 4 to 5 s.
 
 The same seed gave the same samples, in the layers and through the whole engine (largest
-difference 0); another seed differed by up to 0.282.
+difference 0); another seed differed by up to 0.282 in the layers and 0.471 through the engine.
+
+Scripts that ask for what no caller should (a fade to 3, to −2, to NaN, over a negative time,
+a volume of 9 or NaN) gave a largest peak of 0.258. Volumes of null, undefined, NaN, text and
+an object each rendered the same samples as 0.4; −0.5 rendered silence and 7 the same as 1. A
+render with five changes of palette, register and key built 0 tables inside the callback.
 
 ### Changes without a click
 
@@ -193,14 +219,27 @@ Twenty minutes rendered in about 15 s: at most 2 chords and 10 notes sounding at
 ### The panel and the presets
 
 The real panel was mounted on the page with a real engine behind it. Of its 32 controls none
-lacked a visible label, none was unreachable by focus, none had a tab order of its own, none
-overlapped another or left the panel. Each of the 20 settings, the five follow boxes, the session kind, the volume and
-the mute box reported a new value when its control was moved. One step up on the tone slider
+lacked a visible label, none had a tab order of its own, none overlapped another or left the
+panel. The Tab key, pressed 32 times, visited the 32 controls in their order on the page, and
+Shift-Tab went back one. Each of the 20 settings, the five follow boxes, the session kind, the volume and
+the mute box reported a new value when its control was moved. The right-arrow key on the tone slider
 gave a rendered brightness of 0.60982 against 0.6 untouched. Choosing Glass study set the
 palette to glass, left the volume at 0.4 and called the volume callback 0 times. A saved preset
 read back equal; a shipped name and an empty name were refused; seven kinds of unreadable file
 gave an empty list; three damaged presets rendered finite, with peaks of 0.150 to 0.202. All 105
 texts shown were strings of `WORDS.sound`, numbers with one of its units, or the name typed.
+
+The keys are real ones: a self-test command (`selftest_key`) has AppKit make the key events and
+hands them to the app's own window, so the web view treats them as typing. A key event made by
+a script in the page moved nothing, which the check also records. The test needs the window to
+be the key window, so typing elsewhere while it runs can make it fail.
+
+### Stopping and failed starts
+
+On the live output, recorded just before the volume control: a stop half a second into a
+pause's fade found the level at an RMS of 0.054 (0.068 before the pause), took 1247 ms, and
+ended with the last 20 ms at exactly 0 and a click measure of 0. A start whose settings
+could not be read was rejected and left its audio context closed.
 
 ## Listening files
 
@@ -241,9 +280,6 @@ The peaks of those files were between 0.074 and 0.109.
 - Nobody has listened yet. Every statement here comes from measured samples, not from an ear.
 - The panel was not seen: a picture of the window could not be taken, so its layout was read
   from the page (sizes, overlaps) and not looked at.
-- No real key was pressed. A key event made by a script does not move a native slider in this
-  web view, so the check stepped the slider and sent the input event that a real arrow key
-  sends.
 - Other Macs, Intel Macs, other macOS versions and other output devices (sample rates other
   than 48 kHz and 44.1 kHz, Bluetooth headphones) were not tried.
 - The tests were not run on a hosted runner, and the page is not yet in the site's navigation

@@ -91,10 +91,12 @@ export async function renderEngine({
   seconds,
   script = [],
   sampleRate = 48000,
+  raw = null,
 }) {
   const frames = framesToRender(seconds, sampleRate);
   const ctx = new OfflineAudioContext(2, frames, sampleRate);
-  const engine = await createEngine(ctx, { settings, control, seed, volume, script });
+  // `raw` hands the engine exactly what the caller gave, a missing volume included.
+  const engine = await createEngine(ctx, raw ? { settings, control, seed, script, ...raw } : { settings, control, seed, volume, script });
   const states = collect(engine.nodes.layers.port, "state");
   const levels = collect(engine.nodes.limiter.port, "level");
   const buffer = await ctx.startRendering();

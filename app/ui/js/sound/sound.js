@@ -5,13 +5,15 @@
 // timers, events and audio carry on.
 import { controlFromMetrics } from "./control.js";
 import { createEngine } from "./engine.js";
-import { FADE_LOST_S, FADE_OUT_S } from "./limits.js";
+import { DEFAULT_VOLUME, FADE_LOST_S, FADE_OUT_S } from "./limits.js";
 import { normalise } from "./settings.js";
 
 /** With no numbers for this long while running, the control value is treated as no reading. */
 const QUIET_MS = 5000;
 /** How long `start` and `resume` wait for the audio context to run. */
 const START_WAIT_MS = 3000;
+/** How long past the end of the last fade the audio context is kept before it is closed. */
+const CLOSE_MARGIN_MS = 120;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -20,6 +22,7 @@ const within = (promise, ms) => Promise.race([promise.catch(() => {}), wait(ms)]
 
 export function createSound() {
   let ctx = null;
+  let lastContext = null;
   let engine = null;
   let kind = null;
   let paused = false;
@@ -47,16 +50,21 @@ export function createSound() {
     /**
      * Start the sound of a session. Call it from the click on Start: an audio context made
      * outside a user's action may not be allowed to run. Throws for a kind that has no sound.
+     * A `volume` that is not a number from 0 to 1 is repaired (see `repairVolume`). If the
+     * start fails for any reason, the audio context it made is closed before it throws.
      */
-    async start({ kind: sessionKind, settings, volume = 0.4, muted = false, seed = 1 } = {}) {
+    async start({ kind: sessionKind, settings, volume = DEFAULT_VOLUME, muted = false, seed = 1 } = {}) {
       if (sessionKind !== "focus" && sessionKind !== "meditation") {
         throw new Error(`a ${sessionKind} session has no sound`);
       }
       if (ctx || starting) throw new Error("the sound is already started");
       starting = true;
+      let context = null;
+      let built = null;
       try {
-        const context = new AudioContext({ latencyHint: "playback" });
-        const built = await createEngine(context, {
+        context = new AudioContext({ latencyHint: "playback" });
+        lastContext = context;
+        built = await createEngine(context, {
           settings: normalise(settings, sessionKind),
           control: null,
           seed,
@@ -73,6 +81,23 @@ export function createSound() {
           if (engine && !paused && performance.now() - lastMetrics > QUIET_MS) engine.setControl(null);
         }, 1000);
         await within(context.resume(), START_WAIT_MS);
+      } catch (error) {
+        // Nothing is left behind: no engine, no timer and no open audio context.
+        if (quietTimer !== null) clearInterval(quietTimer);
+        quietTimer = null;
+        ctx = null;
+        engine = null;
+        kind = null;
+        try {
+          built?.dispose();
+        } catch {
+          // the graph was only partly made
+        }
+        if (context) {
+          context.removeEventListener("statechange", notify);
+          await context.close().catch(() => {});
+        }
+        throw error;
       } finally {
         starting = false;
       }
@@ -134,14 +159,27 @@ export function createSound() {
       notify();
     },
 
-    /** The session is over: fade out over FADE_OUT_S, then close the audio context. */
+    /**
+     * The session is over: fade out, then close the audio context. From full level the fade
+     * takes FADE_OUT_S; from a level already partly faded (a stop soon after a pause) it
+     * takes that share of FADE_OUT_S. The context is closed only once the level is zero.
+     */
     async stop() {
       if (!ctx) return;
       const context = ctx;
       const built = engine;
-      if (context.state === "running" && !paused) {
-        built.fadeTo(0, FADE_OUT_S);
-        await wait(FADE_OUT_S * 1000);
+      if (suspendTimer !== null) {
+        // A pause was fading out: this fade takes over, and the clock must not stop under it.
+        clearTimeout(suspendTimer);
+        suspendTimer = null;
+      }
+      if (context.state === "running") {
+        const level = built.fadeLevel();
+        if (level > 0) {
+          const seconds = FADE_OUT_S * level;
+          built.fadeTo(0, seconds);
+          await wait(seconds * 1000 + CLOSE_MARGIN_MS);
+        }
       }
       if (ctx !== context) return;
       clearInterval(quietTimer);
@@ -176,6 +214,10 @@ export function createSound() {
     state: () => engine?.state() ?? null,
     /** The audio context while a session's sound is on, or null (for the self-test). */
     context: () => ctx,
+    /** The node after the fade and the mute, before the volume control (meters, self-test). */
+    tap: () => engine?.nodes.beforeVolume ?? null,
+    /** The state of the last audio context this object made, or null (for the self-test). */
+    lastContextState: () => lastContext?.state ?? null,
   };
   return sound;
 }

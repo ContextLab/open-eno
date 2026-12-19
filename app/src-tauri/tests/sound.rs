@@ -193,6 +193,8 @@ fn the_same_seed_gives_the_same_sound() {
     assert_eq!(r["layers_largest_difference"], 0.0);
     assert!(r["engine_largest_difference"].as_f64().unwrap() <= 1e-6);
     assert!(r["other_seed_largest_difference"].as_f64().unwrap() > 0.01);
+    // Added: the whole engine with another seed, as the plan describes the check.
+    assert!(r["engine_other_seed_largest_difference"].as_f64().unwrap() > 0.01);
 }
 
 #[test]
@@ -380,6 +382,12 @@ fn the_panel_and_presets_work_by_keyboard_and_survive_bad_files() {
     assert_eq!(p["controls_overlapping"], 0);
     assert_eq!(p["kind_after_changing_it"], "meditation");
     assert_eq!(p["mute_box_reported"], true);
+    // The keys were real: pressed by the backend in the app's window, not made by a script.
+    assert_eq!(p["real_arrow_key_moved_the_slider"], true);
+    assert_eq!(p["synthetic_arrow_key_moved_the_slider"], false);
+    assert_eq!(p["tab_order_is_the_order_on_the_page"], true);
+    assert_eq!(p["shift_tab_went_back_one"], true);
+    assert_eq!(p["controls_not_focusable"], 0);
 }
 
 /// The page for a person to listen with: half a minute of each shipped preset at the default
@@ -423,4 +431,112 @@ fn the_listening_page_writes_a_wav_of_each_shipped_preset() {
     // A name that is not a plain word is refused, as for pictures.
     assert_eq!(info["bad_name_refused"], true);
     assert_eq!(info["not_a_wav_refused"], true);
+    // A file past the size limit is refused and nothing is written.
+    assert!(info["too_large_bytes"].as_u64().unwrap() > 12 * 1024 * 1024);
+    assert_eq!(info["too_large_refused"], true);
+    assert!(!run.dir.join("too_large.wav").exists());
+}
+
+/// Nothing after the limiter can raise the level, whatever a script or a damaged file sends.
+#[test]
+fn no_gain_after_the_limiter_passes_one_and_a_bad_volume_is_repaired() {
+    let g = &front().result("engine_guards")["info"];
+    assert!(
+        g["largest_peak_of_any_script"].as_f64().unwrap() <= 0.7080,
+        "{g:#}"
+    );
+    assert_eq!(g["every_script_finite"], true);
+    // A volume that is not a number plays at the documented default, not silent and not broken.
+    assert_eq!(g["default_volume"], 0.4);
+    for name in ["null", "undefined", "nan", "string", "object"] {
+        assert_eq!(g["volume_gain"][name], g["volume_gain_default"], "{name}");
+        let r = &g["volume_render"][name];
+        assert_eq!(r["finite"], true, "{name}");
+        assert_eq!(r["difference_from_default"], 0.0, "{name}: {r}");
+        assert!(r["peak"].as_f64().unwrap() > 0.01, "{name}: {r}");
+    }
+    // A number out of range is held to the range.
+    assert_eq!(g["volume_gain"]["negative"], 0.0);
+    assert_eq!(g["volume_render"]["negative"]["peak"], 0.0);
+    assert_eq!(g["volume_gain"]["above_one"], 1.0);
+    assert_eq!(
+        g["volume_render"]["above_one"]["difference_from_volume_1"],
+        0.0
+    );
+}
+
+#[test]
+fn the_audio_callback_builds_no_wavetable() {
+    let g = &front().result("engine_guards")["info"];
+    // Five palettes, eight partial limits, sixteen brightnesses, all made before the first block.
+    assert_eq!(g["tables_ready"], 5 * 8 * 16);
+    assert_eq!(g["tables_built_in_process"], 0);
+    assert!(g["pad_render_peak"].as_f64().unwrap() > 0.01);
+}
+
+/// The body of the method `name` in `text`: from its first line to the line that closes it.
+fn method_body<'a>(text: &'a str, name: &str) -> &'a str {
+    let start = text
+        .find(&format!("\n  {name}("))
+        .unwrap_or_else(|| panic!("no method {name}"));
+    let end = text[start..].find("\n  }\n").unwrap() + start;
+    &text[start..end]
+}
+
+/// The code that runs for every block of 128 samples makes no array and no object.
+#[test]
+fn the_code_run_for_every_block_allocates_nothing() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js/sound/worklet");
+    let per_block = [
+        ("layers.js", "process"),
+        ("pad.js", "render"),
+        ("pedal.js", "render"),
+        ("melody.js", "render"),
+        ("pulse.js", "render"),
+        ("bed.js", "render"),
+        ("limiter.js", "process"),
+    ];
+    for (file, method) in per_block {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let body = method_body(&text, method);
+        assert!(body.lines().count() > 8, "{file} {method}: {body}");
+        for made in [
+            ".filter(", ".map(", ".push(", ".slice(", ".concat(", "new ", "= []", "= {", "({",
+            "targets(",
+        ] {
+            // The one object a block may make is the message posted four times a second.
+            let found = body
+                .lines()
+                .filter(|line| line.contains(made) && !line.contains("postMessage"))
+                .collect::<Vec<_>>();
+            assert!(found.is_empty(), "{file} {method} has {made:?}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_start_leaves_no_context_and_a_stop_after_a_pause_ends_in_silence() {
+    let g = &front().result("live_guards")["info"];
+    assert_eq!(g["failed_start_rejected"], true, "{g:#}");
+    assert_eq!(g["context_state_after_failed_start"], "closed");
+    assert_eq!(g["status_after_failed_start"], "off");
+    if no_audio_device_expected() {
+        assert_eq!(g["no_audio_device"], true, "{g}");
+        return;
+    }
+    assert_eq!(g["start_with_a_string_volume"], "running");
+    // The sound was there before the pause, and partly faded when stop was called.
+    assert!(
+        g["rms_half_second_before_pause"].as_f64().unwrap() > 1e-3,
+        "{g:#}"
+    );
+    assert!(g["rms_at_stop"].as_f64().unwrap() > 1e-4, "{g:#}");
+    // It reached silence before the context was closed, without a step.
+    assert!(g["peak_last_20ms"].as_f64().unwrap() < 1e-4, "{g:#}");
+    assert!(
+        g["click_ratio_at_the_end"].as_f64().unwrap() <= 2.0,
+        "{g:#}"
+    );
+    assert_eq!(g["status_after_stop"], "off");
+    assert_eq!(g["context_state_after_stop"], "closed");
 }

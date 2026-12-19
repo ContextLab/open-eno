@@ -19,6 +19,8 @@ export class Bed {
     this.position = Object.fromEntries(KINDS.map((kind) => [kind, 0]));
     this.amplitude = Object.fromEntries(KINDS.map((kind) => [kind, 0]));
     this.started = false;
+    // The kinds sounding in a block, filled in afresh each block without making anything.
+    this.active = KINDS.map(() => ({ name: "", from: 0, step: 0 }));
     this.gain = null;
     this.swellPhase = 0;
     this.swellPeriod = 9;
@@ -38,7 +40,8 @@ export class Bed {
     const gainFrom = this.gain ?? gain;
     this.gain = gain;
     // The chosen kind fades in and every other fades out; at the very start it is simply on.
-    const active = [];
+    const active = this.active;
+    let count = 0;
     for (const name of KINDS) {
       const to = name === kind ? 1 : 0;
       let x = this.position[name];
@@ -49,10 +52,15 @@ export class Bed {
       const ampTo = Math.sin(HALF_PI * x);
       const ampFrom = this.started ? this.amplitude[name] : ampTo;
       this.amplitude[name] = ampTo;
-      if (ampFrom > 0 || ampTo > 0) active.push({ name, from: ampFrom, step: (ampTo - ampFrom) / n });
+      if (ampFrom > 0 || ampTo > 0) {
+        const layer = active[count++];
+        layer.name = name;
+        layer.from = ampFrom;
+        layer.step = (ampTo - ampFrom) / n;
+      }
     }
     this.started = true;
-    if (!active.length || (gainFrom <= 1e-7 && gain <= 1e-7)) return;
+    if (!count || (gainFrom <= 1e-7 && gain <= 1e-7)) return;
 
     const swellFrom = this.swell;
     if (this.position.ocean > 0) {
@@ -84,7 +92,7 @@ export class Bed {
         b[6] = w * 0.115926;
         state.brown = (state.brown + 0.02 * w) / 1.02;
         let y = 0;
-        for (let k = 0; k < active.length; k++) {
+        for (let k = 0; k < count; k++) {
           const layer = active[k];
           const amp = layer.from + layer.step * i;
           switch (layer.name) {

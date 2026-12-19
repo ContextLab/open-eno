@@ -144,24 +144,29 @@ const hold = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
  *
  * `e = (c - 0.5) * follow` is how far the control value pushes; `dir` is +1 in a focus session
  * and -1 in a meditation session. A property moves only when its target is ticked.
+ *
+ * `targetsInto` writes them into the object `out`: the audio callback keeps one and makes none.
  */
-export function targets(settings, c) {
+export function targetsInto(out, settings, c) {
   const s = settings;
   const dir = s.kind === "focus" ? 1 : -1;
   const e = (c - 0.5) * s.follow;
   const t = s.follow_targets;
   const bedFactor = t.bed ? hold(1 - dir * e * 1.2, 0.1, 2) : 1;
-  return {
-    bright: hold(s.tone + (t.brightness ? dir * e * 0.9 : 0), 0, 1),
-    density: hold(s.melody_density * (t.density ? 1 + dir * e * 1.6 : 1), 0, 1),
-    reg_shift: t.brightness ? dir * e * 8 : 0,
-    width: hold(s.width + (t.width ? e * 0.9 : 0), 0, 1),
-    beat: hold(s.beat_hz * (t.beat ? 1 + dir * e * 0.25 : 1), 0.5, 50),
-    bed_gain: s.bed === "none" ? 0 : 10 ** ((-46 + 34 * s.bed_level) / 20) * bedFactor,
-    pedal_gain: s.beat_level * 0.07,
-    pulse_gain: s.pulse === "soft" ? s.pulse_level * 0.22 : 0,
-    f0: mtof(pedalMidi(s.key)),
-    iso: s.beat_mode === "isochronic" ? 1 : 0,
-    bin: s.beat_mode === "binaural" ? 1 : 0,
-  };
+  out.bright = hold(s.tone + (t.brightness ? dir * e * 0.9 : 0), 0, 1);
+  out.density = hold(s.melody_density * (t.density ? 1 + dir * e * 1.6 : 1), 0, 1);
+  out.reg_shift = t.brightness ? dir * e * 8 : 0;
+  out.width = hold(s.width + (t.width ? e * 0.9 : 0), 0, 1);
+  out.beat = hold(s.beat_hz * (t.beat ? 1 + dir * e * 0.25 : 1), 0.5, 50);
+  out.bed_gain = s.bed === "none" ? 0 : 10 ** ((-46 + 34 * s.bed_level) / 20) * bedFactor;
+  out.pedal_gain = s.beat_level * 0.07;
+  out.pulse_gain = s.pulse === "soft" ? s.pulse_level * 0.22 : 0;
+  out.f0 = mtof(pedalMidi(s.key));
+  out.iso = s.beat_mode === "isochronic" ? 1 : 0;
+  out.bin = s.beat_mode === "binaural" ? 1 : 0;
+  return out;
+}
+
+export function targets(settings, c) {
+  return targetsInto({}, settings, c);
 }

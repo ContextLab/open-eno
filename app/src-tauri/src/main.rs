@@ -28,6 +28,7 @@ fn main() {
             selftest::selftest_progress,
             selftest::selftest_save_png,
             selftest::selftest_save_wav,
+            selftest::selftest_key,
             selftest::selftest_burst
         ])
     } else {

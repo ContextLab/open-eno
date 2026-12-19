@@ -61,6 +61,11 @@ export class Melody {
     this.scratch = new Float64Array(128);
   }
 
+  /** Make room for blocks of `n` samples (called when the block size is not the usual 128). */
+  resize(n) {
+    if (this.scratch.length < n) this.scratch = new Float64Array(n);
+  }
+
   /** How many notes are sounding. */
   get count() {
     let sounding = 0;
@@ -186,7 +191,6 @@ export class Melody {
 
   /** Add `n` samples of the sounding notes to `left` and `right`. */
   render(left, right, n) {
-    if (this.scratch.length < n) this.scratch = new Float64Array(n);
     const sum = this.scratch;
     const sr = this.sr;
     const tail = 0.3 * sr;
@@ -230,6 +234,13 @@ export class Melody {
       note.dropAge = dropAge;
     }
     this.most = Math.max(this.most, this.count);
-    this.notes = this.notes.filter((note) => note.age < note.length && note.dropAge < drop);
+    // A note that has ended is dropped, in place.
+    const notes = this.notes;
+    let kept = 0;
+    for (let i = 0; i < notes.length; i++) {
+      const note = notes[i];
+      if (note.age < note.length && note.dropAge < drop) notes[kept++] = note;
+    }
+    notes.length = kept;
   }
 }

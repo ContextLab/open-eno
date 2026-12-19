@@ -6,6 +6,7 @@ const MODULES = ["./checks-measure.js", "./checks-sound-rules.js", "./checks-sou
   "./checks-sound-levels.js",
   "./checks-sound-changes.js",
   "./checks-sound-live.js",
+  "./checks-sound-guards.js",
   "./checks-sound-panel.js",
 ];
 

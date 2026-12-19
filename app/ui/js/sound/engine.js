@@ -4,8 +4,10 @@
 //   -> limiter -> session fade -> mute -> volume -> output
 //
 // Everything after the limiter only lowers the level, so the limiter's ceiling holds at the
-// output whatever the settings.
-import { FADE_IN_S, volumeGain } from "./limits.js";
+// output whatever the settings. The three gains there are each at most 1 by construction:
+// the fade and the mute move through `line`, which holds every target to 0 to 1, and the
+// volume is only ever set from `volumeGain`, which is at most 1.
+import { DEFAULT_VOLUME, FADE_IN_S, volumeGain } from "./limits.js";
 import { loadWorklets } from "./loader.js";
 import { impulse } from "./reverb.js";
 import { normalise } from "./settings.js";
@@ -24,11 +26,17 @@ function delaySeconds(s) {
   return Math.min(2.5, 3 * step);
 }
 
+/** `x` held to 0 to 1, or null when it is not a finite number. */
+const unit = (x) => (typeof x === "number" && Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : null);
+
 /**
- * A gain that moves along straight lines. It remembers its last move, so a new move starts from
- * where the gain is at that moment, wherever the last one had got to.
+ * A gain from 0 to 1 that moves along straight lines. It remembers its last move, so a new
+ * move starts from where the gain is at that moment, wherever the last one had got to. A
+ * target outside 0 to 1 is held to that range and one that is not a number is ignored, so
+ * no caller can make this gain raise the level.
  */
-function line(param, value) {
+function line(param, start) {
+  const value = unit(start) ?? 0;
   let move = { t0: 0, t1: 0, from: value, to: value };
   param.value = value;
   const at = (t) => {
@@ -39,13 +47,16 @@ function line(param, value) {
   return {
     at,
     /** Move to `to`, starting at time `t` and taking `seconds`. */
-    to(to, t, seconds) {
+    to(target, t, length) {
+      const to = unit(target);
+      if (to === null) return;
+      const seconds = Number.isFinite(length) && length > 0 ? length : 0;
       const from = at(t);
       param.cancelScheduledValues(t);
       param.setValueAtTime(from, t);
       if (seconds > 0) param.linearRampToValueAtTime(to, t + seconds);
       else param.setValueAtTime(to, t);
-      move = { t0: t, t1: t + Math.max(0, seconds), from, to };
+      move = { t0: t, t1: t + seconds, from, to };
     },
   };
 }
@@ -57,7 +68,10 @@ function line(param, value) {
  * repeatable: `[{ at_s, settings?, control?, volume?, muted?, fade?: [level, seconds] }]`, each
  * applied at `at_s` of the context's clock.
  */
-export async function createEngine(ctx, { settings, control = 0.5, seed = 1, volume = 0.4, script = [] } = {}) {
+export async function createEngine(
+  ctx,
+  { settings, control = 0.5, seed = 1, volume = DEFAULT_VOLUME, script = [] } = {},
+) {
   await loadWorklets(ctx);
   let current = normalise(settings);
   const entries = (Array.isArray(script) ? script : []).filter((e) => e && Number.isFinite(e.at_s));
@@ -176,7 +190,7 @@ export async function createEngine(ctx, { settings, control = 0.5, seed = 1, vol
 
   for (const e of [...entries].sort((a, b) => a.at_s - b.at_s)) {
     if (e.settings !== undefined) graphFollows(normalise(e.settings), e.at_s);
-    if (typeof e.volume === "number") volumeAt(e.volume, e.at_s);
+    if (e.volume !== undefined) volumeAt(e.volume, e.at_s);
     if (typeof e.muted === "boolean") mutedAt(e.muted, e.at_s);
     if (Array.isArray(e.fade)) fade.to(e.fade[0], e.at_s, e.fade[1]);
   }
@@ -198,8 +212,11 @@ export async function createEngine(ctx, { settings, control = 0.5, seed = 1, vol
   ];
 
   return {
-    /** The two processors, for meters and for the checks. */
-    nodes: { layers, limiter },
+    /**
+     * The two processors, and the last node before the volume control (after the fade and the
+     * mute), for meters and for the checks.
+     */
+    nodes: { layers, limiter, beforeVolume: muteGain },
     /** The settings in force, repaired. */
     settings: () => current,
     apply(next) {
@@ -219,8 +236,10 @@ export async function createEngine(ctx, { settings, control = 0.5, seed = 1, vol
     },
     /** Move the session's own gain (0 to 1, apart from the volume) to `level` over `seconds`. */
     fadeTo(level, seconds) {
-      fade.to(Math.max(0, Math.min(1, level)), ctx.currentTime, seconds);
+      fade.to(level, ctx.currentTime, seconds);
     },
+    /** Where the session's own gain is now, 0 to 1. */
+    fadeLevel: () => fade.at(ctx.currentTime),
     /** The last state message of the layers and level message of the limiter, or null. */
     state: () => lastState,
     level: () => lastLevel,
