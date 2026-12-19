@@ -569,3 +569,40 @@ fn the_picture_of_the_sound_panel_is_not_blank() {
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(png.len() as u64, shot["bytes"].as_u64().unwrap());
 }
+
+/// The redesigned panel: what does nothing is disabled, field edges can be seen, deleting asks
+/// first, and nothing overlaps at a small and a large window.
+#[test]
+fn the_panel_dims_what_is_off_asks_before_deleting_and_fits_two_window_sizes() {
+    let p = &front().result("sound_panel")["info"];
+    // Twelve dependents: seven controls and the five follow boxes.
+    assert_eq!(p["dependents_checked"], 12, "{p:#}");
+    assert_eq!(p["dependents_live_with_parent_off"], 0);
+    assert_eq!(p["dependents_disabled_with_parent_on"], 0);
+    // The edge of a field against the ground it stands on and against its own filling.
+    let edge = &p["field_edge_contrast"];
+    assert!(edge["on_navy"].as_f64().unwrap() >= 3.0, "{edge}");
+    assert!(edge["on_navy_2"].as_f64().unwrap() >= 3.0, "{edge}");
+    assert!(p["fields_with_an_edge"].as_u64().unwrap() >= 10);
+    assert_eq!(p["fields_not_using_the_edge"], 0);
+    assert_eq!(p["delete_asked_first"], true);
+    assert_eq!(p["delete_cancel_kept"], true);
+    assert_eq!(p["delete_confirmed_deleted"], true);
+    // Less is in view at first than there is in all.
+    assert!(p["controls_behind_a_button"].as_u64().unwrap() >= 8);
+    assert_eq!(p["more_button_after_click"][0], "true");
+    let sizes = p["sizes"].as_object().unwrap();
+    assert_eq!(sizes.len(), 4);
+    for (name, at) in sizes {
+        let width: f64 = name.split('x').next().unwrap().parse().unwrap();
+        assert_eq!(at["window"][0].as_f64().unwrap(), width, "{name}: {at}");
+        assert_eq!(at["overlapping"], 0, "{name}: {at}");
+        assert_eq!(at["outside_the_panel"], 0, "{name}: {at}");
+        assert_eq!(at["with_no_size"], 0, "{name}: {at}");
+        assert_eq!(at["wider_than_the_window"], false, "{name}: {at}");
+    }
+    // The meter shows the number being followed, and says so when there is none.
+    assert_eq!(p["meter_at_0_8"], serde_json::json!([true, "0.80", "80%"]));
+    assert!(p["meter_with_no_reading"][0].is_null());
+    assert!(p["snapshot_errors"].is_null(), "{}", p["snapshot_errors"]);
+}

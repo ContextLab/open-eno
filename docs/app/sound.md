@@ -43,13 +43,23 @@ native form control for each, with a visible label.
 
 |Group|Choices|
 |-|-|
-|Presets|Session kind (focus or meditation), a preset, saving the settings under a name, deleting one of your own|
-|Sound|Palette (warm, glass, organ, bowls, pulse), key, scale (seven), pad register, time between chords (8 to 60 s), tone, width, reverb|
-|Melody and pulse|Melody on or off, density, register; pulse off or soft, tempo (50 to 120), pulse level|
-|Beat|Off, binaural or isochronic; frequency (1 to 45 Hz); level|
+|Head|Session kind (focus or meditation)|
+|Desk, always in view|A preset, saving the settings under a name, deleting one of your own (asked twice); volume (0 to 1, gain `v^1.5`, default 0.4) and mute|
+|Tone|Palette (warm, glass, organ, bowls, and `pulse`, shown as Reed), tone, reverb; behind the button: key, scale (seven), pad register, time between chords (8 to 60 s), width|
+|Melody|Melody on or off, density; behind the button: register|
+|Pulse|Off or soft, tempo (50 to 120); behind the button: level|
+|Beat between the ears|Off, binaural or isochronic; frequency (1 to 45 Hz); behind the button: level|
 |Background|None, white, pink, brown, rain, ocean; level|
-|Following|How strongly the sound follows (0 to 1), and five tick boxes: brightness, melody density, width, beat frequency, background level|
-|Volume|Volume (0 to 1, gain `v^1.5`, default 0.4) and mute|
+|Following|How strongly the sound follows (0 to 1), a meter of the number being followed; behind the button: five tick boxes (brightness, melody density, width, beat frequency, background level)|
+
+Each group shows its main controls; a button ("More settings") opens the rest. A control that
+does nothing at the moment is disabled and dimmed: the melody's density and register with the
+melody off, tempo and level with the pulse off, frequency and level with the beat off, the
+level with no background, the five boxes with following at zero. Sliders with a unit show it
+(seconds, beats a minute, Hz, and per cent for the volume); the others name their two ends
+(darker and brighter, dry and spacious). The meter appears once the panel is given the control
+value (`set({ control })`): an amber point between "below baseline" and "above baseline", or
+the words "No reading yet".
 
 A binaural beat gives each ear a slightly different tone and needs headphones. An isochronic
 beat makes the level of one tone rise and fall and also works on speakers.
@@ -218,16 +228,29 @@ Twenty minutes rendered in about 15 s: at most 2 chords and 10 notes sounding at
 
 ### The panel and the presets
 
-The real panel was mounted on the page with a real engine behind it. Of its 32 controls none
-lacked a visible label, none had a tab order of its own, none overlapped another or left the
-panel. The Tab key, pressed 32 times, visited the 32 controls in their order on the page, and
-Shift-Tab went back one. Each of the 20 settings, the five follow boxes, the session kind, the volume and
-the mute box reported a new value when its control was moved. The right-arrow key on the tone slider
-gave a rendered brightness of 0.60982 against 0.6 untouched. Choosing Glass study set the
-palette to glass, left the volume at 0.4 and called the volume callback 0 times. A saved preset
-read back equal; a shipped name and an empty name were refused; seven kinds of unreadable file
-gave an empty list; three damaged presets rendered finite, with peaks of 0.150 to 0.202. All 105
-texts shown were strings of `WORDS.sound`, numbers with one of its units, or the name typed.
+The real panel was mounted on the page with a real engine behind it. With everything switched
+on and every group open it has 37 controls in view (23 as it opens, 14 behind the buttons).
+None lacked a visible label, none had a tab order of its own, none overlapped another or left
+the panel. The Tab key, pressed 37 times, visited the 37 controls in their order on the page,
+and Shift-Tab went back one. Each of the 20 settings, the five follow boxes, the session kind,
+the volume and the mute switch reported a new value when its control was moved. The right-arrow
+key on the tone slider gave a rendered brightness of 0.60982 against 0.6 untouched. Choosing
+Glass study set the palette to glass, left the volume at 0.4 and called the volume callback 0
+times. A saved preset read back equal; a shipped name and an empty name were refused; seven
+kinds of unreadable file gave an empty list; three damaged presets rendered finite, with peaks
+of 0.150 to 0.202. All 122 texts shown were strings of `WORDS.sound`, numbers with one of its
+units, or the name typed.
+
+With every parent off, all 12 dependent controls were disabled, marked `aria-disabled` and
+dimmed; switched on through their own controls, none was. The delete button only opened a
+question; "Keep it" kept the preset and "Delete it" deleted it. The edge of a field (the token
+`--field-edge`, #6876a0) has a contrast of 3.96 against `--navy` and 3.31 against `--navy-2`,
+computed from the tokens, and all 12 fields in view used it. At window sizes of 900 by 600 and
+1400 by 900, as the panel opens and with everything open, no control overlapped another, left
+the panel or had no size, and the panel was no wider than the window.
+
+The web view's own pictures of the panel (`selftest_snapshot`) were taken at both sizes and
+looked at by the builder while the layout was made.
 
 The keys are real ones: a self-test command (`selftest_key`) has AppKit make the key events and
 hands them to the app's own window, so the web view treats them as typing. A key event made by
@@ -278,8 +301,8 @@ The peaks of those files were between 0.074 and 0.109.
 ## Not shown
 
 - Nobody has listened yet. Every statement here comes from measured samples, not from an ear.
-- The panel was not seen: a picture of the window could not be taken, so its layout was read
-  from the page (sizes, overlaps) and not looked at.
+- The owner has not seen the redesigned panel; its pictures were looked at by the builder
+  only. The panel was not tried with a screen reader.
 - Other Macs, Intel Macs, other macOS versions and other output devices (sample rates other
   than 48 kHz and 44.1 kHz, Bluetooth headphones) were not tried.
 - The tests were not run on a hosted runner, and the page is not yet in the site's navigation

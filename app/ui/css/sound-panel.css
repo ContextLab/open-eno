@@ -1,9 +1,12 @@
-/* The sound panel (js/sound/panel.js). Colours and fonts come from tokens.css. */
+/* The sound panel (js/sound/panel.js). Colours, fonts, spacing and radii come from tokens.css.
+
+   One surface, three levels: the head (what this is, and for which kind of session), the desk
+   (preset, volume and mute, always in view, the only raised part), and the groups, which are
+   set apart by a rule and a heading and not by boxes. Amber is kept for one thing: the point
+   on the meter that shows the number the sound is following. */
 
 .sound-panel {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 16px;
+  width: 100%;
   max-width: 1080px;
   margin: 0 auto;
   text-align: left;
@@ -11,92 +14,235 @@
   font: 15px/1.45 var(--font-body);
 }
 
-.sound-panel h2 {
-  grid-column: 1 / -1;
+.sound-panel p {
+  margin: 0;
+}
+
+/* Head */
+
+.sound-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.sound-head h2 {
   margin: 0;
   color: var(--text);
-  font: 600 24px/1.2 var(--font-display);
+  font: 600 30px/1.1 var(--font-display);
+  letter-spacing: -0.01em;
 }
 
-.sound-group {
-  margin: 0;
-  padding: 12px 16px 16px;
-  border: 1px solid var(--navy-3);
-  border-radius: 10px;
-  background: var(--navy-2);
-}
-
-.sound-group legend,
-.sound-targets legend {
-  padding: 0 6px;
-  color: var(--text);
-  font-weight: 600;
-}
-
-.sound-targets {
-  margin: 10px 0 0;
-  padding: 8px 12px;
-  border: 1px solid var(--navy-3);
-  border-radius: 8px;
-}
-
-.sound-row {
-  display: grid;
-  grid-template-columns: minmax(120px, 2fr) 3fr minmax(48px, auto);
+.sound-kind {
+  display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 34px;
-}
-
-.sound-row output {
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+  gap: var(--space-3);
   white-space: nowrap;
 }
 
-.sound-row input[type="checkbox"] {
-  justify-self: start;
-  width: 18px;
-  height: 18px;
-  accent-color: var(--cobalt-light);
+/* Fields */
+
+.sound-field {
+  margin-top: var(--space-3);
 }
 
-.sound-row input[type="range"] {
-  width: 100%;
-  accent-color: var(--cobalt-light);
+.sound-panel label {
+  color: var(--text-2);
 }
 
-.sound-row select,
-.sound-row input[type="text"] {
-  padding: 5px 8px;
-  border: 1px solid var(--navy-3);
-  border-radius: 6px;
+.sound-field-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.sound-kind.sound-field-list {
+  display: flex;
+  margin-top: 0;
+}
+
+.sound-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.sound-field output {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sound-field-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.sound-panel select,
+.sound-panel input[type="text"] {
+  min-width: 0;
+  height: 34px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-1);
   background: var(--navy);
   color: var(--text);
   font: inherit;
 }
 
-.sound-buttons {
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
+.sound-panel select {
+  width: 100%;
 }
 
-.sound-buttons button {
-  padding: 6px 12px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--cobalt);
-  color: var(--text);
-  font: inherit;
+/* A slider: a thin track, filled up to the thumb (--fill is set by the panel). */
+
+.sound-panel input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin: var(--space-1) 0 0;
+  background: transparent;
   cursor: pointer;
 }
 
-.sound-buttons button:disabled {
-  background: var(--navy-3);
-  color: var(--text-3);
+.sound-panel input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--cobalt-light) 0,
+    var(--cobalt-light) var(--fill, 50%),
+    var(--field-edge) var(--fill, 50%),
+    var(--field-edge) 100%
+  );
+}
+
+.sound-panel input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.sound-panel input[type="range"]:disabled {
   cursor: default;
+}
+
+.sound-volume input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+}
+
+.sound-volume input[type="range"]::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+}
+
+.sound-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+/* A switch: a tick box drawn as a track and a knob. */
+
+.sound-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 42px;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--field-edge);
+  border-radius: 12px;
+  background: var(--navy);
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.sound-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.12s, background-color 0.12s;
+}
+
+.sound-switch:checked {
+  border-color: var(--cobalt-light);
+  background: var(--cobalt);
+}
+
+.sound-switch:checked::after {
+  background: var(--text);
+  transform: translateX(18px);
+}
+
+/* A control that does nothing at the moment. */
+
+.is-off {
+  opacity: 0.45;
+}
+
+.sound-panel :disabled {
+  cursor: default;
+}
+
+/* Buttons */
+
+.sound-panel button {
+  height: 34px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-1);
+  background: var(--cobalt);
+  color: var(--text);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sound-panel button.sound-quiet,
+.sound-panel button.sound-more-button {
+  border-color: var(--field-edge);
+  background: transparent;
+  color: var(--text-2);
+}
+
+.sound-panel button.sound-danger {
+  border-color: var(--amber);
+  background: transparent;
+  color: var(--amber);
+}
+
+.sound-panel button:disabled {
+  border-color: var(--navy-3);
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0.6;
+}
+
+.sound-panel [hidden] {
+  display: none !important;
 }
 
 .sound-panel :focus-visible {
@@ -104,18 +250,208 @@
   outline-offset: 2px;
 }
 
-.sound-note,
+/* The desk */
+
+.sound-desk {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-5) var(--space-5);
+  border-radius: var(--radius-2);
+  background: var(--navy-2);
+}
+
+.sound-desk .sound-field {
+  margin-top: 0;
+}
+
+.sound-preset {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.sound-preset label,
+.sound-volume label {
+  color: var(--text);
+  font: 600 17px/1.2 var(--font-display);
+}
+
+.sound-save {
+  margin-top: var(--space-4);
+  font-size: 14px;
+}
+
+.sound-save-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.sound-save-row input {
+  flex: 1;
+}
+
+.sound-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.sound-confirm p {
+  margin-right: auto;
+}
+
 .sound-status {
-  margin: 8px 0 0;
+  min-height: 20px;
+  margin-top: var(--space-2);
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.sound-desk-level .sound-field-switch {
+  justify-content: flex-start;
+  margin-top: var(--space-3);
+}
+
+.sound-note {
+  margin-top: var(--space-2);
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* The groups */
+
+/* Columns, not rows: a group that is opened lengthens its own column only. */
+
+.sound-groups {
+  column-width: 270px;
+  column-gap: var(--space-6);
+  margin-top: var(--space-5);
+}
+
+.sound-group {
+  break-inside: avoid;
+  /* Padding, not a margin: a margin at the foot of a column would push the next column down. */
+  padding: var(--space-3) 0 var(--space-5);
+  border-top: 1px solid var(--navy-3);
+}
+
+.sound-group h3 {
+  margin: 0;
+  color: var(--text);
+  font: 600 19px/1.2 var(--font-display);
+}
+
+.sound-panel button.sound-more-button {
+  height: 28px;
+  margin-top: var(--space-4);
+  padding: 0 var(--space-2);
+  font-size: 13px;
+}
+
+.sound-targets {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.sound-targets legend {
+  padding: 0;
+  color: var(--text-2);
+}
+
+.sound-tick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.sound-tick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--cobalt-light);
+}
+
+/* The meter: where the number being followed stands between its two ends. */
+
+.sound-meter {
+  margin-top: var(--space-4);
+}
+
+.sound-meter-label {
+  color: var(--text-2);
+}
+
+.sound-meter-track {
+  position: relative;
+  height: 4px;
+  margin: var(--space-3) 7px var(--space-2);
+  border-radius: 2px;
+  background: var(--field-edge);
+}
+
+.sound-meter-track::before {
+  /* The baseline, in the middle. */
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  width: 1px;
+  height: 12px;
+  background: var(--text-3);
+}
+
+.sound-meter-dot {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--amber);
+  transform: translate(-50%, -50%);
+  transition: left 0.9s linear;
+}
+
+.sound-meter.is-empty .sound-meter-dot {
+  display: none;
+}
+
+.sound-meter-text {
   color: var(--text-3);
   font-size: 13px;
 }
 
-.sound-status:empty {
-  display: none;
+@media (prefers-reduced-motion: reduce) {
+  .sound-switch,
+  .sound-switch::after,
+  .sound-meter-dot {
+    transition: none;
+  }
 }
 
-/* The self-test page shows the panel under its heading. */
+@media (max-width: 760px) {
+  .sound-desk {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The self-test pages show the panel under their heading, from the top, and scroll. */
+
+body.selftest-with-panel {
+  align-items: flex-start;
+}
+
+body.selftest-with-panel main {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .selftest-panel {
-  margin-top: 24px;
+  margin-top: var(--space-5);
 }

@@ -143,9 +143,111 @@ async function choosePreset(info) {
   panel.dispose();
 }
 
-/** Labels, the tab key, every choice, saving and wording, on a panel with nothing behind it. */
+/** The settings with every part switched on, so that every control does something. */
+const allOn = () => ({
+  ...defaultsFor("focus"),
+  melody_on: true,
+  pulse: "soft",
+  beat_mode: "binaural",
+  bed: "pink",
+  follow: 0.7,
+});
+
+/** The contrast of two colours written as #rrggbb (WCAG 2: 1 to 21). */
+function contrast(a, b) {
+  const luminance = (hex) => {
+    const [r, g, bl] = [1, 3, 5].map((at) => {
+      const c = parseInt(hex.slice(at, at + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** "rgb(104, 118, 160)" as "#6876a0". */
+const hexOf = (rgb) =>
+  `#${rgb
+    .match(/\d+/g)
+    .slice(0, 3)
+    .map((n) => Number(n).toString(16).padStart(2, "0"))
+    .join("")}`;
+
+const shown = (element) => element.offsetParent !== null;
+
+/** Overlaps and strays among the controls in view, with the window as it is. */
+function layoutOf(root) {
+  const frame = root.getBoundingClientRect();
+  const boxes = controlsOf(root)
+    .filter(shown)
+    .map((c) => c.getBoundingClientRect());
+  return {
+    window: [window.innerWidth, window.innerHeight],
+    panel: [Math.round(frame.width), Math.round(frame.height)],
+    controls: boxes.length,
+    with_no_size: boxes.filter((b) => b.width < 8 || b.height < 8).length,
+    outside_the_panel: boxes.filter(
+      (b) => b.left < frame.left - 1 || b.right > frame.right + 1 || b.top < frame.top - 1 || b.bottom > frame.bottom + 1,
+    ).length,
+    wider_than_the_window: frame.right > window.innerWidth + 1 || frame.left < -1,
+    overlapping: boxes.filter((a, i) =>
+      boxes.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1),
+    ).length,
+  };
+}
+
+/** A picture of the page as the web view drew it; null (and the reason kept) when none came. */
+async function picture(info, name) {
+  await sleep(120);
+  try {
+    return await invoke("selftest_snapshot", { name });
+  } catch (error) {
+    info.snapshot_errors = [...(info.snapshot_errors ?? []), `${name}: ${error?.message ?? error}`];
+    return null;
+  }
+}
+
+const SIZES = [
+  [900, 600],
+  [1400, 900],
+];
+
+/** A control that does nothing while its parent is off is disabled and dimmed. */
+function dependents(info) {
+  const off = { ...allOn(), melody_on: false, pulse: "off", beat_mode: "off", bed: "none", follow: 0 };
+  let settings = off;
+  const panel = createSoundPanel(mount(), { kind: "focus", settings: off, onSettings: (next) => (settings = next) });
+  const root = mount().querySelector("form");
+  const names = ["melody_density", "melody_register", "tempo", "pulse_level", "beat_hz", "beat_level", "bed_level", "follow_targets"];
+  const found = names.flatMap((name) => [...root.querySelectorAll(`[data-setting="${name}"]`)]);
+  const dimmed = (c) => Number(getComputedStyle(c.closest(".is-off") ?? c).opacity) < 0.6;
+  info.dependents_checked = found.length;
+  info.dependents_live_with_parent_off = found.filter(
+    (c) => !c.disabled || c.getAttribute("aria-disabled") !== "true" || !dimmed(c),
+  ).length;
+  // Switch each parent on through its own control.
+  root.querySelector('[data-setting="melody_on"]').click();
+  for (const [name, value] of [["pulse", "soft"], ["beat_mode", "isochronic"], ["bed", "rain"]]) {
+    const select = root.querySelector(`[data-setting="${name}"]`);
+    select.value = value;
+    fire(select, "change");
+  }
+  const follow = root.querySelector('[data-setting="follow"]');
+  follow.stepUp(10);
+  fire(follow, "input");
+  info.parents_after_switching_on = [settings.melody_on, settings.pulse, settings.beat_mode, settings.bed, settings.follow];
+  info.dependents_disabled_with_parent_on = found.filter(
+    (c) => c.disabled || c.getAttribute("aria-disabled") !== "false" || dimmed(c),
+  ).length;
+  panel.dispose();
+}
+
+/** Labels, the tab key, every choice, saving, deleting, layout and wording. */
 async function everyControl(info) {
-  let settings = defaultsFor("focus");
+  dependents(info);
+
+  let settings = allOn();
   let saved = [];
   let savedCalls = 0;
   let volume = 0.4;
@@ -154,6 +256,7 @@ async function everyControl(info) {
     kind: "focus",
     settings,
     volume,
+    control: 0.8,
     onSettings: (next) => (settings = next),
     onVolume: (v) => (volume = v),
     onMuted: (on) => (muted = on),
@@ -163,6 +266,44 @@ async function everyControl(info) {
     },
   });
   const root = mount().querySelector("form");
+
+  // The meter of the number being followed.
+  const track = root.querySelector('[role="meter"]');
+  info.meter_at_0_8 = [shown(track), track.getAttribute("aria-valuenow"), track.firstElementChild.style.left];
+  panel.set({ control: null });
+  info.meter_with_no_reading = [track.getAttribute("aria-valuenow"), root.querySelector(".sound-meter-text").textContent];
+  panel.set({ control: 0.8 });
+
+  // As it opens: what is in view, at two window sizes, with a picture of each.
+  const all = controlsOf(root);
+  info.controls_in_view_at_first = all.filter(shown).length;
+  info.controls_behind_a_button = all.filter((c) => !shown(c) && !c.closest(".sound-confirm")).length;
+  info.sizes = {};
+  for (const [width, height] of SIZES) {
+    await invoke("selftest_resize", { width, height });
+    await sleep(350);
+    window.scrollTo(0, 0);
+    info.sizes[`${width}x${height}_as_it_opens`] = layoutOf(root);
+    await picture(info, `panel_${width}_top`);
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await picture(info, `panel_${width}_bottom`);
+    window.scrollTo(0, 0);
+  }
+  // One group's further settings open, then all of them.
+  const more = [...root.querySelectorAll("[data-more]")];
+  more[0].click();
+  info.more_button_after_click = [more[0].getAttribute("aria-expanded"), more[0].textContent];
+  window.scrollTo(0, root.querySelector('[data-group="tone"]').getBoundingClientRect().top + window.scrollY - 16);
+  await picture(info, "panel_1400_more_open");
+  window.scrollTo(0, 0);
+  for (const button of more.slice(1)) button.click();
+  for (const [width, height] of [...SIZES].reverse()) {
+    await invoke("selftest_resize", { width, height });
+    await sleep(350);
+    info.sizes[`${width}x${height}_everything_open`] = layoutOf(root);
+  }
+  await invoke("selftest_resize", { width: 1280, height: 800 });
+  await sleep(350);
 
   // Saving, and the two refusals, through the name box and the button.
   info.status_after_save = saveAs(root, "  My evening  ");
@@ -181,8 +322,25 @@ async function everyControl(info) {
   info.status_after_empty_name = saveAs(root, "   ");
   info.empty_name_refused = info.status_after_empty_name === W.name_length && savedCalls === callsBefore;
 
-  // With the user's preset chosen every control is enabled, the delete button included.
-  const controls = controlsOf(root);
+  // Deleting asks first: the button only opens the question.
+  const role = (name) => root.querySelector(`[data-role="${name}"]`);
+  saveAs(root, "To delete");
+  const before = saved.length;
+  role("preset-delete").click();
+  info.delete_asked_first = saved.length === before && shown(role("preset-delete-confirm")) && !shown(role("preset-delete"));
+  role("preset-delete-cancel").click();
+  info.delete_cancel_kept = saved.length === before && !shown(role("preset-delete-confirm")) && shown(role("preset-delete"));
+  role("preset-delete").click();
+  role("preset-delete-confirm").click();
+  info.delete_confirmed_deleted =
+    saved.length === before - 1 && !saved.some((p) => p.name === "To delete") && root.querySelector('[role="status"]').textContent === W.preset_deleted;
+  // The user's remaining preset chosen again, so that the delete button is enabled below.
+  const list = role("preset");
+  list.value = saved[0].id;
+  fire(list, "change");
+
+  // Every control in view, with everything switched on and every group open.
+  const controls = controlsOf(root).filter(shown);
   info.controls = controls.length;
   info.controls_disabled = controls.filter((c) => c.disabled).length;
   info.controls_without_a_label = controls.filter((c) => {
@@ -206,25 +364,33 @@ async function everyControl(info) {
   info.controls_not_reachable_by_tab = controls.filter((_, i) => !visited.includes(i)).length;
   await press("shift_tab");
   info.shift_tab_went_back_one = controls.indexOf(document.activeElement) === controls.length - 2;
-  // The layout as the page reports it.
-  const frame = root.getBoundingClientRect();
-  const boxes = controls.map((c) => c.getBoundingClientRect());
-  info.panel_size = [Math.round(frame.width), Math.round(frame.height)];
-  info.controls_with_no_size = boxes.filter((b) => b.width < 8 || b.height < 8).length;
-  info.controls_outside_the_panel = boxes.filter(
-    (b) => b.left < frame.left - 1 || b.right > frame.right + 1 || b.top < frame.top - 1 || b.bottom > frame.bottom + 1,
-  ).length;
-  info.controls_overlapping = boxes.filter((a, i) =>
-    boxes.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1),
-  ).length;
-  // A picture of the page as the web view drew it, with the panel on it.
+  document.activeElement?.blur();
+  window.scrollTo(0, 0);
+
+  // The layout as the page reports it, and a picture of the page as the web view drew it.
+  const layout = layoutOf(root);
+  info.panel_size = layout.panel;
+  info.controls_with_no_size = layout.with_no_size;
+  info.controls_outside_the_panel = layout.outside_the_panel;
+  info.controls_overlapping = layout.overlapping;
   info.window = [window.innerWidth, window.innerHeight, window.devicePixelRatio];
-  try {
-    info.snapshot = await invoke("selftest_snapshot", { name: "sound_panel" });
-  } catch (error) {
-    info.snapshot_error = String(error?.message ?? error);
-  }
+  const shot = await picture(info, "sound_panel");
+  if (shot) info.snapshot = shot;
+  else info.snapshot_error = (info.snapshot_errors ?? []).at(-1);
   info.controls_with_their_own_tab_order = controls.filter((c) => c.hasAttribute("tabindex")).length;
+
+  // The edges of the fields against what they stand on, from the tokens.
+  const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  info.field_edge_contrast = {
+    edge: token("--field-edge"),
+    on_navy: contrast(token("--field-edge"), token("--navy")),
+    on_navy_2: contrast(token("--field-edge"), token("--navy-2")),
+  };
+  const fields = controls.filter((c) => c.tagName === "SELECT" || c.type === "text" || c.matches(".sound-switch:not(:checked)"));
+  info.fields_with_an_edge = fields.length;
+  info.fields_not_using_the_edge = fields.filter(
+    (c) => hexOf(getComputedStyle(c).borderTopColor) !== token("--field-edge") || parseFloat(getComputedStyle(c).borderTopWidth) < 1,
+  ).length;
 
   // Every visible word is the wording file's, a number with one of its units, or the name the
   // user typed.
@@ -240,19 +406,23 @@ async function everyControl(info) {
     texts += 1;
     if (!allowed.has(text) && !number.test(text) && !saved.some((p) => p.name === text)) strays.push(text);
   }
-  const label = root.getAttribute("aria-label");
-  if (!allowed.has(label)) strays.push(label);
+  for (const labelled of [root, ...root.querySelectorAll("[aria-label]")]) {
+    if (!allowed.has(labelled.getAttribute("aria-label"))) strays.push(labelled.getAttribute("aria-label"));
+  }
   info.texts_shown = texts;
   info.words_not_from_wording_file = strays;
   info.words_all_from_wording_file = texts > 40 && strays.length === 0;
 
   // Every choice: move its control and see the callback report another value for that key.
+  // Before each, everything is switched on again, so that no control is disabled by the last.
   const wanted = [...Object.keys(RANGES).filter((key) => key !== "kind"), "volume", "kind"];
   const missing = [];
   for (const key of wanted) {
-    const found = [...root.querySelectorAll(`[data-setting="${key}"]`)].filter((c) => !c.disabled);
     const targets = key === "follow_targets" ? FOLLOW_TARGETS : [null];
     for (const target of targets) {
+      settings = allOn();
+      panel.set({ settings });
+      const found = [...root.querySelectorAll(`[data-setting="${key}"]`)].filter((c) => !c.disabled && shown(c));
       const control = found.find((c) => (target ? c.dataset.target === target : true));
       if (!control) {
         missing.push(target ? `${key}.${target}` : key);
