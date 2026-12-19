@@ -16,7 +16,14 @@ fn config_names_the_app_and_forbids_outside_content() {
 #[test]
 fn page_loads_nothing_from_outside() {
     let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
-    for name in ["index.html", "css/tokens.css", "css/page.css"] {
+    for name in [
+        "index.html",
+        "css/tokens.css",
+        "css/page.css",
+        "selftest-session.html",
+        "js/selftest/session-main.js",
+        "js/selftest/checks-session.js",
+    ] {
         let text = std::fs::read_to_string(ui.join(name)).unwrap();
         assert!(
             !text.contains("http://") && !text.contains("https://"),

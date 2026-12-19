@@ -47,7 +47,12 @@ pub struct ContactFeatures {
 /// The default values are provisional. They are conventions, not
 /// measurements: no worn recording longer than 40 seconds exists to set
 /// them from, and they are to be revisited when longer recordings do.
+///
+/// More limits may be added in a later version, so outside this crate a
+/// value is made with [`Thresholds::default`] and adjusted by assigning to
+/// its fields.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[non_exhaustive]
 pub struct Thresholds {
     /// A segment with any filtered sample beyond this, in any derivation,
     /// is not used.

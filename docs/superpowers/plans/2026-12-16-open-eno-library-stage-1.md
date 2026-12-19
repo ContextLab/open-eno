@@ -233,7 +233,7 @@ Content rules: `docs/protocol.md` and `docs/device.md` carry the facts of spec s
 
 ### Task 8: The macOS connection (investigation with the real headset)
 
-Run by the session owner with the project owner present, in parallel with Tasks 2 to 7. Limited to two working sessions (spec section 5). Each "fresh" condition needs the owner to run `sudo pkill bluetoothd`, so experiments are batched per restart.
+Run by the session owner with the project owner present, in parallel with Tasks 2 to 7. Limited to two working sessions (spec section 5). Each "fresh" condition needs the Bluetooth service to be restarted, so experiments are batched per restart. (Amended 2026-12-19: the owner restarted the Bluetooth service once during that hardware session; the command is not recorded here.)
 
 **Files:**
 - Create: `examples/rfcomm_probe.rs` (macOS only; `objc2` + `objc2-io-bluetooth` or direct `objc2` message sends), `docs/macos-connection.md`

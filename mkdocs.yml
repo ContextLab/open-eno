@@ -7,11 +7,13 @@ nav:
   - Quickstart: quickstart.md
   - API: api.md
   - Recordings: recordings.md
+  - Analysis: analysis.md
   - Device: device.md
   - Protocol: protocol.md
   - Troubleshooting: troubleshooting.md
   - macOS connection: macos-connection.md
   - "App: web-view proof": app/webview-proof.md
+  - "App: sessions": app/sessions.md
 theme:
   name: material
 plugins:

@@ -600,6 +600,21 @@ impl RecordingHandle {
         }
     }
 
+    /// Place a marker at sample 0 of the recording, whenever this is called
+    /// (see [`RecordingWriter::mark_at_start`]). Fails as
+    /// [`RecordingHandle::mark`] does once the recording has been closed.
+    pub fn mark_at_start(&self, label: &str) -> Result<(), Error> {
+        match &mut *lock(&self.slot) {
+            Slot::Open(writer) => {
+                writer.mark_at_start(label, now_unix());
+                Ok(())
+            }
+            Slot::Closed { link_failure, .. } => Err(link_failure
+                .clone()
+                .unwrap_or_else(|| Error::Closed(CLOSED_WITH_HEADSET.to_string()))),
+        }
+    }
+
     /// True once the recording takes no more bytes: the headset closed it,
     /// or the link dropped. Its files are complete and closed.
     pub fn is_closed(&self) -> bool {
@@ -619,6 +634,24 @@ impl RecordingHandle {
     /// metadata. If the headset already closed it, returns what that gave.
     pub fn close(self) -> io::Result<Meta> {
         self.finish()
+    }
+
+    /// Leave the recording as it is, without closing it: nothing more is written
+    /// to its folder, not the metadata of a closed recording and not the BDF+
+    /// file. The folder then holds what a recording holds that was never closed
+    /// (`finished` false in `meta.json`), which still reads. For a caller that
+    /// has found the folder is no longer the one the recording was begun in.
+    pub fn abandon(self) {
+        lock(&self.shared.recorders)
+            .slots
+            .retain(|s| !Arc::ptr_eq(s, &self.slot));
+        let abandoned = Slot::Closed {
+            result: Some(Err(io::Error::other("the recording was abandoned"))),
+            link_failure: None,
+        };
+        // The writer is dropped, not closed. (Dropping the handle after this
+        // finds the recording closed and does nothing.)
+        drop(mem::replace(&mut *lock(&self.slot), abandoned));
     }
 
     fn finish(&self) -> io::Result<Meta> {

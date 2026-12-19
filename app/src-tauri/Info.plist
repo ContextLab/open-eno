@@ -4,5 +4,7 @@
 <dict>
   <key>NSBluetoothAlwaysUsageDescription</key>
   <string>open-eno connects to your enophone over Bluetooth to read its EEG signal.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>open-eno saves your sessions in a folder in Documents.</string>
 </dict>
 </plist>

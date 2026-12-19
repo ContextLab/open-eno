@@ -5,9 +5,13 @@
 //! [`average_reference`] are differences between channels, so anything added
 //! equally to all four cancels in them. The links ([`links`]) are computed on
 //! the four channels as they are given, so there it does not cancel.
+//! The app-style values ([`appstyle`]) are computed on the channels as they
+//! are given, each minus A2, with a filter of their own.
 //! [`pipeline::Analyzer`] puts the parts together and gives one line of
 //! results for each second of a stream.
 
+pub mod appstyle;
+pub mod areas;
 pub mod filter;
 pub mod index;
 pub mod links;

@@ -31,6 +31,10 @@ serial = ["dep:serialport"]
 # Python bindings (the `open_eno._core` extension module, built by maturin).
 python = ["serial", "dep:pyo3", "dep:numpy", "dep:pyo3-build-config"]
 
+# The checksum of the shipped area weights (tests/analysis_areas.rs).
+[dev-dependencies]
+sha2 = "0.10"
+
 # Pseudo-terminals for the serial transport tests (tests/common/pty_device.rs).
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.30.1", features = ["term", "fs"] }

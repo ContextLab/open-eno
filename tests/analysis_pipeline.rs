@@ -3,7 +3,7 @@
 mod common;
 
 use common::damaged_capture;
-use common::signals::{lagged_noise, steady, stepped, worn};
+use common::signals::{add_burst, lagged_noise, steady, stepped, white_noise, worn};
 use common::temp::TempDir;
 use open_eno::analysis::pipeline::{AnalysisError, Analyzer, Config, Metrics};
 use open_eno::analysis::quality::Contact;
@@ -65,9 +65,15 @@ fn assert_all_finite(lines: &[Metrics]) {
     for line in lines {
         let n = line.second;
         assert!(line.usable_fraction.is_finite(), "second {n}");
-        for value in [line.focus, line.calm, line.focus_z, line.calm_z]
-            .into_iter()
-            .flatten()
+        for value in [
+            line.focus,
+            line.calm,
+            line.muscle,
+            line.focus_z,
+            line.calm_z,
+        ]
+        .into_iter()
+        .flatten()
         {
             assert!(value.is_finite(), "second {n}: {value}");
         }
@@ -79,10 +85,17 @@ fn assert_all_finite(lines: &[Metrics]) {
                 );
             }
         }
+        if let Some(app) = &line.app {
+            let shares = [app.theta, app.alpha, app.beta, app.gamma];
+            for value in shares.into_iter().chain(app.calm).chain(app.focus) {
+                assert!(value.is_finite(), "second {n}: {app:?}");
+            }
+        }
         if let Some(baseline) = &line.baseline {
             for stats in [baseline.focus, baseline.calm] {
                 assert!(stats.median.is_finite() && stats.sd.is_finite());
             }
+            assert!(baseline.muscle_median.is_finite(), "second {n}");
         }
         let json = serde_json::to_value(line).unwrap();
         assert!(json["usable_fraction"].is_number(), "second {n}");
@@ -123,6 +136,9 @@ fn a_new_config_has_the_documented_values() {
     assert_eq!(json["link_seed"], 0);
 }
 
+// The expected values are given to six places, as the others are; some of
+// them are the logarithm of 2 or of 10.
+#[allow(clippy::approx_constant)]
 #[test]
 fn a_steady_signal_gives_its_known_indices() {
     let lines = run(Config::new(SessionKind::RecordOnly), &steady(40));
@@ -138,8 +154,10 @@ fn a_steady_signal_gives_its_known_indices() {
         // Rule 7 gives the first links at second 40, the last line here.
         assert_eq!(line.links.is_some(), n == 40, "second {n}");
         if n >= 12 {
-            assert_near(line.focus.unwrap(), 1.099453, 1e-4, "focus");
-            assert_near(line.calm.unwrap(), 0.416799, 1e-4, "calm");
+            assert_near(line.focus.unwrap(), -2.250480, 1e-4, "focus");
+            assert_near(line.calm.unwrap(), 0.361337, 1e-4, "calm");
+            // Nothing lies between 30 and 45 Hz: the level is the floor.
+            assert_near(line.muscle.unwrap(), -2.302585, 1e-6, "muscle");
             let power = line.band_power.as_ref().unwrap();
             assert_near(power.central[1].alpha, 199.970, 0.01, "C3 alpha");
             assert_near(power.central[0].beta, 199.811, 0.01, "C4 beta");
@@ -170,6 +188,9 @@ fn states(lines: &[Metrics]) -> Vec<Option<State>> {
     lines.iter().map(|line| line.state).collect()
 }
 
+// The expected values are given to six places, as the others are; some of
+// them are the logarithm of 2 or of 10.
+#[allow(clippy::approx_constant)]
 #[test]
 fn states_follow_the_rule() {
     let x = stepped();
@@ -178,21 +199,23 @@ fn states_follow_the_rule() {
     for line in &lines {
         let n = line.second;
         assert_eq!(line.in_baseline, n <= 60, "second {n}");
-        assert_eq!(line.baseline.is_some(), n >= 60, "second {n}");
+        // The baseline is in the line of the second at which it closed only.
+        assert_eq!(line.baseline.is_some(), n == 60, "second {n}");
         let expected = match n {
             1..=60 => None,
-            61..=64 => Some(State::Neither),
-            65..=113 => Some(State::Focused),
+            61..=69 => Some(State::Neither),
+            70..=113 => Some(State::Focused),
             _ => Some(State::Neither),
         };
         assert_eq!(line.state, expected, "second {n}");
         assert_eq!(line.focus_z.is_some(), n > 60, "second {n}");
         assert_eq!(line.calm_z.is_some(), n > 60, "second {n}");
         if let Some(baseline) = &line.baseline {
-            assert_near(baseline.focus.median, 0.201736, 1e-4, "median");
-            assert_near(baseline.focus.sd, 0.026935, 1e-4, "sd");
-            // The statistics do not change once the baseline has closed.
-            assert_eq!(line.baseline, at(&lines, 60).baseline, "second {n}");
+            assert_near(baseline.focus.median, -3.390600, 1e-4, "focus median");
+            assert_near(baseline.focus.sd, 0.136245, 1e-4, "focus sd");
+            assert_near(baseline.calm.median, 1.231182, 1e-4, "calm median");
+            assert_near(baseline.calm.sd, 0.019278, 1e-4, "calm sd");
+            assert_near(baseline.muscle_median, -2.302585, 1e-4, "muscle median");
         }
     }
     assert_eq!(at(&lines, 60).baseline.as_ref().unwrap().focus.n, 55);
@@ -204,7 +227,7 @@ fn states_follow_the_rule() {
     let record_only = run(Config::new(SessionKind::RecordOnly), &x);
     assert_seconds(&record_only, 160);
     assert!(record_only.iter().all(|line| line.state.is_none()));
-    assert!(at(&record_only, 70).focus_z.unwrap() > 20.0);
+    assert!(at(&record_only, 70).focus_z.unwrap() > 10.0);
     assert_all_finite(&lines);
 }
 
@@ -237,7 +260,7 @@ fn a_short_gap_costs_the_two_segments_it_touches() {
             "second {n}"
         );
     }
-    assert_near(at(&lines, 22).focus.unwrap(), 1.099453, 1e-3, "focus");
+    assert_near(at(&lines, 22).focus.unwrap(), -2.250480, 1e-3, "focus");
 }
 
 #[test]
@@ -279,13 +302,14 @@ fn a_late_start_keeps_the_baseline_open() {
             assert_eq!(line.contact, None, "second {n}");
         }
         assert_eq!(line.focus.is_some(), n >= 61, "second {n}");
-        assert_eq!(line.in_baseline, n <= 80, "second {n}");
-        assert_eq!(line.baseline.is_some(), n >= 80, "second {n}");
-        if n <= 80 {
+        // 45 values are needed, and the first is at second 61.
+        assert_eq!(line.in_baseline, n <= 105, "second {n}");
+        assert_eq!(line.baseline.is_some(), n == 105, "second {n}");
+        if n <= 105 {
             assert_eq!(line.state, None, "second {n}");
         }
     }
-    assert_eq!(at(&lines, 81).state, Some(State::Neither));
+    assert_eq!(at(&lines, 106).state, Some(State::Neither));
 }
 
 #[test]
@@ -332,10 +356,7 @@ fn noise() -> Vec<[f64; 4]> {
 }
 
 fn link_config() -> Config {
-    Config {
-        link_seed: 7,
-        ..Config::new(SessionKind::RecordOnly)
-    }
+    Config::new(SessionKind::RecordOnly).with_link_seed(7)
 }
 
 /// The two lagged pairs, A2–A1 and A1–C3, and nothing else.
@@ -347,13 +368,11 @@ fn links_wait_forty_seconds_then_move_every_five() {
     assert_seconds(&lines, 60);
     for line in &lines {
         let n = line.second;
-        match &line.links {
-            None => assert!(n < 40, "second {n}"),
-            Some(links) => {
-                assert!(n >= 40, "second {n}");
-                assert_eq!(links.window_end_s, n - n % 5, "second {n}");
-                assert_eq!(links.segments, 39, "second {n}");
-            }
+        // Only the line of a second at which links were computed has them.
+        assert_eq!(line.links.is_some(), n >= 40 && n % 5 == 0, "second {n}");
+        if let Some(links) = &line.links {
+            assert_eq!(links.window_end_s, n, "second {n}");
+            assert_eq!(links.segments, 39, "second {n}");
         }
     }
     let first = at(&lines, 40).links.as_ref().unwrap();
@@ -373,8 +392,8 @@ fn links_wait_forty_seconds_then_move_every_five() {
             assert_eq!(drawn, LAGGED_PAIRS, "second {n}, {band}: {links:?}");
         }
     }
-    // The held links are the same value until the next computation.
-    assert_eq!(at(&lines, 44).links, at(&lines, 40).links);
+    // A line between two computations does not repeat the links.
+    assert_eq!(at(&lines, 44).links, None);
     assert_ne!(at(&lines, 45).links, at(&lines, 40).links);
     assert_all_finite(&lines);
 }
@@ -405,8 +424,8 @@ fn a_sample_that_is_not_finite_costs_its_segments_and_nothing_after() {
                 assert_eq!(line.contact, Some([Contact::Good; 4]), "{bad}, second {n}");
             }
             if n >= 12 {
-                assert_near(line.focus.unwrap(), 1.099453, 1e-3, "focus");
-                assert_near(line.calm.unwrap(), 0.416799, 1e-3, "calm");
+                assert_near(line.focus.unwrap(), -2.250480, 1e-3, "focus");
+                assert_near(line.calm.unwrap(), 0.361337, 1e-3, "calm");
             }
         }
         // Before the sample nothing differs; once its two segments have left
@@ -760,7 +779,8 @@ fn a_chunk_with_a_loss_inside_it_is_lost_over_its_whole_span() {
 fn a_gap_does_not_turn_an_index_off() {
     // Samples of seconds 81 to 90 are lost while the focus index is on.
     // A second without a reading leaves the latch as it was (the state
-    // rule), so the first second with a reading again is Focused at once.
+    // rule) for up to 30 seconds in a row; here there are 11, so the first
+    // second with a reading again is Focused at once.
     let x = stepped();
     let mut analyzer = Analyzer::new(Config::new(SessionKind::Focus));
     let mut lines = analyzer.push(0, &x[..20000]).unwrap();
@@ -772,9 +792,9 @@ fn a_gap_does_not_turn_an_index_off() {
         // are usable from second 85 to second 95.
         let expected = match n {
             1..=60 => None,
-            61..=64 => Some(State::Neither),
+            61..=69 => Some(State::Neither),
             85..=95 => Some(State::NoReading),
-            65..=113 => Some(State::Focused),
+            70..=113 => Some(State::Focused),
             _ => Some(State::Neither),
         };
         assert_eq!(line.state, expected, "second {n}");
@@ -910,6 +930,114 @@ fn a_line_reads_back_from_json() {
 }
 
 #[test]
+fn a_muscle_level_exactly_at_the_limit_passes_the_gate() {
+    // `stepped()` has nothing from 30 to 45 Hz, so every second's muscle
+    // level is the floor and so is the baseline's median. With a factor of
+    // 1 the limit is that same number: every second is exactly at it, and
+    // at the limit a second is kept, in the baseline and after it.
+    let x = stepped();
+    let mut config = Config::new(SessionKind::Focus);
+    config.numbers.muscle_factor = 1.0;
+    let at_the_limit = run(config, &x);
+    let usual = run(Config::new(SessionKind::Focus), &x);
+    assert_eq!(at_the_limit, usual);
+    let baseline = at(&at_the_limit, 60).baseline.as_ref().unwrap();
+    assert_eq!(at(&at_the_limit, 61).muscle, Some(baseline.muscle_median));
+    assert_eq!(baseline.focus.n, 55);
+    assert!(at(&at_the_limit, 61).focus_z.is_some());
+}
+
+/// 100 seconds of `white_noise(1, ..)` with a 38 Hz burst in seconds 71
+/// to 75, pushed with the samples of seconds 81 to 90 lost.
+fn burst_and_gap_lines(config: Config) -> Vec<Metrics> {
+    let mut x = white_noise(1, 25000);
+    add_burst(&mut x, 17500, 18750);
+    let mut analyzer = Analyzer::new(config);
+    let mut lines = analyzer.push(0, &x[..20000]).unwrap();
+    lines.extend(analyzer.push(22500, &x[22500..]).unwrap());
+    assert_seconds(&lines, 100);
+    lines
+}
+
+/// Whether the line has indices and no z after the baseline: the muscle
+/// gate left it out.
+fn gated(line: &Metrics) -> bool {
+    !line.in_baseline && line.focus.is_some() && line.focus_z.is_none()
+}
+
+#[test]
+fn the_gate_is_at_the_factor_times_the_baseline_level() {
+    // The burst is 5 s long, so a 10 s window holds at most half of it: the
+    // power from 30 to 45 Hz rises to 3.2, 8.1, 13.1, 18.2 and 23.3 times
+    // the baseline's median in seconds 71 to 75, stays near 26 times until
+    // second 79 and falls again (24.1, 21.5, 18.0, 13.0, 6.4 in seconds 80
+    // to 84; after that the lost samples leave no reading). A second is
+    // gated above the factor. The seconds are those of a separate numpy
+    // implementation of the rule.
+    let seconds = |factor: f64| -> Vec<u64> {
+        let mut config = Config::new(SessionKind::Focus);
+        config.numbers.muscle_factor = factor;
+        let lines = burst_and_gap_lines(config);
+        lines
+            .iter()
+            .filter(|l| gated(l))
+            .map(|l| l.second)
+            .collect()
+    };
+    assert_eq!(seconds(2.0), (71..=84).collect::<Vec<u64>>());
+    assert_eq!(seconds(10.0), (73..=83).collect::<Vec<u64>>());
+    assert_eq!(seconds(20.0), (75..=81).collect::<Vec<u64>>());
+    assert_eq!(seconds(30.0), Vec::<u64>::new());
+}
+
+#[test]
+fn the_baseline_gate_is_at_the_factor_times_the_median_level() {
+    // The burst of seconds 21 to 30 inside the baseline, as in
+    // `a_burst_inside_the_baseline_is_left_out_of_it`: at second 60, 36 of
+    // the 55 values pass a factor of 2, so the baseline waits until second
+    // 69. The level reaches 45.8 times the median: at a factor of 20 the
+    // baseline closes at second 61, at 30 it closes at second 60 with 48
+    // values, and at 100 with all 55. The numbers are those of a separate
+    // numpy implementation of the rule.
+    let mut x = white_noise(1, 20000);
+    add_burst(&mut x, 5000, 7500);
+    let closes = |factor: f64| -> (u64, usize) {
+        let mut config = Config::new(SessionKind::Focus);
+        config.numbers.muscle_factor = factor;
+        let lines = run(config, &x);
+        let line = lines.iter().find(|l| l.baseline.is_some()).unwrap();
+        (line.second, line.baseline.as_ref().unwrap().focus.n)
+    };
+    assert_eq!(closes(2.0), (69, 45));
+    assert_eq!(closes(20.0), (61, 45));
+    assert_eq!(closes(30.0), (60, 48));
+    assert_eq!(closes(100.0), (60, 55));
+}
+
+#[test]
+fn the_new_kinds_of_line_read_back_from_json() {
+    let lines = burst_and_gap_lines(Config::new(SessionKind::Focus));
+    let closing = at(&lines, 60);
+    assert!(closing.baseline.is_some() && closing.links.is_some());
+    assert!(closing.muscle.is_some());
+    let with_links = at(&lines, 65);
+    assert!(with_links.links.is_some() && with_links.baseline.is_none());
+    let gated_line = at(&lines, 78);
+    assert!(gated(gated_line) && gated_line.muscle.is_some());
+    assert_eq!(gated_line.state, Some(State::NoReading));
+    let no_reading = at(&lines, 90);
+    assert_eq!(no_reading.focus, None);
+    assert_eq!(no_reading.muscle, None);
+    assert_eq!(no_reading.state, Some(State::NoReading));
+    for line in &lines {
+        let text = serde_json::to_string(line).unwrap();
+        let back: Metrics = serde_json::from_str(&text).unwrap();
+        assert_eq!(&back, line, "second {}", line.second);
+    }
+    assert_all_finite(&lines);
+}
+
+#[test]
 fn the_mains_frequency_is_a_number_of_hz_in_json() {
     use open_eno::analysis::filter::Mains;
     for (mains, text) in [(Mains::Hz60, "60.0"), (Mains::Hz50, "50.0")] {
@@ -919,10 +1047,7 @@ fn the_mains_frequency_is_a_number_of_hz_in_json() {
     assert_eq!(serde_json::from_str::<Mains>("60").unwrap(), Mains::Hz60);
     let error = serde_json::from_str::<Mains>("55.0").unwrap_err();
     assert!(error.to_string().contains("50 or 60"), "{error}");
-    let config = Config {
-        mains: Mains::Hz50,
-        ..Config::new(SessionKind::Focus)
-    };
+    let config = Config::new(SessionKind::Focus).with_mains(Mains::Hz50);
     assert_eq!(serde_json::to_value(&config).unwrap()["mains"], 50.0);
 }
 
@@ -1154,4 +1279,31 @@ fn real_chunks_that_report_losses_one_after_another_stay_in_step() {
     }
     let (lines, _) = by_chunk_and_by_index(&chunks, &inside, 0);
     assert_seconds(&lines, 10);
+}
+
+#[test]
+fn the_rows_held_back_are_counted() {
+    const START: u64 = 123_456;
+    let x = steady(2);
+    let first = open_eno::chunk::Chunk {
+        index: 0,
+        first_sample: START,
+        time: 0.0,
+        lost: 1,
+        data: x[..19].to_vec(),
+    };
+    // Nothing is held by an analyzer that was given every chunk from index 0.
+    let mut whole = Analyzer::new(Config::new(SessionKind::RecordOnly));
+    assert_eq!(whole.held_rows(), 0);
+    whole.push(0, &x).unwrap();
+    assert_eq!(whole.held_rows(), 0);
+
+    // The first chunk of a late start that reports a loss is held: 19 rows.
+    let mut analyzer = Analyzer::starting_at(Config::new(SessionKind::RecordOnly), START);
+    assert_eq!(analyzer.held_rows(), 0);
+    assert_eq!(analyzer.push_chunk(&first).unwrap(), Vec::new());
+    assert_eq!(analyzer.held_rows(), 19);
+    // The next rows settle it.
+    analyzer.push(START + 19, &x[19..]).unwrap();
+    assert_eq!(analyzer.held_rows(), 0);
 }

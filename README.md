@@ -9,10 +9,11 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 - `Headset.record(directory)` writes a recording folder: the bytes exactly as received, metadata, markers, a clock file and a BDF+ file.
 - `read_recording` reads a recording folder whole; `replay` reads it as chunks.
 - The only byte the library writes to the headset is `0xAA`, once, to start the stream.
+- The Rust crate, with the cargo feature `analysis`, computes one line of numbers for each second of a stream (band powers, two indices, contact classes, links between sensors, and estimates for five areas of a standard head from fixed weights); see [Analysis](docs/analysis.md). These functions are not in the Python package.
 
 ## The Mac app
 
-`app/` holds the start of a Mac app for sessions with the headset. At this stage it opens a window and runs a self-test of the system web view ([results](docs/app/webview-proof.md)); it does not connect to a headset. See [app/README.md](app/README.md).
+`app/` holds the start of a Mac app for sessions with the headset. At this stage it opens a window and runs a self-test of the system web view ([results](docs/app/webview-proof.md)); it does not connect to a headset. Its Rust side can run a session on a replayed recording and save it as a folder ([saved sessions](docs/app/sessions.md)); no screen offers this yet, and no session has been run with a headset. See [app/README.md](app/README.md).
 
 ## Install
 
@@ -49,6 +50,7 @@ print([marker.label for marker in data.markers])
 - [Quickstart](docs/quickstart.md)
 - [API](docs/api.md)
 - [Recordings](docs/recordings.md)
+- [Analysis](docs/analysis.md)
 - [Device](docs/device.md)
 - [Protocol](docs/protocol.md)
 - [Troubleshooting](docs/troubleshooting.md)

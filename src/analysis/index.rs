@@ -1,12 +1,26 @@
-//! Two ratios of band powers, and the statistics of a set of their values.
+//! Two indices and a muscle level computed from band powers, and the
+//! statistics of a set of their values.
 //!
-//! The ratios are named the focus index and the calm index. Each is a number
-//! computed from the power in the theta, alpha and beta bands; neither is a
-//! measurement of a mental state. The band powers are sums over the bins of
-//! each band (see [`super::spectrum::band_power`]) and are used as they are,
-//! not divided by the width of the band.
+//! The two are named the focus index and the calm index. Each is the
+//! logarithm of a ratio of the power in theta (4 to 8 Hz), alpha (8 to
+//! 13 Hz) and the lower part of beta (13 to 20 Hz); neither is a measurement
+//! of a mental state. The calm index is the logit of alpha's share of the
+//! power from 4 to 20 Hz, that is, relative alpha.
+//!
+//! Both indices are built from the same three powers, so they are not two
+//! independent readings. More theta lowers both. More alpha raises the calm
+//! index and lowers the focus index; more power from 13 to 20 Hz does the
+//! reverse. With all three powers at 50 both indices are −0.693. If theta
+//! falls to 10 they move together, both to −0.182. If instead alpha rises
+//! to 200 they move apart: calm to 0.693, focus to −1.609.
+//!
+//! Beta stops at 20 Hz here because power above that at the
+//! scalp is largely from muscle; the power from 30 to 45 Hz is kept apart
+//! as a muscle level. The band powers are sums over the bins of each band
+//! (see [`super::spectrum::power_in`]) and are used as they are, not divided
+//! by the width of the band.
 
-use super::Bands;
+use super::spectrum::{power_in, Complex, ALPHA, BETA_LOW, MUSCLE, THETA};
 use serde::{Deserialize, Serialize};
 
 /// Fewest values from which [`baseline_stats`] gives statistics.
@@ -15,35 +29,104 @@ pub const MIN_BASELINE_VALUES: usize = 20;
 /// Smallest standard deviation, exclusive, that counts as a spread of values.
 const MIN_BASELINE_SD: f64 = 1e-9;
 
-/// `numerator / divisor`, or `None` when the divisor is not above 0 or the
-/// result is not finite.
-fn ratio(numerator: f64, divisor: f64) -> Option<f64> {
-    if divisor.is_nan() || divisor <= 0.0 {
+/// The smallest power from 30 to 45 Hz that [`muscle_level`] tells apart,
+/// in µV²: a smaller one counts as this. It keeps the rounding remainder of
+/// a signal with nothing in that band from looking like a change of level.
+/// A convention, provisional.
+pub const MUSCLE_FLOOR_UV2: f64 = 0.1;
+
+/// The power of one signal in the bands the indices use, in µV².
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IndexBands {
+    /// 4 to 8 Hz.
+    pub theta: f64,
+    /// 8 to 13 Hz.
+    pub alpha: f64,
+    /// 13 to 20 Hz.
+    pub beta_low: f64,
+    /// 30 to 45 Hz.
+    pub muscle: f64,
+}
+
+/// The power in the bands the indices use, from the transform of one
+/// segment.
+///
+/// # Panics
+///
+/// Panics unless there are [`super::spectrum::BINS`] coefficients.
+pub fn index_bands(coefficients: &[Complex<f64>]) -> IndexBands {
+    IndexBands {
+        theta: power_in(coefficients, THETA),
+        alpha: power_in(coefficients, ALPHA),
+        beta_low: power_in(coefficients, BETA_LOW),
+        muscle: power_in(coefficients, MUSCLE),
+    }
+}
+
+/// The mean over segments of the power in each band, or `None` when there
+/// are no segments.
+pub fn mean_index_bands(segments: &[IndexBands]) -> Option<IndexBands> {
+    if segments.is_empty() {
         return None;
     }
-    Some(numerator / divisor).filter(|v| v.is_finite())
+    let n = segments.len() as f64;
+    let mean = |value: fn(&IndexBands) -> f64| segments.iter().map(value).sum::<f64>() / n;
+    Some(IndexBands {
+        theta: mean(|b| b.theta),
+        alpha: mean(|b| b.alpha),
+        beta_low: mean(|b| b.beta_low),
+        muscle: mean(|b| b.muscle),
+    })
 }
 
-/// The focus index: `beta / (alpha + theta)`. `None` when the divisor is not
-/// above 0 or the result is not finite.
-pub fn focus_index(b: &Bands) -> Option<f64> {
-    ratio(b.beta, b.alpha + b.theta)
+/// `value` when it is finite.
+fn finite(value: f64) -> Option<f64> {
+    value.is_finite().then_some(value)
 }
 
-/// The calm index: `alpha / (theta + alpha + beta)`. `None` when the divisor
-/// is not above 0 or the result is not finite.
-pub fn calm_index(b: &Bands) -> Option<f64> {
-    ratio(b.alpha, b.theta + b.alpha + b.beta)
+/// The focus index: `ln(beta_low / (alpha + theta))`. `None` unless that is
+/// finite, as when a power is zero.
+pub fn focus_index(b: &IndexBands) -> Option<f64> {
+    finite((b.beta_low / (b.alpha + b.theta)).ln())
 }
 
-/// The focus index and the calm index of the two central channels: each is
-/// the mean of the two channels' values, so the division is done for each
-/// channel before the mean is taken. `None` if either channel has no value
-/// for either index.
-pub fn central_indices(c4: &Bands, c3: &Bands) -> Option<(f64, f64)> {
-    let focus = (focus_index(c4)? + focus_index(c3)?) / 2.0;
-    let calm = (calm_index(c4)? + calm_index(c3)?) / 2.0;
-    Some((focus, calm))
+/// The calm index: `ln(alpha / (theta + beta_low))`, the logit of alpha's
+/// share of the power from 4 to 20 Hz. `None` unless that is finite, as when
+/// a power is zero.
+pub fn calm_index(b: &IndexBands) -> Option<f64> {
+    finite((b.alpha / (b.theta + b.beta_low)).ln())
+}
+
+/// The muscle level: the logarithm of the power from 30 to 45 Hz, a power
+/// below [`MUSCLE_FLOOR_UV2`] counting as that. `None` unless it is finite.
+pub fn muscle_level(b: &IndexBands) -> Option<f64> {
+    // Written so that a power that is not a number stays one.
+    let power = if b.muscle < MUSCLE_FLOOR_UV2 {
+        MUSCLE_FLOOR_UV2
+    } else {
+        b.muscle
+    };
+    finite(power.ln())
+}
+
+/// The two indices and the muscle level of the central channels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Indices {
+    pub focus: f64,
+    pub calm: f64,
+    pub muscle: f64,
+}
+
+/// The focus index, the calm index and the muscle level of the two central
+/// channels: each is the mean of the two channels' values, so the logarithm
+/// is taken for each channel before the mean is. `None` if either channel
+/// has no value for any of the three.
+pub fn central_indices(c4: &IndexBands, c3: &IndexBands) -> Option<Indices> {
+    Some(Indices {
+        focus: (focus_index(c4)? + focus_index(c3)?) / 2.0,
+        calm: (calm_index(c4)? + calm_index(c3)?) / 2.0,
+        muscle: (muscle_level(c4)? + muscle_level(c3)?) / 2.0,
+    })
 }
 
 /// The median, standard deviation and count of a set of values.

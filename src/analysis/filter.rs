@@ -4,17 +4,18 @@
 //! output depends only on the samples up to that point, so the chain can run
 //! on a live stream one sample at a time.
 
+use crate::packet::SAMPLE_RATE;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
-/// Sample rate of the headset, in Hz.
-const SAMPLE_RATE_HZ: f64 = 250.0;
 /// Corner of the high-pass section, in Hz.
 const HIGH_PASS_HZ: f64 = 1.0;
 /// Corner of the two low-pass sections, in Hz.
 const LOW_PASS_HZ: f64 = 45.0;
-/// Q of the two low-pass sections: together a fourth-order Butterworth.
-const LOW_PASS_Q: [f64; 2] = [0.541_196_10, 1.306_562_96];
+/// Q of the two low-pass sections, which together are a fourth-order
+/// Butterworth: `1 / (2 cos(π/8))` and `1 / (2 cos(3π/8))`, to the last
+/// digit of an `f64`.
+const LOW_PASS_Q: [f64; 2] = [0.541_196_100_146_197, 1.306_562_964_876_376_5];
 /// Q of the mains notch: centre frequency over the width of the notch.
 const NOTCH_Q: f64 = 30.0;
 
@@ -78,7 +79,7 @@ impl Biquad {
 
     /// `(cos w, α)` for a corner at `hz` with quality `q`.
     fn corner(hz: f64, q: f64) -> (f64, f64) {
-        let w = TAU * hz / SAMPLE_RATE_HZ;
+        let w = TAU * hz / SAMPLE_RATE;
         (w.cos(), w.sin() / (2.0 * q))
     }
 
@@ -97,7 +98,7 @@ impl Biquad {
     }
 
     fn notch(hz: f64, q: f64) -> Biquad {
-        let w = TAU * hz / SAMPLE_RATE_HZ;
+        let w = TAU * hz / SAMPLE_RATE;
         let c = w.cos();
         let g = 1.0 / (1.0 + (w / (2.0 * q)).tan());
         Biquad::new([g, -2.0 * g * c, g], -2.0 * g * c, 2.0 * g - 1.0)

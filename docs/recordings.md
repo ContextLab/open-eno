@@ -12,7 +12,7 @@
 
 `raw.bin` with `meta.json` is the source of truth; the other files are derived. A recording with no samples has no `recording.bdf`. `record` refuses a folder that already holds any of the five files.
 
-`raw.bin`, `markers.jsonl` and `clock.jsonl` are written as bytes arrive. `meta.json` says `"finished": false` from the start and is rewritten when the recording is closed.
+`raw.bin`, `markers.jsonl` and `clock.jsonl` are written as bytes arrive. `meta.json` says `"finished": false` from the start and is rewritten when the recording is closed. The Rust library can also leave a recording without closing it (`RecordingHandle::abandon`): nothing more is written to the folder, which then holds a recording that was never closed.
 
 ## Where a recording starts
 
@@ -43,7 +43,7 @@ A recording that starts in the middle of the stream has no start-up packets. The
 
 ## markers.jsonl
 
-Each line is `{"label", "sample", "unix_time"}`: the text, the sample number, and the host time in seconds since the Unix epoch when the marker was placed.
+Each line is `{"label", "sample", "unix_time"}`: the text, the sample number, and the host time in seconds since the Unix epoch when the marker was placed. The Rust library can also place a marker at sample 0 after the recording has begun (`mark_at_start`), for something that held from the first sample on; such a line comes after the markers placed before it, so the file is not always in order of sample.
 
 ## recording.bdf
 
