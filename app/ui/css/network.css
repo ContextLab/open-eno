@@ -1,1 +1,152 @@
-/* Styles of this part are added with it. */
+/* The Network screen: the scrubber on the desk, the brain view of the scrubbed second, the
+   links over the whole session, and one pair's mean by task. */
+
+.network-desk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--space-3) var(--space-6);
+  align-items: end;
+  padding: var(--space-4) var(--space-5);
+}
+
+.network-scrub-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
+}
+
+.network-scrub-head .group-heading {
+  margin: 0;
+}
+
+.network-position {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.network-range {
+  display: block;
+  width: 100%;
+  margin: var(--space-3) 0 var(--space-1);
+  accent-color: var(--cobalt-light);
+}
+
+.network-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+}
+
+.network-actions .switch-row {
+  gap: var(--space-3);
+  padding: 0;
+}
+
+.network-actions .field-note:empty {
+  display: none;
+}
+
+.network-main {
+  margin-top: var(--space-4);
+}
+
+.network-brain {
+  --brain-view-height: clamp(240px, calc(100vh - 560px), 380px);
+}
+
+.network-average {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--navy-3);
+}
+
+.network-average .group-heading {
+  margin: 0 0 var(--space-3);
+}
+
+.network-average-lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 320px));
+  gap: var(--space-6);
+}
+
+.network-none {
+  margin: var(--space-5) 0 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--navy-3);
+  color: var(--text-2);
+}
+
+/* Links over the session */
+
+.links-strip {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.links-strip-names {
+  display: grid;
+  grid-template-rows: repeat(6, 22px);
+  align-items: center;
+  color: var(--text-3);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.links-strip-canvas {
+  display: block;
+  width: 100%;
+  /* Six rows of 22 px, a gap and the task strip. */
+  height: 148px;
+  cursor: pointer;
+}
+
+.network-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: var(--space-6);
+  align-items: start;
+  margin-top: var(--space-5);
+}
+
+.network-columns > .group {
+  margin-top: 0;
+}
+
+.network-strongest {
+  max-width: 320px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.network-strongest .brain-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-1) 0;
+}
+
+.network-pair {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.network-pair .field-label {
+  margin: 0;
+}
+
+@media (max-width: 1180px) {
+  .network-desk,
+  .network-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+}

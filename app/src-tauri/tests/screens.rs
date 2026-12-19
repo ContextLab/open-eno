@@ -639,3 +639,29 @@ fn an_eight_hour_session_is_read_back() {
     );
     assert_eq!(whole.metrics.len(), 28800);
 }
+
+#[test]
+fn the_network_screen_replays_the_saved_links() {
+    let r = &front().result("network")["info"];
+    assert_eq!(
+        r["bands"],
+        serde_json::json!(["theta", "alpha", "beta"]),
+        "{r:#}"
+    );
+    assert_eq!(r["panel_line_equals_metrics_at_scrubbed_second"], true);
+    assert_eq!(r["panel_links_equal_held_links"], true);
+    assert_eq!(r["arrow_key_moved_scrubber_by_one_second"], true);
+    assert_eq!(r["strip_windows"], r["lines_with_links_in_metrics"]);
+    assert_eq!(r["strip_empty_before_second_40"], true);
+    assert_eq!(r["strip_empty_where_not_drawn"], true);
+    assert_eq!(r["by_task_means_equal_independent_sum"], true);
+    assert_eq!(r["windows_in_rows_add_up"], true);
+    assert_eq!(r["strongest_equal_held"], true);
+    assert_eq!(r["position_words_name_minute_and_task"], true);
+    assert_eq!(r["play_reached_the_end"], true);
+    assert_eq!(r["reduced_motion_steps_one_second_a_press"], true);
+    assert_eq!(r["back_goes_to_summary"], true);
+    assert_eq!(r["desk_session_says_no_links"], true);
+    assert_eq!(r["contrast"]["below_limits"], serde_json::json!([]));
+    assert_eq!(r["desk_contrast"]["below_limits"], serde_json::json!([]));
+}

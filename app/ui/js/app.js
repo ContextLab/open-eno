@@ -57,7 +57,7 @@ function repairUi(ui) {
 export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIALOGS } = {}) {
   setRoutes(routes);
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const forcedStill = still === true;
+  let forcedStill = still === true;
   const listeners = new Set();
   const stops = [];
   let frame = createFrame(root);
@@ -181,8 +181,18 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     };
   }
 
+  /**
+   * What arrived between asking for a session and the answer: the first lines of a fast
+   * source can come before `start_session` answers. They are taken once the session is made.
+   */
+  let early = [];
+
   function takeLine(line) {
     const s = state.session;
+    if (starting && !(s && s.live)) {
+      early.push(["line", line]);
+      return;
+    }
     if (!s || !s.live) return;
     const last = s.lines.length ? s.lines[s.lines.length - 1].second : 0;
     if (!(line.second > last)) return;
@@ -195,6 +205,10 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
 
   function takeSession(event) {
     const s = state.session;
+    if (starting && !(s && s.live)) {
+      early.push(["session", event]);
+      return;
+    }
     if (!s || event.id !== s.id) return;
     if (!s.live && event.phase !== "ended") return;
     const before = s.phase;
@@ -256,6 +270,9 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
       const started = await call("start_session", { args });
       newSession(started, args);
       state.session.music = music;
+      const arrived = early;
+      early = [];
+      for (const [what, payload] of arrived) (what === "line" ? takeLine : takeSession)(payload);
       await soundStarted;
       notify("session");
       go("session");
@@ -266,6 +283,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
       return null;
     } finally {
       starting = false;
+      early = [];
     }
   }
 
@@ -498,6 +516,11 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     refresh,
     /** Whether the system's reduced-motion setting is being followed (not forced by the caller). */
     followsSystemMotion: () => !forcedStill,
+    /** Stop everything that moves on its own (`true`), or follow the system's setting again. */
+    setStill(on) {
+      forcedStill = on === true;
+      applyStill();
+    },
     /** Resolves once the settings and the backend's standing have been read. */
     ready: null,
     dispose() {
