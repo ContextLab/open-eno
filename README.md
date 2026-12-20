@@ -25,13 +25,13 @@ How to build and open it is in [app/README.md](app/README.md); how to use it is 
 
 ![The fit check: a head with the headset on it, four contact marks, a card for each sensor reading Good, and the four filtered signals.](docs/app/screens/fit.png)
 
-![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, a brain with five areas coloured and two links drawn inside it, the areas' shares, the six links, and the focus index over time.](docs/app/screens/session.png)
+![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, and, on the tab "Brain view", a brain with five areas coloured and two links drawn inside it, the areas' shares and the six links. A second tab holds the focus index over time.](docs/app/screens/session.png)
 
-![The Summary: Focus score 69 and Calm score 60, the time under each label as a bar and four numbers, the same by the other measure, and the index over the whole session.](docs/app/screens/summary.png)
+![The Summary: Focus score 69 and Calm score 60, and, on the tab "Overview", the time under each label as a bar and four numbers and the same by the other measure. Four more tabs: Over time, Tasks, Brain view, Recording.](docs/app/screens/summary.png)
 
-![The Network screen: a position slider at minute 2, second 10, the brain with areas and links at that second, and a strip of each link over the session.](docs/app/screens/network.png)
+![The Network screen: a position slider at minute 2, second 10, and, on the tab "Brain view", the brain with areas and links at that second. Three more tabs: Links over the session, Mean by task, Session average.](docs/app/screens/network.png)
 
-![The work log: one bar for each day of a week, a table by day, and a table of time by task.](docs/app/screens/log.png)
+![The work log: the week with "Earlier" and "Later", and, on the tab "By day", one bar for each day and a table by day. Three more tabs: By task, Sessions, Labels.](docs/app/screens/log.png)
 
 ## Install
 

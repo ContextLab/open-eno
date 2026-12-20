@@ -16,13 +16,13 @@ How the screens are used is in [the guide](../docs/app/guide.md). Credits are in
 
 ![The fit check: a head with the headset on it, four contact marks, a card for each sensor reading Good, and the four filtered signals.](../docs/app/screens/fit.png)
 
-![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, a brain with five areas coloured and two links drawn inside it, the areas' shares, the six links, and the focus index over time.](../docs/app/screens/session.png)
+![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, and, on the tab "Brain view", a brain with five areas coloured and two links drawn inside it, the areas' shares and the six links. A second tab holds the focus index over time.](../docs/app/screens/session.png)
 
-![The Summary: Focus score 69 and Calm score 60, the time under each label as a bar and four numbers, the same by the other measure, and the index over the whole session.](../docs/app/screens/summary.png)
+![The Summary: Focus score 69 and Calm score 60, and, on the tab "Overview", the time under each label as a bar and four numbers and the same by the other measure. Four more tabs: Over time, Tasks, Brain view, Recording.](../docs/app/screens/summary.png)
 
-![The Network screen: a position slider at minute 2, second 10, the brain with areas and links at that second, and a strip of each link over the session.](../docs/app/screens/network.png)
+![The Network screen: a position slider at minute 2, second 10, and, on the tab "Brain view", the brain with areas and links at that second. Three more tabs: Links over the session, Mean by task, Session average.](../docs/app/screens/network.png)
 
-![The work log: one bar for each day of a week, a table by day, and a table of time by task.](../docs/app/screens/log.png)
+![The work log: the week with "Earlier" and "Later", and, on the tab "By day", one bar for each day and a table by day. Three more tabs: By task, Sessions, Labels.](../docs/app/screens/log.png)
 
 The pictures were taken by the tests (`cargo test --test screens`) from a replayed recording
 that is synthesized, not recorded from a person.
@@ -69,6 +69,9 @@ cargo test --test screens -- --test-threads=1   # the screens, on replayed recor
 
 The screens' tests start the app on `ui/selftest-screens.html`, which runs sessions on
 recordings the tests synthesize, presses the controls, and reads what each screen shows.
+One of them (`nothing_scrolls_and_every_control_is_inside_the_window`) goes through every
+screen, dialog, tab and page of a paged list at the smallest window (1024 by 700) and at
+1440 by 900, and fails if anything scrolls, is cut off, or lies outside the window.
 What they cannot check (the system's panels, the Finder, a headset) is listed in
 `docs/app/hardware-checks.md`.
 
@@ -76,7 +79,7 @@ What they cannot check (the system's panels, the Finder, a headset) is listed in
 
 `cargo test --test webview -- --test-threads=1` starts the app (its debug build) with `OPEN_ENO_APP_SELFTEST` set to a folder. The app loads `ui/selftest.html`, which checks commands and events, the no-network policy, generated audio and 3D drawing inside the system web view, and writes `results.json` there. What it found is in `docs/app/webview-proof.md`.
 
-A self-test run can also ask the web view for a picture of itself (`selftest_snapshot`, which uses WKWebView's `takeSnapshot`), press real keys in the app's window (`selftest_key`) and resize the window (`selftest_resize`). A fourth, `selftest_assets`, reads every embedded file of the UI back and names any that is damaged. These commands exist only in a self-test run. The key event's `isARepeat` is given as a Rust `bool`, which objc2's `msg_send!` converts to the Objective-C `BOOL` of the processor it is built for (its `Bool` type: `bool` on arm64, a signed char on x86_64). The picture includes what WebGL drew: on the 3D page the canvas's place in it held 1794 distinct colours. It can also have the backend show or hide the window after a delay (`selftest_window`), which works while the page itself is held back.
+A self-test run can also ask the web view for a picture of itself (`selftest_snapshot`, which uses WKWebView's `takeSnapshot`; with `viewport` the picture is of the page's own area only, which on the Mac this was written on is 32 points lower than the window), press real keys in the app's window (`selftest_key`) and resize the window (`selftest_resize`). A fourth, `selftest_assets`, reads every embedded file of the UI back and names any that is damaged. These commands exist only in a self-test run. The key event's `isARepeat` is given as a Rust `bool`, which objc2's `msg_send!` converts to the Objective-C `BOOL` of the processor it is built for (its `Bool` type: `bool` on arm64, a signed char on x86_64). The picture includes what WebGL drew: on the 3D page the canvas's place in it held 1794 distinct colours. It can also have the backend show or hide the window after a delay (`selftest_window`), which works while the page itself is held back.
 
 ## Sound
 
@@ -95,7 +98,7 @@ The Rust side holds a session engine (`src-tauri/src/`, the library `open_eno_ap
 - `source.rs` plays a recording folder as if it were the headset's link, through the `open-eno` library's own `Headset`.
 - `engine.rs` runs one session: the analysis of each second with both measures, the baseline, task stretches, markers, and the session folder. `gaps.rs` decides what a lost link does to the analysis.
 - `log.rs` builds the Log from the session folders, reads one session whole, and writes the CSV.
-- `commands.rs` holds the commands the page calls: `load_settings`, `save_settings`, `choose_sessions_folder`, `use_default_sessions_folder`, `open_replay`, `start_session`, `switch_task`, `add_marker`, `end_session`, `list_sessions`, `read_session`, `export_csv` and `reveal`. The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`.
+- `commands.rs` holds the commands the page calls: `load_settings`, `save_settings`, `choose_sessions_folder`, `use_default_sessions_folder`, `open_replay`, `start_session`, `switch_task`, `add_marker`, `end_session`, `list_sessions`, `read_session`, `export_csv`, `reveal`, `current_state` and `set_replay_speed`. The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`.
 
 Quitting the app or closing its window ends a running session and writes its files (`commands::quit_plugin`, registered in `main.rs`).
 

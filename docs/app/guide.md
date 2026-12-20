@@ -13,6 +13,20 @@ and the estimates for five areas) is in [Analysis](../analysis.md). The pictures
 page were taken by the app's tests from a replayed recording that the tests synthesize; it
 was not recorded from a person.
 
+## Finding your way
+
+Every screen has the same buttons at the top right, in the same order: "Back" where there is
+a screen to go back to, "New session", "Work log", "Settings" and "About". While a session
+runs only "Settings" and "About" are there; the session's own screen is left with "End
+session". A message from the app (a lost link, something that could not be saved) appears
+beside the screen's title.
+
+No screen and no dialog scrolls. Where there is more than fits, the screen has tabs (the
+arrow keys move between them), and a list that can grow is shown a page at a time with
+"Previous" and "Next" and a count such as "1–7 of 23". A label too long for its place is cut
+with an ellipsis and shows whole when the pointer rests on it. The smallest window is 1024
+by 700 points.
+
 ## Starting
 
 ![The Start screen before a recording is opened: the button "Open a recording", the playback speeds, the three session kinds, four lengths, and switches for music, the brain view and saving.](screens/start.png)
@@ -41,34 +55,43 @@ Summary.
 ![The fit check: a head with the headset on it, four contact marks, a card for each sensor reading Good, and the four filtered signals.](screens/fit.png)
 
 The head carries a drawing of the headset and a mark at each of the four contacts. Each
-sensor has a card with its contact class (good, poor or off, computed once a second from the
-signal; see [Analysis](../analysis.md)) and where the contact sits on the headset. Below are
-the last ten seconds of the four filtered signals. The head can be turned by dragging, or
-with the arrow keys when it has the focus; "Reset the view" puts it back.
+sensor has a card with its contact class (Good, Weak or Off, computed once a second from the
+signal; see [Analysis](../analysis.md)) and where the contact sits on the headset. Below the
+head are the last ten seconds of the four filtered signals. The head turns the way it is
+dragged: dragging to the right brings its near side to the right, dragging up tilts it up.
+The arrow keys do the same when the head has the focus, and "Reset the view" puts it back.
 
 The app does not know which sensor sits on which side of the head: that has not been
-confirmed for this headset, and the screens say so.
+confirmed for this headset. The fit check and the brain view both say so under the head.
 
 ## A session
 
-![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, a brain with five areas coloured and two links drawn inside it, the areas' shares, the six links, and the focus index over time.](screens/session.png)
+![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, and, on the tab "Brain view", a brain with five areas coloured and two links drawn inside it, the areas' shares and the six links. A second tab holds the focus index over time.](screens/session.png)
 
 The desk on the left holds the clock, the label of the current second (Focused, Calm,
 Neither, or "No reading"), and how long the session has been under the label of its kind.
-During the baseline (the first 60 seconds with a reading, unless Settings says otherwise) the
-screen says how far the baseline is; afterwards it says when the baseline closed.
+The baseline runs from the start of the session to the second set in Settings (60 unless it
+was changed) and closes then if it has 45 seconds with a usable value; if not, it stays open
+until it has them. While it is open the desk says how far it is; afterwards it says when it
+closed.
+
+Beside the desk are two tabs: "Brain view", and the index of the session's kind over time.
 
 - **Tasks.** A task is a label on a stretch of the session. Pressing a label, or typing a
   new one and pressing "Switch", starts a stretch under it from that second; "No task" ends
-  it. The strip under the trace shows the stretches.
+  it. Three labels are offered at a time; "Previous" and "Next" show the others. The strip
+  under the trace shows the stretches.
 - **Markers.** "Add a marker" saves a marker with the typed text at that moment of the
   session.
 - **Sound.** Volume and mute are on the desk; "Sound settings" opens the whole panel
   (see [Sound](sound.md)).
 - **Contacts.** One line says whether all four contacts are good; "Check the fit" opens the
   fit view over the session.
-- **The trace** at the bottom is the index of the session's kind, one value a second, with
-  the baseline's level as a dashed line. A second without a value leaves a gap.
+- **The trace**, on the second tab, is the index of the session's kind, one value a second.
+  The dashed line is the level a second is counted against: under the app-style measure the
+  fixed level (0.4 for the focus ratio, 1.3 for the calm ratio), under the baseline-relative
+  measure the distance above this session's baseline at which a second begins to count. A
+  second without a value leaves a gap.
 
 When a second has no usable signal, the label reads "No reading" and the areas are empty:
 
@@ -77,8 +100,13 @@ When a second has no usable signal, the label reads "No reading" and the areas a
 If the link to the source is lost, the screen says so and that the app is trying again; the
 clock stops and the sound fades. When the link is back within 262 seconds the session goes
 on and the gap counts as no reading. After a longer gap the session goes on in a new part
-with a new baseline ([Saved sessions](sessions.md)). This has been tested with recordings
-that have a gap in them, not with a headset.
+with a new baseline ([Saved sessions](sessions.md)); the desk then reads "New baseline after
+the gap" with how far that baseline is, and the clock includes the gap. This has been tested
+with recordings that have a gap in them, not with a headset.
+
+The clock and the time under the label are the app's own count of the session, not a count
+of what the window happened to receive. If the window was covered or hidden for a while and
+missed some seconds of an unsaved session, the trace says which seconds it does not show.
 
 "End session" ends it and opens the Summary. Quitting the app or closing the window also
 ends the session and writes its files; a session cut short without that (a crash, a power
@@ -86,7 +114,7 @@ loss) is shown later as "Unfinished" with what was written up to then.
 
 ## The Summary
 
-![The Summary: Focus score 69 and Calm score 60, the time under each label as a bar and four numbers, the same by the other measure, and the index over the whole session.](screens/summary.png)
+![The Summary: Focus score 69 and Calm score 60, and, on the tab "Overview", the time under each label as a bar and four numbers and the same by the other measure. Four more tabs: Over time, Tasks, Brain view, Recording.](screens/summary.png)
 
 The app computes two measures for every session and saves both; Settings chooses which one
 the screens show first.
@@ -96,7 +124,7 @@ the screens show first.
   for the alpha-to-beta ratio and 1.3. "what is this?" next to a score shows this sentence
   with the session's own numbers:
 
-  ![The Summary with the explanation of the Focus score opened under it.](screens/summary-what-is-this.png)
+  ![The Summary with the explanation of the Focus score opened over it.](screens/summary-what-is-this.png)
 
   The line under the scores says how many of the counted seconds came from a window in which
   a contact was off or the signal was not usable.
@@ -105,15 +133,21 @@ the screens show first.
   ([Analysis](../analysis.md) has the rule). Seconds of the baseline itself are counted as
   "Baseline".
 
-"Time under each label" adds up to the session's length. The Summary also shows the longest
-stretch under the label of the session's kind, when the baseline closed (or how many seconds
-it still needed), the index over the whole session with the tasks under it, a table by task,
-and what the recording holds (its folder's name, samples, lost samples, markers and parts).
-"Show in Finder" shows the session's folder.
+The Summary has five tabs.
+
+- **Overview**: the two scores, when the session was and how it ended, the time under each
+  label (it adds up to the session's length), the longest stretch under the label of the
+  session's kind, when the baseline closed (or how many seconds it still needed), and the
+  same times by the other measure.
+- **Over time**: the index over the whole session with the tasks under it.
+- **Tasks**: a table by task, nine tasks at a time.
+- **Brain view**: the areas and links averaged over the session, and "Explore the network".
+- **Recording** (saved sessions only): the folder's name, samples, lost samples, markers and
+  parts; a part that has no recording is named. "Show in Finder" shows the session's folder.
 
 ## The brain view and the Network screen
 
-![The Network screen: a position slider at minute 2, second 10, the brain with areas and links at that second, and a strip of each link over the session.](screens/network.png)
+![The Network screen: a position slider at minute 2, second 10, and, on the tab "Brain view", the brain with areas and links at that second. Three more tabs: Links over the session, Mean by task, Session average.](screens/network.png)
 
 The brain view is on the Session screen while a session runs, and on the Network screen
 afterwards, where a slider moves through the saved session. It shows two things:
@@ -133,21 +167,30 @@ The caption under the view is always there: areas are estimated from four sensor
 standard head, links are measured between sensors, and "Middle" is the least reliable area.
 The notice that the sides of the head have not been confirmed is under it.
 
-On the Network screen, "Play the session" moves through the session (with reduced motion on, it steps
-one second a press), "Compare with the session average" shows the average over the session
-next to the current second, and "Links over the session" shows every window as it was
-computed, without the 10-second hold. Below are the strongest links and the mean of each
-link by task.
+On the Network screen the slider and "Play the session" stay at the top ("Play the session"
+moves through the session; with reduced motion on, it steps one second a press). Under them
+are four tabs: "Brain view" at the chosen second; "Links over the session", every window as
+it was computed, without the 10-second hold, with the strongest links at the chosen second;
+"Mean by task", the mean of a chosen link under each task; and "Session average", the
+average over the whole session.
 
 ## The work log and the CSV
 
-![The work log: one bar for each day of a week, a table by day, and a table of time by task.](screens/log.png)
+![The work log: the week with "Earlier" and "Later", and, on the tab "By day", one bar for each day and a table by day. Three more tabs: By task, Sessions, Labels.](screens/log.png)
 
-The Log is built from the session folders each time it opens. It shows one week: the time
-under each label by day, the time by task, and the sessions of the week. "Earlier" and
-"Later" change the week; choosing a task shows only its stretches. "Edit labels" changes the
-labels offered on the Session screen (up to 12). A session folder that cannot be read is
-named with the reason.
+The Log is built from the session folders each time it opens. It shows one week; "Earlier"
+and "Later" change the week. Its tabs:
+
+- **By day**: the time under each label for each day, as bars and as a table.
+- **By task**: the time by task.
+- **Sessions**: the stretches of the week's sessions, newest first, seven at a time; choosing
+  a task shows only its stretches, and pressing a row's date opens that session's Summary. A
+  session that did not end properly is marked "Unfinished". One with a part that has no
+  recording is marked "Part not recorded". "Note" shows, under the table, what the session's
+  file says about it (that it ended at a limit, or what could not be saved).
+- **Labels**: the labels offered on the Session screen (up to 12).
+- **Folders left out** (only when there are any): each folder in the sessions folder that
+  could not be read as a session, with the reason.
 
 "Export as CSV" asks where to save a file with one row for each task stretch of every
 session. Its columns:
@@ -170,7 +213,7 @@ How text is written so that a spreadsheet does not run it as a formula is in
 
 ## Sound
 
-![The sound settings: a preset, volume and mute, and groups for tone, melody, pulse, the beat between the ears, the background, and how strongly the sound follows the signal.](screens/sound-settings.png)
+![The sound settings: a preset, volume and mute, and six tabs: Tone (shown, with palette, tone and reverb), Melody, Pulse, Beat between the ears, Background, Following the signal.](screens/sound-settings.png)
 
 The sound is generated in the app; nothing is recorded or loaded. What each control does,
 what was measured, and what the sound's following of the index does and does not say are in
@@ -178,11 +221,12 @@ what was measured, and what the sound's following of the index does and does not
 
 ## Settings and About
 
-![Settings: the measure shown first, the mains frequency, the baseline length, whether sessions are saved, and the sessions folder.](screens/settings.png)
+![Settings: three tabs, Measure (shown), Signal and Saving.](screens/settings.png)
 
-Settings holds the measure the screens show first, the mains frequency (50 or 60 Hz, for
-the filter), the baseline's length (10 to 600 seconds), whether sessions are saved, and the
-sessions folder. The screen shows the folder's name only.
+Settings has three tabs: "Measure" (the measure the screens show first), "Signal" (the mains
+frequency, 50 or 60 Hz, for the filter, and the baseline's length, 10 to 600 seconds) and
+"Saving" (whether sessions are saved, and the sessions folder). The screen shows the folder's
+name only.
 
 ![About: the version and the credits.](screens/about.png)
 

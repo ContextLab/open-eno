@@ -258,7 +258,7 @@ The app's window is a web page that asks the Rust side for things by command. Th
 |`use_default_sessions_folder`|nothing|sets the folder back to the default|
 |`open_replay`|a speed|the folder comes from the folder chooser and is checked as above|
 |`set_replay_speed`|a speed|plays the recording that is already open, from its beginning; nothing is read again and no folder is named|
-|`current_state`|nothing|answers the open recording's description, whether a session on it may be saved, and the newest `link`, `contact`, `metrics` and `session` payloads; no path is in the answer|
+|`current_state`|nothing|answers the open recording's description, whether a session on it may be saved, and the newest `link`, `contact`, `metrics` and `session` payloads, whether a session is running (`running`), and what `start_session` answered for it together with its kind, planned length and whether it has sound (`started`); no path is in the answer|
 |`start_session`|kind, planned length, task label, whether to save, sound settings|a label is at most 60 characters with no control characters; the sound settings are stored as data|
 |`switch_task`|a label|as the task label; at most 1000 task stretches|
 |`add_marker`|a text|as the task label; at most 100,000 markers|
@@ -299,7 +299,7 @@ export_csv()
 reveal({ id })                         id null: the sessions folder
 ```
 
-A self-test run of the app (started by the tests with a folder of its own) has eight more commands, which a normal run does not register. They take no path from the page either: the recordings to play are named in the run's scenario file, and the page can only pick one of them by the name the scenario gives it.
+A self-test run of the app (started by the tests with a folder of its own) has nine more commands, which a normal run does not register. They take no path from the page either: the recordings to play are named in the run's scenario file, and the page can only pick one of them by the name the scenario gives it.
 
 ```text
 selftest_scenario()
@@ -310,13 +310,14 @@ selftest_switch_task_at({ label, second })
 selftest_quit({ how })                 how: "exit" or "close"
 selftest_broken_folder({ present })    a folder named broken-session with an unreadable session file, made or removed
 selftest_remove_session_folder({ id })  removes the folder of that saved session
+selftest_block_next_part({ id })       puts a plain file where the session's next part (part-02) would make its folder
 ```
 
 In the scenario file a source may carry `began_unix`: its links then begin at that time plus the source's own clock, so that test sessions fall on known days whatever the computer's clock says.
 
 A hidden or covered window may get no events for a long time (see the web view notes). The page therefore asks `current_state()` when it loads and each time it becomes visible, and shows what that answers.
 
-The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`. The `session` event and the summary a session ends with carry `save_error` and `note` as `session.json` does.
+The events the page receives are `link`, `contact`, `trace`, `metrics` and `session`. The `session` event and the summary a session ends with carry `save_error` and `note` as `session.json` does. The `session` event also says at which session second the open baseline began (`baseline_from_s`: 0, or the start of the part that began after a long gap).
 
 ## Reading a session folder
 

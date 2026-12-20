@@ -79,7 +79,8 @@ native form control for each, with a visible label.
 |Background|None, white, pink, brown, rain, ocean; level|
 |Following|How strongly the sound follows (0 to 1), a meter of the number being followed; behind the button: five tick boxes (brightness, melody density, width, beat frequency, background level)|
 
-Each group shows its main controls; a button named for the group ("More tone settings",
+The six groups are six tabs under the desk (a tab list: the arrow keys move between them),
+so the panel never scrolls. Each tab shows its group's main controls; a button named for the group ("More tone settings",
 then "Fewer tone settings") opens the rest. A control that does nothing at the moment is
 disabled and dimmed: the melody's density and register with the melody off, tempo and level
 with the pulse off, frequency and level with the beat off, the level with no background, the
@@ -127,8 +128,8 @@ focus session, `calm_z` for a meditation session) becomes `0.5 + z / 6`, held to
 the baseline, with no reading, or when the number is missing, there is no control value.
 
 The control value moves the sound; nothing here says anything about a state of mind. The index
-is a number computed from the signal, and the sound follows that number. It is a number computed
-from the signal, not a reading of your state of mind. (The panel's note under "Following the
+is a number computed from the signal, not a reading of your state of mind, and the sound
+follows that number. (The panel's note under "Following the
 signal" says what the number does to the sound; this sentence about what the number is not is
 written here and not on the screen.)
 

@@ -14,7 +14,7 @@ Build and start the app as `app/README.md` says, then:
 |What to do|What must be seen|
 |-|-|
 |On Start, press "Open a recording"|The system's folder chooser opens|
-|Choose a recording folder (one that holds `raw.bin` and `meta.json`)|Start names the recording with its length and the samples lost, and "Start session" can be pressed|
+|Choose a recording folder (one that holds `raw.bin` and `meta.json`)|Start names the recording with its length and the samples lost, and "Start the session" can be pressed|
 |Press "Open a recording" and choose a folder that is not a recording, or a raw capture file's folder without `meta.json`|One sentence above the screen says why it was not opened; Start is as it was before|
 |Press "Open a recording" and press Cancel in the chooser|Start is as it was before, with no sentence|
 |Start a Focus session on a recording, let it run to its end|The Summary opens by itself with the scores, the time under each label and the whole session's trace|
