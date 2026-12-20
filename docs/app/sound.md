@@ -194,7 +194,10 @@ cargo test --test sound -- --test-threads=1
 ```
 
 The tests start the app three times with the page `app/ui/selftest-sound.html` (window in
-front, then hidden) and `app/ui/selftest-listen.html`. The pages render the real processors and
+front, then hidden) and `app/ui/selftest-listen.html`. The run with the window hidden makes
+only the three checks the tests read from it (`determinism_repeated`, `live_sound` and
+`muted_session`), and begins them once the window is hidden; why is in "The hidden run and a
+busy Mac" below. The pages render the real processors and
 the real graph in an `OfflineAudioContext`, measure the samples (`js/selftest/measure.js`), and
 report. One check plays through the real output for 8 s, at a gain of one millionth, and one
 runs a muted session. No stand-in objects are used. A fourth page,
@@ -382,6 +385,37 @@ So the live check now plays at volume 1e-4 instead of 0, because a session sound
 the audio seconds by the context's clock (the state messages it used before are each up to a
 quarter of a second old when read). Its bound is unchanged. Before the change the hidden run
 passed in 6 of 14 runs made under load; after it, in 10 of 10.
+
+#### The hidden run and a busy Mac
+
+Until 2026-12-20 the hidden run made every check of the page. In two of four runs of the whole
+app suite it gave no report within its 300 s and the three tests that read it failed. What
+was measured then (12 cores; "busy loops" are shell loops that do nothing but count):
+
+|Run|Other load|Runs|Outcome|
+|-|-|-|-|
+|Hidden, every check|none (load average 5 to 8)|3|204 to 207 s, passed|
+|In front, every check|none|1|about 90 s of checks|
+|In front, every check|12 busy loops (load 28)|1|114 s, passed|
+|Hidden, every check|12 busy loops|2|no report after 300 s, stopped in `determinism_repeated`|
+|Hidden, every check|6 busy loops (load 17)|1|no report after 300 s, stopped in `engine_guards`|
+|Hidden, the three checks|none|2|37 and 42 s, passed|
+|Hidden, the three checks|6 busy loops|3|51 to 62 s, passed|
+|Hidden, the three checks|12 busy loops|3|126 to 161 s; `determinism_repeated` took 92 and 107 s and once more than its own 120 s|
+
+- A render in an `OfflineAudioContext` is several times slower in a hidden page than in one in
+  front (`layers_melody_pulse_bed`: 3.8 s in front, 17.8 s hidden), and many times slower
+  again when other programs want the processor (43 s with 6 busy loops, 84 s with 12). The
+  same load slows the page in front by a quarter. The system gives a hidden page's process
+  little of a busy processor.
+- So the hidden run used two thirds of its time on a quiet Mac, and anything else at work on
+  the Mac took it past the limit. Sixteen of its nineteen checks were read by no test.
+- The app itself renders nothing offline; a session's sound is live, and the two live checks
+  kept their times under every load above (14.6 to 19.2 s for `live_sound`, 17.5 to 19.3 s
+  for `muted_session`).
+- With every core taken by other work the 60 hidden renders of `determinism_repeated` can
+  still run past that check's own 120 s (once in three runs with 12 busy loops). Neither
+  limit was raised.
 
 #### A muted session
 

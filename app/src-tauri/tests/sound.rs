@@ -13,6 +13,14 @@ use common::{fresh_target_dir, run_app_in, Run};
 const PAGE: (&str, &str) = ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-sound.html");
 const LIMIT: (&str, &str) = ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "300");
 
+/// The checks of the run with the window hidden: the three the tests below read from it.
+/// With every check of the page that run took 205 s of its 300 on a quiet Mac (the front
+/// run 90 s) and did not end in time on a busy one; see docs/app/sound.md.
+const HIDDEN_CHECKS: (&str, &str) = (
+    "OPEN_ENO_APP_SELFTEST_CHECKS",
+    "when-hidden+determinism_repeated+live_sound+muted_session",
+);
+
 /// The run with the window in front, started once and shared.
 fn front() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
@@ -24,7 +32,10 @@ fn hidden() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
     RUN.get_or_init(|| {
         let window = ("OPEN_ENO_APP_SELFTEST_WINDOW", "hidden");
-        run_app_in(fresh_target_dir("sound-hidden"), &[PAGE, LIMIT, window])
+        run_app_in(
+            fresh_target_dir("sound-hidden"),
+            &[PAGE, LIMIT, window, HIDDEN_CHECKS],
+        )
     })
 }
 
@@ -202,6 +213,10 @@ fn the_same_seed_gives_the_same_sound() {
 /// started before its processor was made began one block late, once in 180 on a busy Mac.)
 #[test]
 fn the_same_render_many_times_over_is_the_same_every_time() {
+    // The hidden run's renders were made in a hidden page from the first to the last.
+    let page = &hidden().result("determinism_repeated")["info"]["page"];
+    assert_eq!(page["before"]["visibility"], "hidden", "{page}");
+    assert_eq!(page["after"]["visibility"], "hidden", "{page}");
     for run in [front(), hidden()] {
         let r = &run.result("determinism_repeated")["info"];
         for kind in ["layers", "engine"] {

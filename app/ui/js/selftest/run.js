@@ -48,8 +48,14 @@ export function noteLoadFailure(module, error) {
   loadFailures.push({ name: `load ${module}`, pass: false, info: { error: String(error?.message ?? error) } });
 }
 
-export async function run() {
+/** Run the registered checks, or of them only those `only` names (a Set). */
+export async function run(only = null) {
   const results = [...loadFailures];
+  if (only) {
+    const known = new Set(checks.map((check) => check.name));
+    for (const name of only) if (!known.has(name)) results.push({ name: `no check named ${name}`, pass: false, info: {} });
+    checks.splice(0, checks.length, ...checks.filter((check) => only.has(check.name)));
+  }
   const status = document.getElementById("status");
   const progress = (running) =>
     invoke("selftest_progress", { results, console: consoleLines, running }).catch(() => {});
