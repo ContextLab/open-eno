@@ -276,12 +276,18 @@ fn a_long_gap_by_the_clock_inside_one_link() {
     let silent = dir.join("silent");
     recording(&silent, &bytes);
     assert!(read_recording(&silent).unwrap().lost_runs.is_empty());
+    let began = std::time::Instant::now();
     let mut s = run(
         link(vec![silent], 0.0),
         args(SessionKind::Focus),
         &dir.join("sessions"),
     );
     let summary = s.engine.wait();
+    // The link's clock runs at 50 times real time, and the gap is counted by that clock, as
+    // it is on a headset: a machine that stalls for 0.2 s sees 10 s more without lines. So
+    // the most the gap may be is what the real time that went by leaves beside the 160 s
+    // that have lines.
+    let most = (began.elapsed().as_secs_f64() * 50.0) as u64 - 160 + 2;
     s.events.rest();
     let gap = summary.seconds.gap_without_lines;
     // Measured, for the report.
@@ -289,7 +295,8 @@ fn a_long_gap_by_the_clock_inside_one_link() {
         "a 300 s stretch without packets inside one link: {gap} seconds without lines; actual_s {}",
         summary.actual_s
     );
-    assert!((299..=302).contains(&gap), "{gap}");
+    assert!(gap >= 299, "{gap}");
+    assert!(gap <= most.max(302), "{gap} seconds, {most} at the most");
     assert_eq!(summary.parts, 1);
     assert_eq!(
         names(&s.folder()),
