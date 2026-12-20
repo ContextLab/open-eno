@@ -98,8 +98,16 @@ register(
     click("length-2700");
     await sleep(50);
     click("switch-brain");
-    await sleep(300);
-    const stored = (await invoke("load_settings")).ui;
+    // The save is asked for when a choice is made and lands a moment later: wait for the
+    // stored settings to hold all three choices instead of for a fixed time.
+    const stored = await until(
+      async () => {
+        const ui = (await invoke("load_settings")).ui;
+        return ui.kind === "meditation" && ui.planned_s === 2700 && ui.brain_view === false ? ui : null;
+      },
+      10000,
+      "the choices in the stored settings",
+    );
     a.go("fit");
     a.go("start");
     await sleep(100);
