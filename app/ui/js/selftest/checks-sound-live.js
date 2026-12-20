@@ -215,9 +215,19 @@ register(
     // shown, that this held the clock once: so the 8 s begin a second later, and how far
     // behind the audio clock was at the end of each second is kept, which tells one hold
     // from a clock that runs slow if it happens again.
+    // Beside it, a context of the page's own that the engine has no part in, sounding at the
+    // same floor: what the machine's audio clock itself does in the same 8 s. (On a CI
+    // runner it lost a tenth of every second with the window in front.)
+    const bare = new AudioContext();
+    const bareTone = new OscillatorNode(bare, { frequency: 220 });
+    const bareGain = new GainNode(bare, { gain: FLOOR_GAIN });
+    bareTone.connect(bareGain).connect(bare.destination);
+    bareTone.start();
+    await bare.resume().catch(() => {});
     await sleep(1000);
     const startedAt = performance.now();
     const contextAt = ctx.currentTime;
+    const bareAt = bare.currentTime;
     let behind = 0;
     info.muted_behind_ms_by_second = [];
     while (performance.now() - startedAt < 8000) {
@@ -228,6 +238,10 @@ register(
     }
     const wallMs = performance.now() - startedAt;
     info.muted_audio_seconds_in_8s = ((ctx.currentTime - contextAt) * 8000) / wallMs;
+    info.bare_context_state = bare.state;
+    info.bare_audio_seconds_in_8s = ((bare.currentTime - bareAt) * 8000) / wallMs;
+    bareTone.stop();
+    await bare.close().catch(() => {});
     info.muted_context_most_behind_ms = behind;
 
     // The stall: 3 s in which the engine's callback is not called.

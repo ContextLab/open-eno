@@ -387,6 +387,19 @@ the audio seconds by the context's clock (the state messages it used before are 
 quarter of a second old when read). Its bound is unchanged. Before the change the hidden run
 passed in 6 of 14 runs made under load; after it, in 10 of 10.
 
+#### A machine whose audio clock runs slow
+
+On 2026-12-20 GitHub's Intel runner failed the muted check with the window in front: 7.14 s of
+audio in 8 s, and the audio clock 304, 468, 538, 640, 730, 739, 838 and 865 ms behind the wall
+clock at the end of each second. That is a clock that runs slow throughout, not one hold. It is
+not known why; the runner's sound device is not a real one.
+
+The muted check now runs a second audio context beside the engine's, which the engine has no
+part in and which sounds at the same floor, and reads both clocks over the same 8 s. The test
+requires more than 7.5 s from the engine's context, or, where the machine's own clock loses
+more than that, no less than the second context made (within 0.1 s), and more than 4 s in any
+case. On this Mac both read 8.00 s.
+
 #### The hidden run and a busy Mac
 
 Until 2026-12-20 the hidden run made every check of the page. In two of four runs of the whole

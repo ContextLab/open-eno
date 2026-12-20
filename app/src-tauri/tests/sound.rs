@@ -937,12 +937,18 @@ fn assert_muted_session(m: &serde_json::Value) {
         return;
     }
     // Muted, the audio clock keeps up with the wall clock.
-    assert!(
-        m["muted_audio_seconds_in_8s"].as_f64().unwrap() > 7.5,
-        "{m:#}"
-    );
-    // After 3 s in which the engine's callback was not called.
-    assert!(m["stalled_for_ms"].as_f64().unwrap() >= 3000.0, "{m:#}");
+    // It makes more than 7.5 s of sound in 8 s; or, on a machine whose audio clock itself
+    // loses more than that (a CI runner lost a tenth of every second, measured by a context
+    // the engine has no part in, running beside it), no less than that context made.
+    let muted = m["muted_audio_seconds_in_8s"].as_f64().unwrap();
+    let bare = m["bare_audio_seconds_in_8s"].as_f64().unwrap();
+    assert_eq!(m["bare_context_state"], "running", "{m:#}");
+    assert!(muted > 7.5 || muted >= bare - 0.1, "{m:#}");
+    // And never so little that the comparison says nothing: both clocks all but stopped.
+    assert!(muted > 4.0, "{m:#}");
+    // After 3 s in which the engine's callback was not called (3000 ms by a clock of
+    // floating-point milliseconds, which once said 2999.9999999999964).
+    assert!(m["stalled_for_ms"].as_f64().unwrap() >= 2999.999, "{m:#}");
     assert_eq!(m["running_again"], true, "{m:#}");
     assert!(
         m["running_again_after_ms"].as_f64().unwrap() <= 3000.0,

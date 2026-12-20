@@ -53,6 +53,9 @@ if (location.hash !== "#reloaded") {
         info.task_shown = text("task-current");
         info.lines_read_back = a.state.session.lines.length;
         // Sound cannot begin again without a press: the screen says so and offers the button.
+        // The sound starts a moment after the screen is shown (a slow machine: more than
+        // the 0.3 s above), so it is waited for; what it is then is read either way.
+        await until(() => a.sound.status() === "running", 10000, "the sound").catch(() => {});
         info.sound_status = a.sound.status();
         // Whether sound is really being made: the audio clock moves and the context runs.
         const ctx = a.sound.context();
