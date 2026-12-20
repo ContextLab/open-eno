@@ -146,9 +146,11 @@ register(
         await untilSecond(s1 + 8, 30000);
         const c1 = stage.counts();
         info.brain_while_away = { seconds: a.state.session.second - s1, requested: c1.requested - c0.requested, frames: c1.frames - c0.frames, waiting: c1.waiting };
-        click("session-view-tab-brain");
-        info.brain_frames_when_chosen = stage.counts().frames - c1.frames;
       }
+      // The brain's tab is chosen again, with or without a 3D view in it: the trace goes away.
+      const framesBefore = stage ? stage.counts().frames : 0;
+      click("session-view-tab-brain");
+      if (stage) info.brain_frames_when_chosen = stage.counts().frames - framesBefore;
       const t1 = draws();
       await untilSecond(a.state.session.second + 4, 30000);
       info.trace_away_again = draws() - t1;

@@ -11,7 +11,9 @@ use std::sync::OnceLock;
 use common::{fresh_target_dir, run_app_in, Run};
 
 const PAGE: (&str, &str) = ("OPEN_ENO_APP_SELFTEST_PAGE", "selftest-sound.html");
-const LIMIT: (&str, &str) = ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "300");
+// For the whole run, as a last resort: each check has its own limit. The checks take about
+// 90 s on a fast machine; a CI runner three to four times slower ran into 300 s.
+const LIMIT: (&str, &str) = ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "900");
 
 /// The checks of the run with the window hidden: the three the tests below read from it.
 /// With every check of the page that run took 205 s of its 300 on a quiet Mac (the front

@@ -190,6 +190,11 @@ register(
     el("network-view-tab-brain").click();
 
     // Play: from second 250 to the end.
+    // A system that asks for less motion (a CI runner does) would step instead: the session
+    // is played with motion allowed, whatever the system asks.
+    info.system_asks_for_less_motion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    a.setStill(false);
+    await sleep(50);
     scrub(250);
     const t0 = performance.now();
     click("network-play");
@@ -197,6 +202,7 @@ register(
     await until(() => built.second() === lines.length && el("network-play").dataset.playing === "false", 20000, "the end of the session while playing");
     info.play_took_ms = Math.round(performance.now() - t0);
     info.play_reached_the_end = built.second() === lines[lines.length - 1].second && text("network-play") === W.play;
+    a.setStill(null);
 
     // Reduced motion: one second a press.
     scrub(100);

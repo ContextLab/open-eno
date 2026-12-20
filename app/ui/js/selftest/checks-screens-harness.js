@@ -1,7 +1,7 @@
 // Checks of the screens' harness itself: that a picture of the window holds what CSS and
 // WebGL drew, and that the page mounted the app.
 import * as THREE from "../../vendor/three/build/three.module.js";
-import { app, size, snap, webglWorks } from "./drive.js";
+import { app, room, size, snap, webglWorks } from "./drive.js";
 import { register } from "./run.js";
 
 register("capture_probe", async () => {
@@ -14,7 +14,7 @@ register("capture_probe", async () => {
   canvas.style.cssText = "position: absolute; left: 400px; top: 100px; width: 640px; height: 480px";
   ground.append(square, canvas);
   document.body.append(ground);
-  const info = { webgl: webglWorks(), inner: [innerWidth, innerHeight] };
+  const info = { webgl: webglWorks(), inner: [innerWidth, innerHeight], room: await room() };
   let renderer = null;
   if (info.webgl) {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true });

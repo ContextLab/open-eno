@@ -574,6 +574,37 @@ pub fn selftest_resize(
         .map_err(|e| e.to_string())
 }
 
+/// Where the window is and what room the screen has for windows, in points from the screen's
+/// top left: `outer` and `work` as left, top, width, height. `cramped` says that the window
+/// reaches the bottom of that room or fills its height: the system then did not give the
+/// height that was asked for (a display too small for it, as a CI runner's can be).
+#[tauri::command]
+pub fn selftest_room(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let at = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or("the window is on no screen")?;
+    let work = monitor.work_area();
+    let points = |v: f64| (v / scale).round();
+    let outer = [
+        points(f64::from(at.x)),
+        points(f64::from(at.y)),
+        points(f64::from(size.width)),
+        points(f64::from(size.height)),
+    ];
+    let room = [
+        points(f64::from(work.position.x)),
+        points(f64::from(work.position.y)),
+        points(f64::from(work.size.width)),
+        points(f64::from(work.size.height)),
+    ];
+    let cramped = outer[1] + outer[3] >= room[1] + room[3] - 2.0 || outer[3] >= room[3] - 2.0;
+    Ok(serde_json::json!({ "outer": outer, "work": room, "cramped": cramped }))
+}
+
 /// Every file of the UI held in the program, read back the way the web view is given it:
 /// its name and its length, and the names of those that cannot be read back. A file whose
 /// held copy is damaged is answered with the start page instead, which is how it is found.

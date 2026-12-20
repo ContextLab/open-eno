@@ -113,7 +113,9 @@ fn the_pace_follows_the_speed() {
     assert!((400..=600).contains(&rows), "speed 1 gave {rows} samples");
     headset.close().unwrap();
 
-    // The source's clock runs at the speed.
+    // The source's clock runs at the speed: after about a second it says twenty times the
+    // time that really went by, which is measured (a busy machine sleeps longer than asked).
+    let before = Instant::now();
     let source = Source::replay(ReplaySpec {
         parts: vec![worn.clone()],
         speed: 20.0,
@@ -121,9 +123,16 @@ fn the_pace_follows_the_speed() {
         as_link: false,
     })
     .unwrap();
+    let started = Instant::now();
     std::thread::sleep(Duration::from_secs(1));
+    let least = 20.0 * started.elapsed().as_secs_f64();
     let now = source.now_s();
-    assert!((19.0..=21.0).contains(&now), "the clock said {now} s");
+    let most = 20.0 * before.elapsed().as_secs_f64();
+    assert!(now >= 19.0, "the clock said {now} s");
+    assert!(
+        (least - 1.0..=most + 1.0).contains(&now),
+        "the clock said {now} s after {least} to {most} s at the speed"
+    );
 }
 
 #[test]

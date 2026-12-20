@@ -105,6 +105,12 @@ export async function snap(name, region, { viewport = false } = {}) {
 }
 
 /** Give the window an inner size in points and wait for the page to follow. */
+/**
+ * Where the window is and the room the screen has for windows, as the backend sees them, with
+ * the page's own size: a display too small for the window that was asked for is known by it.
+ */
+export const room = async () => ({ ...(await invoke("selftest_room")), inner: [innerWidth, innerHeight] });
+
 export async function size(width, height) {
   await invoke("selftest_resize", { width, height });
   await until(() => innerWidth === width && innerHeight === height, 3000, `the size ${width} by ${height}`).catch(() => {});

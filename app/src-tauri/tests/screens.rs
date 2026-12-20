@@ -83,6 +83,10 @@ fn run_app_at(dir: &Path, more: &[(&str, &str)]) -> Run {
             scenario().to_str().unwrap(),
         ),
         ("TZ", "UTC"),
+        // The web view's own processes are started by the system and do not get `TZ`; they
+        // do get what is named with this prefix. Without it the page's days and weeks are
+        // those of whatever zone the machine is in.
+        ("__XPC_TZ", "UTC"),
     ];
     env.extend_from_slice(more);
     run_app_in(BIN, dir, &env)
@@ -108,6 +112,48 @@ fn front() -> &'static Run {
 /// parts of the tests then require the checks to say exactly that.
 fn no_webgl_expected() -> bool {
     std::env::var("OPEN_ENO_TEST_EXPECT_NO_WEBGL").is_ok_and(|v| v == "1")
+}
+
+/// Requires a picture `high` pixels high to be of a page `asked` points high. It may be lower
+/// only where the display could not hold the window (a CI runner's): the run then reported
+/// that the window reaches the bottom of the screen's room for windows (`room`).
+fn assert_height(high: u32, asked: f64, ratio: f64, room: &serde_json::Value, what: &str) {
+    let high = f64::from(high);
+    if room["cramped"] == true {
+        assert!(
+            high <= (asked * ratio).round() && high >= 600.0 * ratio,
+            "{what}: {high} high, {room}"
+        );
+    } else {
+        assert_eq!(room["cramped"], false, "{what}: {room}");
+        assert_eq!(high, (asked * ratio).round(), "{what}: {room}");
+    }
+}
+
+/// A window asked to be higher than the screen has room for is known as cramped, and the
+/// picture of it is lower than was asked: the case `assert_height` allows for, made here on
+/// any display.
+#[test]
+fn a_window_higher_than_the_screen_is_known_as_cramped() {
+    let run = run_app_with("screens-room", &[("OPEN_ENO_APP_SELFTEST_CHECKS", "room")]);
+    let c = run.result("room");
+    assert_eq!(c["pass"], true, "{c:#}");
+    let r = &c["info"];
+    let asked = r["asked"].as_f64().unwrap();
+    let work = r["usual"]["work"][3].as_f64().unwrap();
+    assert!(asked > work, "a display too high to be outgrown: {r:#}");
+    assert_eq!(r["too_high"]["cramped"], true, "{r:#}");
+    let ratio = r["device_pixel_ratio"].as_f64().unwrap();
+    let (w, h, _) = picture_in(&run.dir, "room_too_high");
+    assert_eq!(f64::from(w), (1280.0 * ratio).round());
+    assert!(f64::from(h) < (asked * ratio).round(), "{r:#}");
+    assert!(f64::from(h) <= (work * ratio).round(), "{r:#}");
+    assert_height(h, asked, ratio, &r["too_high"], "room_too_high");
+    // Back at a size the display holds, where it holds it, the window is not cramped.
+    if work >= 800.0 + 60.0 {
+        assert_eq!(r["usual"]["cramped"], false, "{r:#}");
+        assert_eq!(r["usual_again"]["cramped"], false, "{r:#}");
+    }
 }
 
 /// A picture the front run saved, decoded: width, height and RGBA bytes.
@@ -172,7 +218,7 @@ fn a_snapshot_of_the_window_holds_css_and_webgl() {
     let ratio = c["info"]["device_pixel_ratio"].as_f64().unwrap();
     let (w, h, rgba) = picture("capture_probe");
     assert_eq!(w as f64, (1280.0 * ratio).round());
-    assert_eq!(h as f64, (800.0 * ratio).round());
+    assert_height(h, 800.0, ratio, &c["info"]["room"], "capture_probe");
     // An amber square drawn by CSS at 100,100 to 200,200 (CSS pixels) and, when WebGL exists, stage 1's lit sphere.
     let at = |x: f64, y: f64| {
         let (x, y) = ((x * ratio) as u32, (y * ratio) as u32);
@@ -719,12 +765,106 @@ fn the_network_screen_replays_the_saved_links() {
     assert_eq!(r["windows_in_rows_add_up"], true);
     assert_eq!(r["strongest_equal_held"], true);
     assert_eq!(r["position_words_name_minute_and_task"], true);
+    // Played, not stepped, also where the system asks for less motion.
+    assert_eq!(r["play_words_while_playing"], "Pause", "{r:#}");
     assert_eq!(r["play_reached_the_end"], true);
     assert_eq!(r["reduced_motion_steps_one_second_a_press"], true);
     assert_eq!(r["back_goes_to_summary"], true);
     assert_eq!(r["desk_session_says_no_links"], true);
     assert_eq!(r["contrast"]["below_limits"], serde_json::json!([]));
     assert_eq!(r["desk_contrast"]["below_limits"], serde_json::json!([]));
+}
+
+/// The Log in three time zones, each in a run of its own that saves the same two sessions
+/// (begun on Monday 14 December 2026 at 11:05 UTC and on Sunday 20 December at 23:58 UTC).
+/// The page works the days and weeks out from the zone's calendar; the first stretch of each
+/// session is also given here by hand.
+#[test]
+fn the_log_puts_each_stretch_on_the_day_it_began_in_the_computers_time_zone() {
+    // zone, minutes ahead of UTC in December, then for each session's first stretch: the
+    // Monday of its week, its day (0 is Monday) and the time of day shown; last, the week
+    // and the day of the task begun 150 s into the late session, a little after midnight UTC.
+    let zones = [
+        (
+            "UTC",
+            0,
+            ("2026-12-14", 0, "11:05"),
+            ("2026-12-14", 6, "23:58"),
+            ("2026-12-21", 0),
+        ),
+        (
+            "America/Los_Angeles",
+            -480,
+            ("2026-12-14", 0, "03:05"),
+            ("2026-12-14", 6, "15:58"),
+            ("2026-12-14", 6),
+        ),
+        (
+            "Pacific/Auckland",
+            780,
+            ("2026-12-14", 1, "00:05"),
+            ("2026-12-21", 0, "12:58"),
+            ("2026-12-21", 0),
+        ),
+    ];
+    for (zone, minutes, monday_session, sunday_session, task) in zones {
+        let tag = format!("screens-zones-{}", zone.replace('/', "-"));
+        let run = run_app_with(
+            &tag,
+            &[
+                ("OPEN_ENO_APP_SELFTEST_CHECKS", "zones"),
+                ("TZ", zone),
+                ("__XPC_TZ", zone),
+            ],
+        );
+        let z = run.result("zones");
+        assert_eq!(z["pass"], true, "{zone}: {z:#}");
+        let r = &z["info"];
+        // The page really was in that zone.
+        assert_eq!(r["zone"], zone, "{r:#}");
+        assert_eq!(r["offset_minutes_in_december"], minutes, "{zone}");
+        assert_eq!(
+            r["sessions"],
+            serde_json::json!([
+                "2026-12-14T11-05-00Z-focus",
+                "2026-12-20T23-58-00Z-meditation"
+            ]),
+            "{zone}"
+        );
+        for (i, (monday, weekday, clock)) in [monday_session, sunday_session].iter().enumerate() {
+            let first = &r["first_stretches"][i];
+            assert_eq!(first["monday"], *monday, "{zone}: {first}");
+            assert_eq!(first["weekday"], *weekday, "{zone}: {first}");
+            assert_eq!(first["clock"], *clock, "{zone}: {first}");
+        }
+        let begun = &r["task_begun"];
+        assert_eq!(begun.as_array().unwrap().len(), 1, "{zone}: {r:#}");
+        assert!(
+            begun[0]["began_utc"]
+                .as_str()
+                .unwrap()
+                .starts_with("2026-12-21T00:0"),
+            "{zone}: {begun}"
+        );
+        assert_eq!(begun[0]["monday"], task.0, "{zone}: {begun}");
+        assert_eq!(begun[0]["weekday"], task.1, "{zone}: {begun}");
+        // The Log opens at the week of the newest session, and every week it shows holds
+        // the stretches that began in it, on their days, and says so when it holds none.
+        assert_eq!(r["week_first_shown"], sunday_session.0, "{zone}: {r:#}");
+        assert_eq!(r["week_first_shown"], r["newest_session_monday"], "{zone}");
+        assert_eq!(r["weeks"].as_array().unwrap().len(), 4, "{zone}");
+        assert_eq!(r["weeks_wrong"], serde_json::json!([]), "{zone}: {r:#}");
+        let rows: u64 = r["weeks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["wanted_rows"].as_u64().unwrap())
+            .sum();
+        assert_eq!(rows, r["stretches"].as_u64().unwrap(), "{zone}");
+        assert_eq!(rows, 4, "{zone}: {r:#}");
+        assert_eq!(r["weeks"][0]["says_empty"], true, "{zone}");
+        assert_eq!(run.all["console"], serde_json::json!([]), "{zone}");
+    }
 }
 
 #[test]
@@ -737,6 +877,9 @@ fn the_log_adds_up_by_day_and_label_and_exports() {
     assert_eq!(r["label_totals_equal_sum_of_stretches"], true);
     // The session that began on Sunday 20 December at 23:58 is in this week, on Sunday.
     assert_eq!(r["late_session_day_index"], 6);
+    // It ran past midnight (UTC): the stretch that began then is in the week after, on Monday.
+    assert_eq!(r["stretches_begun_after_the_week"], 1, "{r:#}");
+    assert_eq!(r["week_after_holds_what_began_in_it"], true, "{r:#}");
     assert_eq!(r["later_week_is_empty_and_says_so"], true);
     assert_eq!(r["back_to_the_week"], true);
     assert_eq!(r["filter_by_label_rows_all_have_label"], true);
@@ -1080,6 +1223,7 @@ fn a_session_cut_short_by_a_quit_is_offered_as_unfinished() {
         ("OPEN_ENO_APP_SELFTEST_TIMEOUT_S", "300"),
         ("OPEN_ENO_APP_SELFTEST_SCENARIO", scenario.to_str().unwrap()),
         ("TZ", "UTC"),
+        ("__XPC_TZ", "UTC"),
         ("OPEN_ENO_APP_SELFTEST_CHECKS", "start_then_wait"),
     ];
     // Run 1: a saved Focus session on demo at speed 1; the app is killed once it has
@@ -1162,7 +1306,7 @@ fn every_screen_has_a_picture_and_fits_the_smallest_window() {
     for name in SHOTS {
         let (w, h, rgba) = picture_in(&run.dir, &format!("shot_{name}"));
         assert_eq!(w as f64, (1440.0 * ratio).round(), "{name}");
-        assert_eq!(h as f64, (900.0 * ratio).round(), "{name}");
+        assert_height(h, 900.0, ratio, &r["room"], name);
         assert!(distinct_colours(&rgba) > 300, "{name}");
         assert_eq!(r[name]["screen_text_present"], true, "{name}");
         assert_eq!(
@@ -1360,7 +1504,8 @@ fn nothing_scrolls_and_every_control_is_inside_the_window() {
     }
     // The rules can fail: the page drawn at twice its size is found wanting in each way.
     let small = &r["too_small"];
-    assert_eq!(small["zoom"], "2", "{small}");
+    assert_eq!(small["scale"], 2.0, "{small}");
+    assert_eq!(small["settings_dialog"]["scale"], 2.0, "{small}");
     assert_eq!(
         small["fits_again_at_the_usual_size"],
         serde_json::json!([]),

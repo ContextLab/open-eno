@@ -311,7 +311,9 @@ register(
 
         // The rules must be able to fail. The window cannot be made smaller than the app's
     // smallest size, so the page is drawn at twice its size in the smallest window instead:
-    // nothing then fits, and each kind of fault must be found.
+    // nothing then fits, and each kind of fault must be found. It is made larger by a
+    // transform, which every version of the web view counts in the boxes it reports (the
+    // boxes under the `zoom` property differ between versions).
     await stage("too_small", async () => {
       const kinds = (list) => ({
         document_scrolls: list.some((s) => s.startsWith("document:")),
@@ -322,13 +324,25 @@ register(
       a.go("log");
       await sleep(300);
       await size(1024, 700);
-      document.documentElement.style.zoom = "2";
+      const twice = (node) => {
+        node.style.transformOrigin = "0 0";
+        node.style.transform = "scale(2)";
+        return () => {
+          node.style.transform = "";
+          node.style.transformOrigin = "";
+        };
+      };
+      const pageBack = twice(document.body);
       await sleep(300);
-      info.too_small = { zoom: getComputedStyle(document.documentElement).zoom, log: kinds(fits().wrong) };
+      info.too_small = { scale: new DOMMatrix(getComputedStyle(document.body).transform).a, log: kinds(fits().wrong) };
+      pageBack();
       a.open("settings");
       await until(() => a.dialog() === "settings", 5000, "the settings dialog");
-      info.too_small.settings_dialog = kinds(fits().wrong);
-      document.documentElement.style.zoom = "";
+      // A dialog is drawn over the page, not in it: it is made larger itself.
+      const dialogBack = twice(scope());
+      await sleep(300);
+      info.too_small.settings_dialog = { ...kinds(fits().wrong), scale: new DOMMatrix(getComputedStyle(scope()).transform).a };
+      dialogBack();
       await sleep(200);
       info.too_small.fits_again_at_the_usual_size = fits().wrong;
       all("dialog-close").at(-1)?.click();

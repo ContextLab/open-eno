@@ -3,7 +3,7 @@
 // each screen is measured in the smallest window the app allows.
 import { WORDS } from "../wording.js";
 import { textMatching } from "./audit.js";
-import { all, app, click, el, has, openLink, sessionEnded, shown, size, snap, viewportSize, text, until, untilSecond } from "./drive.js";
+import { all, app, click, el, has, openLink, sessionEnded, room, shown, size, snap, viewportSize, text, until, untilSecond } from "./drive.js";
 import { register, sleep } from "./run.js";
 import { prepareSession } from "./steps.js";
 
@@ -76,6 +76,7 @@ register(
     await a.ready;
     const info = { device_pixel_ratio: devicePixelRatio, smallest_window: {} };
     await viewportSize(1440, 900);
+    info.room = await room();
     info.window = { inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight], client: [document.documentElement.clientWidth, document.documentElement.clientHeight], visual: [visualViewport.width, visualViewport.height] };
     a.setStill(true);
     await a.saveSettings({ measure: "app", save_sessions: true });

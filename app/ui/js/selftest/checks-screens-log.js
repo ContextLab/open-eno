@@ -128,12 +128,28 @@ register(
       return onScreen.length === sorted.length && onScreen.length > 1 && onScreen.every((id, i) => id === sorted[i]);
     })();
 
-    // The week after is empty and says so.
+    // The week after holds what began in it: the late session ran past midnight, and where
+    // midnight falls depends on the time zone (the test runs in UTC, where one stretch began
+    // on Monday 21 December).
+    click("log-later");
+    await sleep(60);
+    const after = list.sessions.flatMap((entry) => entry.stretches.map((stretch) => entry.started_unix + stretch.start_s)).filter((began) => began >= nextMonday);
+    info.week_after = el("log-week").dataset.week;
+    info.stretches_begun_after_the_week = after.length;
+    info.week_after_rows = has("entry-table") ? everyPage("entry-rows", () => all("entry-row")).map((row) => [row.dataset.id, Number(row.dataset.day)]) : [];
+    info.week_after_holds_what_began_in_it =
+      info.week_after === "2026-12-21" &&
+      info.week_after_rows.length === after.length &&
+      info.week_after_rows.every(([id, day]) => id === late?.id && day === 0) &&
+      (after.length > 0 || has("log-empty-week"));
+    // The week after that is empty and says so.
     click("log-later");
     await sleep(60);
     info.later_week = el("log-week").dataset.week;
-    info.later_week_is_empty_and_says_so = info.later_week === "2026-12-21" && has("log-empty-week") && text("log-empty-week") === W.empty_week && !has("entry-table");
+    info.later_week_is_empty_and_says_so = info.later_week === "2026-12-28" && has("log-empty-week") && text("log-empty-week") === W.empty_week && !has("entry-table");
     info.pictures.push((await snap("log_empty_week_1440"), "log_empty_week_1440"));
+    click("log-earlier");
+    await sleep(60);
     click("log-earlier");
     await sleep(60);
     info.back_to_the_week = el("log-week").dataset.week === "2026-12-14" && has("entry-table");

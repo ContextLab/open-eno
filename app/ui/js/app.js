@@ -49,6 +49,9 @@ function repairUi(ui) {
   return out;
 }
 
+/** A self-test page says so on its root element; the app's own page does not. */
+const SELFTEST = document.documentElement.hasAttribute("data-selftest");
+
 /**
  * Mount the app in `root`. `still` true stops everything that moves on its own; left out, it
  * follows the system's reduced-motion setting. `routes` replaces single backend commands (see
@@ -57,7 +60,9 @@ function repairUi(ui) {
 export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIALOGS } = {}) {
   setRoutes(routes);
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let forcedStill = still === true;
+  // true: held still; false: moving whatever the system asks (a self-test page only); null: as
+  // the system asks.
+  let forcedStill = still === true ? true : null;
   const listeners = new Set();
   const stops = [];
   let frame = createFrame(root);
@@ -71,7 +76,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
   let refreshing = null;
 
   const state = {
-    still: forcedStill || motion.matches,
+    still: forcedStill ?? motion.matches,
     settings: null,
     ui: { ...UI_DEFAULTS },
     source: null,
@@ -93,7 +98,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
   };
 
   const applyStill = () => {
-    state.still = forcedStill || motion.matches;
+    state.still = forcedStill ?? motion.matches;
     root.dataset.still = String(state.still);
     document.documentElement.dataset.still = String(state.still);
     notify("still");
@@ -653,10 +658,14 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     addMarker,
     refresh,
     /** Whether the system's reduced-motion setting is being followed (not forced by the caller). */
-    followsSystemMotion: () => !forcedStill,
-    /** Stop everything that moves on its own (`true`), or follow the system's setting again. */
+    followsSystemMotion: () => forcedStill === null,
+    /**
+     * Stop everything that moves on its own (`true`), or follow the system's setting again.
+     * `false` lets things move on a system that asks for less motion: honoured on a self-test
+     * page only, where what moves has to be tested on such a system too.
+     */
     setStill(on) {
-      forcedStill = on === true;
+      forcedStill = on === true ? true : on === false && SELFTEST ? false : null;
       applyStill();
     },
     /** Resolves once the settings and the backend's standing have been read. */
