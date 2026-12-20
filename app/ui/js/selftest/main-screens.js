@@ -5,10 +5,10 @@ import { keepDrawingBuffers } from "../scene3d/stage.js";
 import { ROUTES, setApp } from "./drive.js";
 import { invoke, noteLoadFailure, run } from "./run.js";
 
-const ALL = ["harness", "start", "shell", "3d", "fit", "brain", "session", "summary", "network", "log", "wrong", "last"];
+const ALL = ["harness", "start", "shell", "3d", "fit", "brain", "session", "summary", "network", "log", "turn", "wrong", "last"];
 // Groups for runs of their own: a hidden window, the two runs around a forced quit, and the
 // pictures for the README and the guide.
-const APART = ["hidden", "start_then_wait", "unfinished", "shots"];
+const APART = ["hidden", "start_then_wait", "unfinished", "shots", "noscroll"];
 const file = (name) => `./checks-screens-${name}.js`;
 // `front` is every check, in the order they must run in (Start first: it needs a run in which
 // nothing was opened or saved yet). Each other group is one screen's checks alone, for

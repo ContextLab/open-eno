@@ -39,6 +39,9 @@ function sayNo3d(container) {
   container.append(note);
 }
 
+/** The stages that exist now, oldest first: the views a check can reach without their screens. */
+export const liveStages = new Set();
+
 /**
  * Put a stage into `container`. Returns null without WebGL, after putting one sentence in
  * the container. Options: `still` (nothing moves on its own), `testable` (the drawing buffer
@@ -179,7 +182,9 @@ export function createStage(container, { still = false, testable = false, label 
   };
   const onMove = (e) => {
     if (!drag) return;
-    turn(-(e.clientX - drag.x) * 0.008, (e.clientY - drag.y) * 0.008);
+    // The head follows the pointer, as a thing that is held does: a drag to the right
+    // brings the side under the pointer to the right, a drag upwards tips the top away.
+    turn((e.clientX - drag.x) * 0.008, (e.clientY - drag.y) * 0.008);
     drag = { x: e.clientX, y: e.clientY };
   };
   const onUp = () => (drag = null);
@@ -191,8 +196,9 @@ export function createStage(container, { still = false, testable = false, label 
     const keys = {
       ArrowLeft: () => turn(-TURN_STEP, 0),
       ArrowRight: () => turn(TURN_STEP, 0),
-      ArrowUp: () => turn(0, TURN_STEP),
-      ArrowDown: () => turn(0, -TURN_STEP),
+      // Each arrow turns the way a drag in its direction does.
+      ArrowUp: () => turn(0, -TURN_STEP),
+      ArrowDown: () => turn(0, TURN_STEP),
       "+": () => zoom(1 / 1.15),
       "=": () => zoom(1 / 1.15),
       "-": () => zoom(1.15),
@@ -218,6 +224,12 @@ export function createStage(container, { still = false, testable = false, label 
   canvas.addEventListener("webglcontextlost", onLost);
 
   const stage = {
+    /** A point 60 mm from the centre of the view towards the camera: on the side looked at. */
+    nearPoint() {
+      const forward = camera.getWorldDirection(new THREE.Vector3());
+      const p = camera.position.clone().add(forward.multiplyScalar(view.distance - 60));
+      return [p.x, p.y, p.z];
+    },
     scene,
     camera,
     canvas,
@@ -315,6 +327,7 @@ export function createStage(container, { still = false, testable = false, label 
     lost: () => lost,
     dispose() {
       alive = false;
+      liveStages.delete(stage);
       if (asked) cancelAnimationFrame(asked);
       observer?.disconnect();
       document.removeEventListener("visibilitychange", onVisible);
@@ -330,5 +343,6 @@ export function createStage(container, { still = false, testable = false, label 
   };
   applyView();
   invalidate();
+  liveStages.add(stage);
   return stage;
 }

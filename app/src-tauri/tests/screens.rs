@@ -975,3 +975,81 @@ fn the_readmes_and_guide_show_the_committed_pictures() {
     let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
     assert!(readme.contains("These are numbers computed from four sensors. They are not a measurement of how calm or focused you were."));
 }
+
+/// The run that looks at every screen and dialog for anything that scrolls or is cut off.
+fn noscroll() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        run_app_with(
+            "screens-noscroll",
+            &[("OPEN_ENO_APP_SELFTEST_CHECKS", "noscroll")],
+        )
+    })
+}
+
+#[test]
+fn nothing_scrolls_and_every_control_is_inside_the_window() {
+    let r = &noscroll().result("noscroll")["info"];
+    println!(
+        "{} states looked at; {} labels cut with an ellipsis and a title",
+        r["states"], r["found"]["ellipsis"]
+    );
+    assert_eq!(r["stages_that_stopped"], serde_json::json!({}));
+    assert!(r["states"].as_u64().unwrap() >= 80, "{}", r["states"]);
+    assert_eq!(
+        r["found"]["wrong"],
+        serde_json::json!({}),
+        "{:#}",
+        r["found"]["wrong"]
+    );
+}
+
+#[test]
+fn a_drag_turns_the_head_the_way_the_pointer_goes() {
+    let r = &front().result("turn")["info"];
+    if no_webgl_expected() {
+        assert_eq!(r["webgl"], false);
+        return;
+    }
+    for view in ["fit", "summary", "network", "session"] {
+        let v = &r[view];
+        // The point under the pointer goes where the pointer goes, on each axis.
+        assert!(
+            v["drag_right_moved_x"].as_f64().unwrap() > 5.0,
+            "{view}: {v:#}"
+        );
+        assert!(
+            v["drag_left_moved_x"].as_f64().unwrap() < -5.0,
+            "{view}: {v:#}"
+        );
+        assert!(
+            v["drag_up_moved_y"].as_f64().unwrap() < -5.0,
+            "{view}: {v:#}"
+        );
+        assert!(
+            v["drag_down_moved_y"].as_f64().unwrap() > 5.0,
+            "{view}: {v:#}"
+        );
+        // The keys turn the way the same drag does.
+        assert!(
+            v["arrow_right_moved_x"].as_f64().unwrap() > 1.0,
+            "{view}: {v:#}"
+        );
+        assert!(
+            v["arrow_left_moved_x"].as_f64().unwrap() < -1.0,
+            "{view}: {v:#}"
+        );
+        assert!(
+            v["arrow_up_moved_y"].as_f64().unwrap() < -1.0,
+            "{view}: {v:#}"
+        );
+        assert!(
+            v["arrow_down_moved_y"].as_f64().unwrap() > 1.0,
+            "{view}: {v:#}"
+        );
+        // However far the drag goes, the view never tips over the top or under the bottom.
+        assert_eq!(v["elevation_stays_within_limits"], true, "{view}: {v:#}");
+        assert!(v["highest_elevation"].as_f64().unwrap() <= 1.3501);
+        assert!(v["lowest_elevation"].as_f64().unwrap() >= -1.3501);
+    }
+}
