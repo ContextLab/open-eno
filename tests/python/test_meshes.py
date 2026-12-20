@@ -58,3 +58,49 @@ def test_the_head_has_no_broken_faces() -> None:
     assert head["edges_with_more_than_two_faces"] == 0
     assert head["edges_whose_two_faces_disagree_in_winding"] == 0
     assert head["signed_volume_mm3_over_scale3"] > 0
+
+
+def test_the_repair_of_the_file_as_it_was_gives_the_shipped_file(
+    tmp_path: Path,
+) -> None:
+    import base64
+    import hashlib
+    import subprocess
+    import sys
+
+    import numpy as np
+
+    shipped = (ROOT / "app" / "ui" / "assets" / "meshes.json").read_bytes()
+    before = json.loads(
+        (ROOT / "scripts" / "meshes" / "brain-before-repair.json").read_text()
+    )
+    file = json.loads(shipped)
+    vertices = (
+        np.frombuffer(base64.b64decode(file["brain"]["v"]), dtype="<i2")
+        .reshape(-1, 3)
+        .copy()
+    )
+    for index, x, y, z in before["vertices"]:
+        vertices[index] = (x, y, z)
+    file["brain"]["v"] = base64.b64encode(vertices.astype("<i2").tobytes()).decode(
+        "ascii"
+    )
+    was = tmp_path / "meshes.json"
+    was.write_text(json.dumps(file, separators=(",", ":")) + "\n")
+    assert hashlib.sha256(was.read_bytes()).hexdigest() == before["sha256_before"]
+    assert was.read_bytes() != shipped
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "meshes" / "repair_meshes.py"),
+            str(was),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (
+        hashlib.sha256(was.read_bytes()).hexdigest()
+        == hashlib.sha256(shipped).hexdigest()
+    )

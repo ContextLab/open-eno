@@ -6,10 +6,13 @@ meshes.json: the `scale`, `head` and `brain` of the fit-view prototype's assets/
   registered to fsaverage, inner surfaces removed, 9203 vertices. Brain: fsaverage pial surface at
   fsaverage5 resolution, 20484 vertices. Nothing else of that file is kept.
   The brain was then repaired with scripts/meshes/repair_meshes.py: its two halves reached into
-  each other at the middle of the head (66 vertices, now 0.25 mm from the middle on their own
-  side) and five pairs of triangles cut each other (6 vertices moved towards their neighbours);
+  each other at the middle of the head (66 vertices were across the middle or within 0.25 mm of
+  it, 29 of them across; they are now 0.25 mm from the middle on their own side) and five pairs of triangles cut each other (6 vertices moved towards their neighbours);
   72 of 20484 vertices moved, none by more than 1.5 mm, none added or removed.
   scripts/meshes/check_meshes.py measures the file; tests/python/test_meshes.py runs it.
+  scripts/meshes/brain-before-repair.json holds those 72 vertices as they were; the test puts
+  them back, checks that this gives the file the repair was run on, runs the repair and checks
+  that it gives this file.
 
 fit.json: the fit-view prototype's assets/fit.json, unchanged: the skin under each ear-cushion
   ring, the scalp's profile under the band, and the four contact sites on this head, computed by
