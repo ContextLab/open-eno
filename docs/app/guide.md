@@ -19,12 +19,14 @@ Every screen has the same buttons at the top right, in the same order: "Back" wh
 a screen to go back to, "New session", "Work log", "Settings" and "About". While a session
 runs only "Settings" and "About" are there; the session's own screen is left with "End
 session". A message from the app (a lost link, something that could not be saved) appears
-beside the screen's title.
+beside the screen's title. One too long for that place is not cut: the place then says that
+there is a message, and the button "Read it" shows it whole.
 
 No screen and no dialog scrolls. Where there is more than fits, the screen has tabs (the
 arrow keys move between them), and a list that can grow is shown a page at a time with
-"Previous" and "Next" and a count such as "1–7 of 23". A label too long for its place is cut
-with an ellipsis and shows whole when the pointer rests on it. The smallest window is 1024
+"Previous" and "Next" and a count such as "1–7 of 23". Only a name you typed or chose (a task
+label, a preset, a folder, a recording) may be cut with an ellipsis where it is too long, and
+it shows whole when the pointer rests on it; the app's own sentences are always shown whole. The smallest window is 1024
 by 700 points.
 
 ## Starting
@@ -58,7 +60,7 @@ The head carries a drawing of the headset and a mark at each of the four contact
 sensor has a card with its contact class (Good, Weak or Off, computed once a second from the
 signal; see [Analysis](../analysis.md)) and where the contact sits on the headset. Below the
 head are the last ten seconds of the four filtered signals. The head turns the way it is
-dragged: dragging to the right brings its near side to the right, dragging up tilts it up.
+dragged: dragging to the right brings its near side to the right, and dragging up moves its near side up, so its top tips away from you. Only the main mouse button (or one finger) turns it.
 The arrow keys do the same when the head has the focus, and "Reset the view" puts it back.
 
 The app does not know which sensor sits on which side of the head: that has not been
@@ -79,7 +81,8 @@ Beside the desk are two tabs: "Brain view", and the index of the session's kind 
 
 - **Tasks.** A task is a label on a stretch of the session. Pressing a label, or typing a
   new one and pressing "Switch", starts a stretch under it from that second; "No task" ends
-  it. Three labels are offered at a time; "Previous" and "Next" show the others. The strip
+  it. The current task is on a line of its own. Two labels are offered at a time; "Previous"
+  and "Next" show the others, and a label just typed is shown at once. The strip
   under the trace shows the stretches.
 - **Markers.** "Add a marker" saves a marker with the typed text at that moment of the
   session.
@@ -107,6 +110,10 @@ with recordings that have a gap in them, not with a headset.
 The clock and the time under the label are the app's own count of the session, not a count
 of what the window happened to receive. If the window was covered or hidden for a while and
 missed some seconds of an unsaved session, the trace says which seconds it does not show.
+If the window's page is loaded anew while a session runs, it shows that session again: the
+clock, the task and the lines read back from a saved session. Where the sound does not go on
+by itself, "Bring the sound back" is offered beside it. (In the test that reloads the page,
+on macOS 27.2, the sound went on by itself.)
 
 "End session" ends it and opens the Summary. Quitting the app or closing the window also
 ends the session and writes its files; a session cut short without that (a crash, a power
@@ -186,7 +193,7 @@ and "Later" change the week. Its tabs:
 - **Sessions**: the stretches of the week's sessions, newest first, seven at a time; choosing
   a task shows only its stretches, and pressing a row's date opens that session's Summary. A
   session that did not end properly is marked "Unfinished". One with a part that has no
-  recording is marked "Part not recorded". "Note" shows, under the table, what the session's
+  recording is marked "Part not recorded". "Note" opens, in full, what the session's
   file says about it (that it ended at a limit, or what could not be saved).
 - **Labels**: the labels offered on the Session screen (up to 12).
 - **Folders left out** (only when there are any): each folder in the sessions folder that

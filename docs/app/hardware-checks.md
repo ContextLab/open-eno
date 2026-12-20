@@ -15,9 +15,9 @@ Build and start the app as `app/README.md` says, then:
 |-|-|
 |On Start, press "Open a recording"|The system's folder chooser opens|
 |Choose a recording folder (one that holds `raw.bin` and `meta.json`)|Start names the recording with its length and the samples lost, and "Start the session" can be pressed|
-|Press "Open a recording" and choose a folder that is not a recording, or a raw capture file's folder without `meta.json`|One sentence above the screen says why it was not opened; Start is as it was before|
+|Press "Open a recording" and choose a folder that is not a recording, or a raw capture file's folder without `meta.json`|One sentence in the head of the screen, beside its title, says why it was not opened (one too long for that place is behind the button "Read it" there); Start is as it was before|
 |Press "Open a recording" and press Cancel in the chooser|Start is as it was before, with no sentence|
-|Start a Focus session on a recording, let it run to its end|The Summary opens by itself with the scores, the time under each label and the whole session's trace|
+|Start a Focus session on a recording, let it run to its end|The Summary opens by itself with the scores and the time under each label; the whole session's trace is on its tab "Over time"|
 |On the Summary of a saved session, press "Show in Finder"|The Finder shows the session's folder inside the sessions folder|
 |In Settings, press "Choose another folder", pick one, then save a session|The session's folder is inside the chosen folder; Settings shows the folder's name only|
 |In the Log, press "Export as CSV" and choose a place|The Log names the file and its number of rows; the file opens in a spreadsheet with one row for each task stretch|

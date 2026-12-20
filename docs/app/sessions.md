@@ -299,7 +299,7 @@ export_csv()
 reveal({ id })                         id null: the sessions folder
 ```
 
-A self-test run of the app (started by the tests with a folder of its own) has nine more commands, which a normal run does not register. They take no path from the page either: the recordings to play are named in the run's scenario file, and the page can only pick one of them by the name the scenario gives it.
+A self-test run of the app (started by the tests with a folder of its own) has ten more commands, which a normal run does not register. They take no path from the page either: the recordings to play are named in the run's scenario file, and the page can only pick one of them by the name the scenario gives it.
 
 ```text
 selftest_scenario()
@@ -310,6 +310,7 @@ selftest_switch_task_at({ label, second })
 selftest_quit({ how })                 how: "exit" or "close"
 selftest_broken_folder({ present })    a folder named broken-session with an unreadable session file, made or removed
 selftest_remove_session_folder({ id })  removes the folder of that saved session
+selftest_session_limit({ seconds })    the next session ends itself after that many seconds (10 to 3600), as at its longest length
 selftest_block_next_part({ id })       puts a plain file where the session's next part (part-02) would make its folder
 ```
 
