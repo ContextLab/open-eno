@@ -314,6 +314,13 @@ selftest_session_limit({ seconds })    the next session ends itself after that m
 selftest_block_next_part({ id })       puts a plain file where the session's next part (part-02) would make its folder
 ```
 
+Two things in the page's own script exist for the checks: `setHeld` in `js/backend.js` drops
+the events that arrive while it is set (a page that was frozen), and `liveStages` in
+`js/scene3d/stage.js` lists the 3D views. Both do something only in a page whose `<html>`
+element has the attribute `data-selftest`, which `selftest-screens.html` has and the app's
+own page (`index.html`) has not: there `setHeld` sets nothing and the list stays empty.
+Neither is put on `window`.
+
 In the scenario file a source may carry `began_unix`: its links then begin at that time plus the source's own clock, so that test sessions fall on known days whatever the computer's clock says.
 
 A hidden or covered window may get no events for a long time (see the web view notes). The page therefore asks `current_state()` when it loads and each time it becomes visible, and shows what that answers.

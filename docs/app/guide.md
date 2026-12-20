@@ -58,8 +58,8 @@ Summary.
 
 The head carries a drawing of the headset and a mark at each of the four contacts. Each
 sensor has a card with its contact class (Good, Weak or Off, computed once a second from the
-signal; see [Analysis](../analysis.md)) and where the contact sits on the headset. Below the
-head are the last ten seconds of the four filtered signals. The head turns the way it is
+signal; see [Analysis](../analysis.md)) and where the contact sits on the headset. Under the
+cards are the last ten seconds of the four filtered signals. The head turns the way it is
 dragged: dragging to the right brings its near side to the right, and dragging up moves its near side up, so its top tips away from you. Only the main mouse button (or one finger) turns it.
 The arrow keys do the same when the head has the focus, and "Reset the view" puts it back.
 
@@ -112,8 +112,10 @@ of what the window happened to receive. If the window was covered or hidden for 
 missed some seconds of an unsaved session, the trace says which seconds it does not show.
 If the window's page is loaded anew while a session runs, it shows that session again: the
 clock, the task and the lines read back from a saved session. Where the sound does not go on
-by itself, "Bring the sound back" is offered beside it. (In the test that reloads the page,
-on macOS 27.2, the sound went on by itself.)
+by itself, the Sound row says "The sound is not playing." and offers "Bring the sound back".
+(In this app's window audio needs no press, because the library that makes the window sets
+it up so; in the test that reloads the page, on macOS 27.2, the sound played again by
+itself.)
 
 "End session" ends it and opens the Summary. Quitting the app or closing the window also
 ends the session and writes its files; a session cut short without that (a crash, a power
@@ -128,8 +130,13 @@ the screens show first.
 
 - **The app-style measure.** The Focus score is the share, in per cent, of the seconds with
   a value in which the beta-to-theta ratio was at or above 0.4. The Calm score is the same
-  for the alpha-to-beta ratio and 1.3. "what is this?" next to a score shows this sentence
-  with the session's own numbers:
+  for the alpha-to-beta ratio and 1.3. "what is this?" next to a score opens this sentence
+  with the session's own numbers, in a dialog like the app's others (the two explanations in
+  Settings open the same way). The score counts every second that has a value. A second in
+  which a contact was off or the signal was not usable has a value too, but its label is "No
+  reading". So a recording made with the headset on a desk can show "Calm score 99" beside
+  "No reading 100 %": both are as defined, the line under the scores says how many of the
+  counted seconds were not usable, and the explanation says it again.
 
   ![The Summary with the explanation of the Focus score opened over it.](screens/summary-what-is-this.png)
 
@@ -196,8 +203,8 @@ and "Later" change the week. Its tabs:
   recording is marked "Part not recorded". "Note" opens, in full, what the session's
   file says about it (that it ended at a limit, or what could not be saved).
 - **Labels**: the labels offered on the Session screen (up to 12).
-- **Folders left out** (only when there are any): each folder in the sessions folder that
-  could not be read as a session, with the reason.
+- **Folders left out** (only when there are any): a table of each folder in the sessions
+  folder that could not be read as a session, with the reason beside it, five to a page.
 
 "Export as CSV" asks where to save a file with one row for each task stretch of every
 session. Its columns:

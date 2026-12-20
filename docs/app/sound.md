@@ -70,8 +70,7 @@ native form control for each, with a visible label.
 
 |Group|Choices|
 |-|-|
-|Head|Session kind (focus or meditation)|
-|Desk, always in view|A preset, a "Save as…" button that shows a name field, deleting one of your own (asked twice); volume (0 to 1, gain `v^1.5`, default 0.4) with its caution under it, and mute on a row of its own|
+|Desk, always in view|Session kind (focus or meditation); a preset, a "Save as…" button that shows a name field, deleting one of your own (asked twice); volume (0 to 1, gain `v^1.5`, default 0.4) with its caution under it, and mute on a row of its own|
 |Tone|Palette (warm, glass, organ, bowls, and `pulse`, shown as Reed), tone, reverb; behind the button: key, scale (seven), pad register, time between chords (8 to 60 s), width|
 |Melody|Melody on or off, density; behind the button: register|
 |Pulse|Off or soft, tempo (50 to 120); behind the button: level|
@@ -80,8 +79,10 @@ native form control for each, with a visible label.
 |Following|How strongly the sound follows (0 to 1), a meter of the number being followed; behind the button: five tick boxes (brightness, melody density, width, beat frequency, background level)|
 
 The six groups are six tabs under the desk (a tab list: the arrow keys move between them),
-so the panel never scrolls. Each tab shows its group's main controls; a button named for the group ("More tone settings",
-then "Fewer tone settings") opens the rest. A control that does nothing at the moment is
+so the panel never scrolls. Each tab shows its group's main controls in two columns; a button named for the group ("More tone settings",
+then "Fewer tone settings") opens the rest beside them, in a third column kept for it.
+While the name field of "Save as…" is open, the desk's heading "Preset" reads "Save these
+settings as". A control that does nothing at the moment is
 disabled and dimmed: the melody's density and register with the melody off, tempo and level
 with the pulse off, frequency and level with the beat off, the level with no background, the
 five boxes with following at zero.
