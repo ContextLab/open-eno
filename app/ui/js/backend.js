@@ -17,13 +17,21 @@ export function call(command, args) {
   return window.__TAURI__.core.invoke(command, args);
 }
 
+// A self-test holds the page back with this: while it is set, events that arrive are dropped
+// as a page that was frozen never gets them. Nothing in the app sets it.
+let held = false;
+
+export function setHeld(on) {
+  held = Boolean(on);
+}
+
 /** Listen to an event of the Rust side; returns a function that stops listening. */
 export function on(event, fn) {
   let stopped = false;
   let unlisten = null;
   window.__TAURI__.event
     .listen(event, (e) => {
-      if (!stopped) fn(e.payload);
+      if (!stopped && !held) fn(e.payload);
     })
     .then((stop) => {
       unlisten = stop;

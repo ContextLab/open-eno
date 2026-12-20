@@ -1,16 +1,26 @@
 /* The Summary: the scores on the desk, then the time under each label, the whole session's
    trace, the tasks beside the recording, and the brain view of the session's average. */
 
-.screen-summary > .group {
-  margin-top: var(--space-5);
+.screen-summary > .tabs {
+  height: 100%;
+}
+
+.summary-overview {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
+}
+
+.summary-overview > .group {
+  margin: 0;
 }
 
 .summary-desk {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: var(--space-5) var(--space-6);
+  gap: var(--space-4) var(--space-6);
   align-items: start;
-  padding: var(--space-5);
+  padding: var(--space-4) var(--space-5);
 }
 
 .summary-desk-stacked {
@@ -211,32 +221,25 @@
   font-weight: 500;
 }
 
-/* The trace */
+/* The trace of the whole session fills its tab. */
+.summary-trace-group {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  height: 100%;
+  min-height: 0;
+}
 
 .summary-trace {
-  height: 150px;
+  height: 100%;
+  min-height: 0;
 }
 
-/* Tasks beside the recording */
-
-.summary-columns {
+/* The tasks, a page at a time */
+.paged {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-  gap: var(--space-6);
-  align-items: start;
-  margin-top: var(--space-5);
-}
-
-.summary-columns > .group {
-  margin-top: 0;
-}
-
-.summary-columns .actions {
-  margin-top: var(--space-3);
-}
-
-.summary-columns-one {
-  grid-template-columns: minmax(0, 720px);
+  gap: var(--space-3);
+  align-content: start;
 }
 
 .task-chip {
@@ -248,15 +251,34 @@
   background: var(--navy-3);
 }
 
+.summary-recording {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 720px;
+}
+
+.rec-missing:empty {
+  display: none;
+}
+
 /* The brain view */
+.summary-brain-group {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  height: 100%;
+  min-height: 0;
+}
+
+.summary-brain {
+  min-height: 0;
+}
 
 .summary-brain-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3) var(--space-5);
-  margin-bottom: var(--space-3);
+  gap: var(--space-5);
 }
 
 .summary-brain-head .group-note {
@@ -264,17 +286,7 @@
   max-width: 70ch;
 }
 
-.summary-brain .brain-panel {
-  --brain-view-height: 340px;
-}
-
 @media (max-width: 1180px) {
-  .summary-desk,
-  .summary-columns {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-4);
-  }
-
   .score-first .score-text {
     font-size: 36px;
   }

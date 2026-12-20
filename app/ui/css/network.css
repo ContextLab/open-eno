@@ -1,17 +1,30 @@
 /* The Network screen: the scrubber on the desk, the brain view of the scrubbed second, the
    links over the whole session, and one pair's mean by task. */
 
+.network {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  height: 100%;
+  min-height: 0;
+}
+
 .network-desk {
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content;
-  gap: var(--space-3) var(--space-6);
-  align-items: end;
-  padding: var(--space-4) var(--space-5);
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--space-3) var(--space-5);
+}
+
+.network-scrub {
+  min-width: 0;
 }
 
 .network-scrub-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
   align-items: baseline;
   gap: var(--space-2) var(--space-4);
 }
@@ -21,48 +34,38 @@
 }
 
 .network-position {
+  flex: 1 1 0;
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
   color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .network-range {
   display: block;
   width: 100%;
-  margin: var(--space-3) 0 var(--space-1);
+  margin: var(--space-2) 0 0;
   accent-color: var(--cobalt-light);
 }
 
-.network-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3) var(--space-5);
-}
-
-.network-actions .switch-row {
-  gap: var(--space-3);
-  padding: 0;
-}
-
-.network-actions .field-note:empty {
-  display: none;
-}
-
-.network-main {
-  margin-top: var(--space-4);
-}
-
 .network-brain {
-  --brain-view-height: clamp(240px, calc(100vh - 560px), 380px);
+  height: 100%;
+  min-height: 0;
 }
 
-.network-average {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--navy-3);
+.network-links {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
 }
 
-.network-average .group-heading {
+.network-links .group {
+  margin: 0;
+}
+
+.network-average .group-note {
   margin: 0 0 var(--space-3);
 }
 
@@ -73,9 +76,7 @@
 }
 
 .network-none {
-  margin: var(--space-5) 0 0;
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--navy-3);
+  margin: 0;
   color: var(--text-2);
 }
 
@@ -102,18 +103,6 @@
   /* Six rows of 22 px, a gap and the task strip. */
   height: 148px;
   cursor: pointer;
-}
-
-.network-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-  gap: var(--space-6);
-  align-items: start;
-  margin-top: var(--space-5);
-}
-
-.network-columns > .group {
-  margin-top: 0;
 }
 
 .network-strongest {
@@ -143,10 +132,3 @@
   margin: 0;
 }
 
-@media (max-width: 1180px) {
-  .network-desk,
-  .network-columns {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-3);
-  }
-}

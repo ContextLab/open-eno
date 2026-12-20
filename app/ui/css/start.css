@@ -190,8 +190,15 @@
 
 .settings-folder-name {
   margin: 0 0 var(--space-3);
+  overflow: hidden;
   color: var(--text);
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog .tab-panel > * + * {
+  margin-top: var(--space-4);
 }
 
 [data-role="dialog-settings"] .choice-cards-row,
@@ -205,11 +212,31 @@
   margin-top: var(--space-2);
 }
 
+/* An explanation behind "what is this?": it opens over what is under it. */
+.explain-holder,
+.score {
+  position: relative;
+}
+
 .explain {
-  margin: var(--space-2) 0 0;
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  z-index: 5;
+  width: min(56ch, 80vw);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-1);
+  background: var(--navy);
   color: var(--text-2);
   font-size: 14px;
   line-height: 1.45;
+}
+
+.explain-holder:nth-child(even) .explain {
+  right: 0;
+  left: auto;
 }
 
 .dialog-status {
@@ -288,4 +315,8 @@
 .settings-folder {
   padding-top: var(--space-4);
   border-top: 1px solid var(--navy-3);
+}
+
+.settings-folder .actions {
+  flex-wrap: nowrap;
 }

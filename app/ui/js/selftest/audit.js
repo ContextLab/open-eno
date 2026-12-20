@@ -231,7 +231,11 @@ export async function tabAudit(root = showing(), most = 120) {
     }
   }
   const groups = new Set([...visited].filter((c) => c.type === "radio").map((c) => c.name));
-  const missed = controls.filter((c) => !visited.has(c) && !(c.type === "radio" && groups.has(c.name)));
+  // Of a row of tabs Tab visits the chosen one; the arrow keys reach the others.
+  const tabRows = new Set([...visited].filter((c) => c.getAttribute("role") === "tab").map((c) => c.parentElement));
+  const missed = controls.filter(
+    (c) => !visited.has(c) && !(c.type === "radio" && groups.has(c.name)) && !(c.getAttribute("role") === "tab" && tabRows.has(c.parentElement)),
+  );
   return {
     controls: controls.length,
     visited: visited.size,

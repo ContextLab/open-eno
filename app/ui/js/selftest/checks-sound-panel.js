@@ -177,7 +177,33 @@ const hexOf = (rgb) =>
     .map((n) => Number(n).toString(16).padStart(2, "0"))
     .join("")}`;
 
-const shown = (element) => element.offsetParent !== null;
+// In view: laid out, and not in a tab that is away (those keep their place but are not seen).
+const shown = (element) => element.offsetParent !== null && getComputedStyle(element).visibility !== "hidden";
+/** The tabs of the panel's groups, and the way to the one a control is in. */
+const groupTabs = (root) => [...root.querySelectorAll('[role="tab"]')];
+const showGroup = (root, name) => root.querySelector(`[data-role="sound-group-tab-${name}"]`).click();
+const reveal = (root, control) => {
+  const group = control.closest("[data-group]")?.dataset.group;
+  if (group) showGroup(root, group);
+};
+/** The layout of every tab, added up: nothing may overlap or stray in any of them. */
+function layoutOfEveryTab(root) {
+  const selected = groupTabs(root).find((tab) => tab.getAttribute("aria-selected") === "true");
+  let sum = null;
+  for (const tab of groupTabs(root)) {
+    tab.click();
+    const one = layoutOf(root);
+    if (!sum) sum = { ...one, tabs: 1 };
+    else {
+      for (const key of ["controls", "with_no_size", "outside_the_panel", "overlapping"]) sum[key] += one[key];
+      sum.wider_than_the_window = sum.wider_than_the_window || one.wider_than_the_window;
+      sum.panel = [Math.max(sum.panel[0], one.panel[0]), Math.max(sum.panel[1], one.panel[1])];
+      sum.tabs += 1;
+    }
+  }
+  selected?.click();
+  return sum ?? layoutOf(root);
+}
 const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /** Overlaps and strays among the controls in view, with the window as it is. */
@@ -234,6 +260,7 @@ async function dependents(info) {
   ).length;
   // This panel was given no control value: its meter says that it is not running.
   const idle = root.querySelector('[role="meter"]');
+  reveal(root, idle);
   info.meter_not_running = [
     shown(idle),
     idle.getAttribute("aria-valuenow"),
@@ -291,6 +318,7 @@ async function everyControl(info) {
 
   // The meter of the number being followed.
   const track = root.querySelector('[role="meter"]');
+  reveal(root, track);
   info.meter_at_0_8 = [shown(track), track.getAttribute("aria-valuenow"), track.firstElementChild.style.left];
   // It is a bar that is read, not a slider: flat, square-ended, with nothing to take hold of.
   const bar = getComputedStyle(track);
@@ -316,7 +344,7 @@ async function everyControl(info) {
     await invoke("selftest_resize", { width, height });
     await sleep(350);
     window.scrollTo(0, 0);
-    info.sizes[`${width}x${height}_as_it_opens`] = layoutOf(root);
+    info.sizes[`${width}x${height}_as_it_opens`] = layoutOfEveryTab(root);
     await picture(info, `panel_${width}_top`);
     window.scrollTo(0, document.documentElement.scrollHeight);
     await picture(info, `panel_${width}_bottom`);
@@ -325,6 +353,7 @@ async function everyControl(info) {
   // One group's further settings open, then all of them.
   const more = [...root.querySelectorAll("[data-more]")];
   info.more_button_names = { closed: more.map((b) => b.textContent), open: [] };
+  reveal(root, more[0]);
   more[0].click();
   info.more_button_after_click = [more[0].getAttribute("aria-expanded"), more[0].textContent];
   window.scrollTo(0, root.querySelector('[data-group="tone"]').getBoundingClientRect().top + window.scrollY - 16);
@@ -338,7 +367,7 @@ async function everyControl(info) {
   for (const [width, height] of [...SIZES].reverse()) {
     await invoke("selftest_resize", { width, height });
     await sleep(350);
-    info.sizes[`${width}x${height}_everything_open`] = layoutOf(root);
+    info.sizes[`${width}x${height}_everything_open`] = layoutOfEveryTab(root);
   }
   await invoke("selftest_resize", { width: 1280, height: 800 });
   await sleep(350);
@@ -446,36 +475,61 @@ async function everyControl(info) {
   list.value = saved[0].id;
   fire(list, "change");
 
-  // Every control in view, with everything switched on and every group open.
-  const controls = controlsOf(root).filter(shown);
-  info.controls = controls.length;
-  info.controls_disabled = controls.filter((c) => c.disabled).length;
-  info.controls_without_a_label = controls.filter((c) => {
-    if (c.tagName === "BUTTON") return c.textContent.trim() === "";
-    const label = c.id ? root.querySelector(`label[for="${c.id}"]`) : null;
-    return !label || label.textContent.trim() === "" || label.offsetParent === null;
-  }).length;
-  info.controls_not_focusable = controls.filter((c) => {
-    c.focus();
-    return c.disabled || c.tabIndex < 0 || document.activeElement !== c || c.offsetParent === null;
-  }).length;
-  // The real Tab key, pressed once for every control, starting with nothing in focus.
-  document.activeElement?.blur();
-  const visited = [];
-  for (let i = 0; i < controls.length; i++) {
-    await press("tab");
-    visited.push(controls.indexOf(document.activeElement));
+  // Every control in view, with everything switched on and every "more" open: one tab of the
+  // groups at a time, each tab reached with the real Right arrow key from the one before.
+  // Of the row of tabs the Tab key visits the chosen one; the others are the arrow keys'.
+  const tabs = groupTabs(root);
+  const inView = () => controlsOf(root).filter(shown).filter((c) => !(c.getAttribute("role") === "tab" && c.getAttribute("aria-selected") !== "true"));
+  tabs[0].click();
+  const seen = new Set();
+  info.controls_without_a_label = 0;
+  info.controls_not_focusable = 0;
+  info.controls_not_reachable_by_tab = 0;
+  info.controls_disabled = 0;
+  info.tab_key_visited = {};
+  info.tabs_reached_by_the_arrow_key = [];
+  let inOrder = true;
+  let controls = [];
+  for (let n = 0; n < tabs.length; n += 1) {
+    if (n > 0) {
+      tabs[n - 1].focus();
+      await press("right");
+      if (document.activeElement === tabs[n] && tabs[n].getAttribute("aria-selected") === "true") info.tabs_reached_by_the_arrow_key.push(tabs[n].dataset.role);
+    }
+    controls = inView();
+    for (const c of controls) seen.add(c);
+    info.controls_disabled += controls.filter((c) => c.disabled).length;
+    info.controls_without_a_label += controls.filter((c) => {
+      if (c.tagName === "BUTTON") return c.textContent.trim() === "";
+      const label = c.id ? root.querySelector(`label[for="${c.id}"]`) : null;
+      return !label || label.textContent.trim() === "" || label.offsetParent === null;
+    }).length;
+    info.controls_not_focusable += controls.filter((c) => {
+      c.focus();
+      return c.disabled || c.tabIndex < 0 || document.activeElement !== c || c.offsetParent === null;
+    }).length;
+    // The real Tab key, pressed once for every control, starting with nothing in focus.
+    document.activeElement?.blur();
+    const visited = [];
+    for (let i = 0; i < controls.length; i++) {
+      await press("tab");
+      visited.push(controls.indexOf(document.activeElement));
+    }
+    info.tab_key_visited[tabs[n].dataset.role] = visited;
+    if (!visited.every((index, i) => index === i)) inOrder = false;
+    info.controls_not_reachable_by_tab += controls.filter((_, i) => !visited.includes(i)).length;
   }
-  info.tab_key_visited = visited;
-  info.tab_order_is_the_order_on_the_page = visited.every((index, i) => index === i);
-  info.controls_not_reachable_by_tab = controls.filter((_, i) => !visited.includes(i)).length;
+  info.controls = seen.size;
+  info.tab_order_is_the_order_on_the_page = inOrder;
+  info.every_tab_reached_by_the_arrow_key = info.tabs_reached_by_the_arrow_key.length === tabs.length - 1;
   await press("shift_tab");
   info.shift_tab_went_back_one = controls.indexOf(document.activeElement) === controls.length - 2;
   document.activeElement?.blur();
+  tabs[0].click();
   window.scrollTo(0, 0);
 
   // The layout as the page reports it, and a picture of the page as the web view drew it.
-  const layout = layoutOf(root);
+  const layout = layoutOfEveryTab(root);
   info.panel_size = layout.panel;
   info.controls_with_no_size = layout.with_no_size;
   info.controls_outside_the_panel = layout.outside_the_panel;
@@ -492,7 +546,7 @@ async function everyControl(info) {
     on_navy: contrast(token("--field-edge"), token("--navy")),
     on_navy_2: contrast(token("--field-edge"), token("--navy-2")),
   };
-  const fields = controls.filter((c) => c.tagName === "SELECT" || c.type === "text" || c.matches(".sound-switch:not(:checked)"));
+  const fields = [...seen].filter((c) => c.tagName === "SELECT" || c.type === "text" || c.matches(".sound-switch:not(:checked)"));
   info.fields_with_an_edge = fields.length;
   info.fields_not_using_the_edge = fields.filter(
     (c) => hexOf(getComputedStyle(c).borderTopColor) !== token("--field-edge") || parseFloat(getComputedStyle(c).borderTopWidth) < 1,
@@ -528,6 +582,7 @@ async function everyControl(info) {
     for (const target of targets) {
       settings = allOn();
       panel.set({ settings });
+      for (const c of root.querySelectorAll(`[data-setting="${key}"]`)) reveal(root, c);
       const found = [...root.querySelectorAll(`[data-setting="${key}"]`)].filter((c) => !c.disabled && shown(c));
       const control = found.find((c) => (target ? c.dataset.target === target : true));
       if (!control) {

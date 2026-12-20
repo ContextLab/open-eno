@@ -3,29 +3,27 @@
 
 .session {
   display: grid;
-  grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
+  grid-template-columns: 320px minmax(0, 1fr);
   gap: var(--space-5);
-  align-items: start;
+  height: 100%;
+  min-height: 0;
 }
 
 .session-plain {
-  grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+  grid-template-columns: 360px minmax(0, 1fr);
 }
 
+/* The desk holds everything a session needs at hand, at its natural height. */
 .session-desk {
-  position: sticky;
-  top: var(--space-4);
-  padding: var(--space-4) var(--space-5);
+  align-self: start;
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
 }
 
 .session-desk > * + * {
-  margin-top: var(--space-3);
-  padding-top: var(--space-3);
+  margin-top: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--navy-3);
-}
-
-.session-desk > .field-note:empty {
-  display: none;
 }
 
 .session-now p {
@@ -106,13 +104,6 @@
   margin-top: var(--space-2);
 }
 
-.task-now {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
-  margin: 0;
-}
-
 .task-current {
   overflow: hidden;
   color: var(--text);
@@ -125,28 +116,6 @@
   flex: none;
   color: var(--text-3);
   font-size: 14px;
-}
-
-.task-quick {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
-
-.task-quick .btn {
-  max-width: 100%;
-  height: 30px;
-  padding: 0 var(--space-3);
-  overflow: hidden;
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.task-quick .btn[aria-pressed="true"] {
-  border-color: var(--text);
-  color: var(--text);
 }
 
 .task-new,
@@ -203,29 +172,37 @@
   margin: 0;
 }
 
-/* Beside the desk */
+/* Beside the desk: the brain view or the trace, whichever tab is chosen, filling the height. */
 
 .session-side {
-  --brain-view-height: clamp(250px, calc(100vh - 470px), 480px);
+  display: grid;
   min-width: 0;
+  min-height: 0;
+}
+
+.session-side > .tabs {
+  height: 100%;
+}
+
+.session-brain {
+  height: 100%;
+  min-height: 0;
 }
 
 .session-trace {
-  margin-top: var(--space-4);
-}
-
-.session-side > .session-trace:first-child {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: var(--space-2);
+  height: 100%;
+  min-height: 0;
 }
 
 .session-trace-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-1) var(--space-4);
+  gap: var(--space-4);
+  min-height: 22px;
 }
 
 .session-trace-head .group-heading {
@@ -233,7 +210,7 @@
 }
 
 .session-trace-value {
-  margin: 0;
+  margin: 0 0 0 auto;
   color: var(--text-2);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
@@ -242,36 +219,72 @@
 .trace-canvas {
   display: block;
   width: 100%;
-  height: 112px;
+  height: 100%;
+  min-height: 0;
+}
+
+.session-trace > .field-note:empty {
+  display: none;
+}
+
+.session-signals {
+  align-self: start;
+}
+
+.session-row > .field-note {
+  margin: var(--space-1) 0 0;
+}
+
+.session-row > .field-note:empty {
+  display: none;
+}
+
+/* The task: its name and clock with "No task" beside them, then the saved labels, a few
+   at a time, each as wide as the others. */
+
+.task-now {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.task-now-words {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+}
+
+.task-quick {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-2);
   margin-top: var(--space-2);
 }
 
-.session-plain .trace-canvas {
-  height: 220px;
+.task-quick .btn {
+  min-width: 0;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-@media (max-width: 1180px) {
-  .session {
-    grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
-    gap: var(--space-4);
-  }
-
-  .session-side .brain-panel {
-    grid-template-columns: minmax(0, 1fr) minmax(190px, 220px);
-    gap: var(--space-3) var(--space-4);
-  }
+.task-switch .btn[aria-pressed="true"] {
+  border-color: var(--text);
+  color: var(--text);
 }
 
-/* A low window: the desk closer together, so that "End session" stays in view. */
+.task-switch .pager {
+  justify-content: space-between;
+  margin-top: var(--space-2);
+}
+
+/* The smallest window: the clock and the label a little closer together. */
 @media (max-height: 780px) {
-  .screen-session {
-    margin-top: var(--space-4);
-  }
-
-  .session-desk {
-    padding: var(--space-3) var(--space-4);
-  }
-
   .session-desk > * + * {
     margin-top: var(--space-2);
     padding-top: var(--space-2);
@@ -290,16 +303,6 @@
   }
 }
 
-@media (max-width: 1180px) {
-  .session-side .seg-item .choice-note {
-    display: none;
-  }
-}
-
-.session-row > .field-note {
-  margin: var(--space-1) 0 0;
-}
-
-.session-row > .field-note:empty {
-  display: none;
+.trace-legend {
+  margin: 0;
 }

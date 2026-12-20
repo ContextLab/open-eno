@@ -1,7 +1,7 @@
 // The second run on that sessions folder: the session that was cut short is offered on
 // Start and in the Log, marked unfinished, and its Summary opens.
 import { WORDS } from "../wording.js";
-import { all, app, click, has, text, until } from "./drive.js";
+import { all, app, click, has, text, until, everyPage } from "./drive.js";
 import { invoke, register, sleep } from "./run.js";
 import { snap } from "./drive.js";
 
@@ -21,7 +21,7 @@ register(
     await snap("unfinished_start");
     a.go("log");
     await until(() => has("entry-row"), 10000, "the session in the Log");
-    info.marked_unfinished_in_log = all("entry-unfinished").length === all("entry-row").length && text("entry-unfinished") === WORDS.log.unfinished;
+    info.marked_unfinished_in_log = everyPage("entry-rows", () => all("entry-unfinished")).length === everyPage("entry-rows", () => all("entry-row")).length && text("entry-unfinished") === WORDS.log.unfinished;
     await snap("unfinished_log");
     click("log-entry");
     await until(() => a.screen() === "summary" && a.currentScreen()?.view?.(), 15000, "the Summary");

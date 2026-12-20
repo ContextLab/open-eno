@@ -71,6 +71,10 @@ async function onRecording(which, info) {
   out.advice_names_the_worst_sensor = worst ? out.advice.includes(worst.sensor) && out.advice === W.advice[worst.state][worst.sensor] : out.advice === W.advice.good;
   out.warning = el("fit-warning").hidden ? "" : text("fit-warning");
   out.off_warning_shown = out.warning === W.off_warning;
+  // The drawing puts each contact on one side of the head: the screen says that the sides
+  // have not been confirmed, in the brain view's own words.
+  out.sides_words = has("fit-sides") ? text("fit-sides") : null;
+  out.says_the_sides_are_not_confirmed = out.sides_words === WORDS.brain.sides && el("fit-sides").getClientRects().length > 0;
   out.start_button_enabled = !el("fit-start").disabled;
   out.contrast = contrastAudit();
   // The 3D view, when this computer draws one.

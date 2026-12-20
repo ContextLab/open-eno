@@ -20,19 +20,20 @@
 
 /* Head */
 
-.sound-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--space-4);
-  margin-bottom: var(--space-4);
+/* The panel's name is said by the dialog or the page it is in. */
+.sound-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.sound-head h2 {
-  margin: 0;
-  color: var(--text);
-  font: 600 30px/1.1 var(--font-display);
-  letter-spacing: -0.01em;
+.sound-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-2);
 }
 
 .sound-kind {
@@ -256,7 +257,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   gap: var(--space-5);
-  padding: var(--space-4) var(--space-5) var(--space-5);
+  /* The same height whatever the preset row holds. */
+  min-height: 150px;
+  padding: var(--space-3) var(--space-5) var(--space-4);
   border-radius: var(--radius-2);
   background: var(--navy-2);
 }
@@ -337,27 +340,53 @@
   line-height: 1.4;
 }
 
-/* The groups */
-
-/* Columns, not rows: a group that is opened lengthens its own column only. */
-
+/* The groups: one tab each. The stack has one height for all of them, with room for what
+   "More…" opens, so opening it moves nothing. */
 .sound-groups {
-  column-width: 270px;
-  column-gap: var(--space-6);
-  margin-top: var(--space-5);
+  margin-top: var(--space-3);
+}
+
+.sound-groups .tab-stack {
+  height: 268px;
+}
+
+.sound-panel button.tab {
+  height: 36px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--text-3);
+}
+
+.sound-panel button.tab.is-selected {
+  border-bottom-color: var(--cobalt-light);
+  color: var(--text);
 }
 
 .sound-group {
-  break-inside: avoid;
-  /* Padding, not a margin: a margin at the foot of a column would push the next column down. */
-  padding: var(--space-3) 0 var(--space-5);
-  border-top: 1px solid var(--navy-3);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+  align-items: start;
 }
 
+.sound-group-more .sound-more > :first-child {
+  margin-top: 0;
+}
+
+/* The tab names the group. */
 .sound-group h3 {
-  margin: 0;
-  color: var(--text);
-  font: 600 19px/1.2 var(--font-display);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.sound-group-main > h3 + * {
+  margin-top: 0;
 }
 
 .sound-panel button.sound-more-button {
@@ -555,4 +584,8 @@ body.selftest-with-panel main {
 
 .selftest-panel {
   margin-top: var(--space-5);
+}
+
+.sound-more .sound-note {
+  margin-top: var(--space-4);
 }

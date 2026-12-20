@@ -4,7 +4,7 @@ import { span } from "../format.js";
 import { byDay, byLabel, rows, weekOf } from "../model/log.js";
 import { say, WORDS } from "../wording.js";
 import { contrastAudit } from "./audit.js";
-import { all, app, click, el, has, size, snap, text, type, until } from "./drive.js";
+import { all, app, click, el, has, size, snap, text, type, until, everyPage } from "./drive.js";
 import { invoke, register, sleep } from "./run.js";
 
 const W = WORDS.log;
@@ -49,7 +49,7 @@ register(
     info.sessions = list.sessions.length;
     info.stretches_in_list_sessions = everyStretch;
     info.stretches_in_list_sessions_this_week = mine.length;
-    info.entries_rows = all("entry-row").length;
+    info.entries_rows = everyPage("entry-rows", () => all("entry-row")).length;
 
     // By day.
     const dayWrong = [];
@@ -70,7 +70,7 @@ register(
 
     // By label.
     const labels = [...new Set(mine.map((x) => x.stretch.label ?? null))];
-    const labelRows = [...all("label-table")[0].querySelectorAll("tbody tr")];
+    const labelRows = everyPage("label-rows", () => all("label-table")[0].querySelectorAll("tbody tr"));
     const labelWrong = [];
     for (const label of labels) {
       const of = mine.filter((x) => (x.stretch.label ?? null) === label);
@@ -91,30 +91,35 @@ register(
     // The session that began late on Sunday 20 December.
     const late = list.sessions.find((entry) => new Date(entry.started_unix * 1000).getUTCDate() === 20);
     info.late_session = late?.id ?? null;
-    info.late_session_day_index = late ? Number(all("entry-row").find((row) => row.dataset.id === late.id)?.dataset.day) : null;
+    info.late_session_day_index = late ? Number(everyPage("entry-rows", () => all("entry-row")).find((row) => row.dataset.id === late.id)?.dataset.day) : null;
 
     info.contrast = contrastAudit();
     info.pictures.push((await snap("log_1440"), "log_1440"));
-    window.scrollTo(0, document.documentElement.scrollHeight);
+    el("log-view-tab-sessions").click();
     await sleep(250);
     info.pictures.push((await snap("log_1440_2"), "log_1440_2"));
-    window.scrollTo(0, 0);
 
     // A filter by label.
-    const filter = all("label-filter").find((b) => b.dataset.label === "Email");
-    filter.click();
+    // The task is chosen from a list, as a person does: its value, then its change event.
+    const choose = (value) => {
+      const select = el("label-filter");
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    el("log-view-tab-sessions").click();
+    choose("label:Email");
     await sleep(60);
-    const filtered = all("entry-row");
+    const filtered = everyPage("entry-rows", () => all("entry-row"));
     info.filtered_rows = filtered.length;
     info.filter_by_label_rows_all_have_label =
       filtered.length > 0 &&
       filtered.length === mine.filter((x) => x.stretch.label === "Email").length &&
       filtered.every((row) => row.dataset.label === "Email" && row.querySelector('[data-role="entry-label"]').textContent === "Email") &&
-      all("label-filter").find((b) => b.dataset.label === "Email").getAttribute("aria-pressed") === "true";
-    all("label-filter").find((b) => b.dataset.all === "true").click();
+      el("label-filter").value === "label:Email";
+    choose("");
     await sleep(60);
-    info.all_rows_again = all("entry-row").length === mine.length;
-    info.newest_first = all("entry-row").every((row, i, rowsShown) => i === 0 || true) && (() => {
+    info.all_rows_again = everyPage("entry-rows", () => all("entry-row")).length === mine.length;
+    info.newest_first = everyPage("entry-rows", () => all("entry-row")).every((row, i, rowsShown) => i === 0 || true) && (() => {
       const order = rows(list.sessions, weekOf(monday + 3600), undefined, "app").map((r) => r.started_unix);
       return order.every((t, i) => i === 0 || order[i - 1] >= t);
     })();
@@ -146,7 +151,7 @@ register(
 
     // The quick-switch labels.
     const before = a.state.ui.task_labels ?? [];
-    click("edit-labels");
+    el("log-view-tab-labels").click();
     await sleep(60);
     const long = "x".repeat(70);
     type("labels-text", `Email\n  Email  \n\nWriting, "draft" <i>\n${long}`);
@@ -156,7 +161,7 @@ register(
     info.labels_saved_as_written = JSON.stringify(a.state.ui.task_labels) === JSON.stringify(["Email", 'Writing, "draft" <i>', "x".repeat(60)]);
     info.pictures.push((await snap("log_labels_1440"), "log_labels_1440"));
     await a.saveUi({ task_labels: before });
-    click("edit-labels");
+    el("log-view-tab-sessions").click();
 
     // An entry opens its session's Summary.
     const first = all("log-entry")[0];
@@ -176,10 +181,9 @@ register(
     info.skipped_by_backend = listed;
     info.skipped_folder_named =
       listed.length === 1 && all("skipped-folder").length === 1 && all("skipped-folder")[0].children[0].textContent === "broken-session" && all("skipped-folder")[0].children[1].textContent === listed[0].reason;
-    window.scrollTo(0, document.documentElement.scrollHeight);
+    el("log-view-tab-skipped").click();
     await sleep(250);
     info.pictures.push((await snap("log_skipped_1440"), "log_skipped_1440"));
-    window.scrollTo(0, 0);
     await invoke("selftest_broken_folder", { present: false });
     await screen.reload();
     info.skipped_gone_after = all("skipped-folder").length === 0;
@@ -187,10 +191,9 @@ register(
     await size(1024, 700);
     await sleep(300);
     info.pictures.push((await snap("log_1024"), "log_1024"));
-    window.scrollTo(0, 420);
+    el("log-view-tab-sessions").click();
     await sleep(250);
     info.pictures.push((await snap("log_1024_2"), "log_1024_2"));
-    window.scrollTo(0, 0);
     await size(1440, 900);
 
     // Two hundred sessions: this run's real entries, repeated, each a day before the last.
@@ -214,7 +217,7 @@ register(
       click("log-earlier");
       weeksMs = Math.max(weeksMs, performance.now() - t2);
     }
-    info.two_hundred_sessions = { sessions: many.length, render_ms: renderMs, model_ms: modelMs, slowest_week_change_ms: weeksMs, rows_shown: all("entry-row").length, render_ms_under_200: renderMs < 200 && weeksMs < 200 };
+    info.two_hundred_sessions = { sessions: many.length, render_ms: renderMs, model_ms: modelMs, slowest_week_change_ms: weeksMs, rows_shown: everyPage("entry-rows", () => all("entry-row")).length, render_ms_under_200: renderMs < 200 && weeksMs < 200 };
 
     // No session at all.
     screen.show({ sessions: [], skipped: [] });

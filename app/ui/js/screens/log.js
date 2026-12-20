@@ -5,10 +5,14 @@ import { button, el, group } from "../dom.js";
 import { day as dayWords, isoDay, span, time } from "../format.js";
 import { byDay, byLabel, rows, stretchesIn, weekAfter, weekOf } from "../model/log.js";
 import { BAR_ORDER, barLegend, createDayBars } from "../ui/day-bars.js";
+import { createPager } from "../ui/pager.js";
+import { createTabs } from "../ui/tabs.js";
 import { WORDS, say } from "../wording.js";
-import { standardNav } from "./start.js";
 
 const W = WORDS.log;
+
+/** How many rows of the sessions table show at a time. */
+export const ENTRIES_SHOWN = 7;
 /** The quick-switch list holds at most this many labels. */
 export const MAX_LABELS = 12;
 const DAY_NAMES = [1, 2, 3, 4, 5, 6, 0].map((i) => WORDS.format.days[i]);
@@ -26,8 +30,7 @@ export function labelsFromText(text) {
 export function createLog(app, frame) {
   frame.heading(W.heading);
   frame.body.classList.add("screen-log");
-  frame.nav.append(button(WORDS.nav.new_session, { role: "log-new", kind: "primary", onclick: () => app.go("start") }));
-  standardNav(app, frame, { log: false });
+  frame.standardNav(app, { here: "log", roles: { start: "log-new" } });
 
   let list = { sessions: [], skipped: [] };
   let week = weekOf(Date.now() / 1000);
@@ -65,7 +68,7 @@ export function createLog(app, frame) {
   });
 
   // The quick-switch labels.
-  const labelsText = el("textarea", { class: "log-labels-text", role: "labels-text", id: "log-labels", rows: "6", maxlength: "800", "aria-describedby": "log-labels-hint" });
+  const labelsText = el("textarea", { class: "log-labels-text", role: "labels-text", id: "log-labels", rows: "12", maxlength: "800", "aria-describedby": "log-labels-hint" });
   const labelsStatus = el("span", { class: "field-note", role: "labels-status", "aria-live": "polite" });
   const labelsBox = el("section", { class: "log-labels", role: "labels-box" }, [
     el("label", { class: "group-heading", for: "log-labels", text: W.labels_heading }),
@@ -86,29 +89,45 @@ export function createLog(app, frame) {
       labelsStatus,
     ]),
   ]);
-  labelsBox.hidden = true;
-  const editLabels = button(W.edit_labels, {
-    role: "edit-labels",
-    "aria-expanded": "false",
-    onclick: () => {
-      labelsBox.hidden = !labelsBox.hidden;
-      editLabels.setAttribute("aria-expanded", String(!labelsBox.hidden));
-      labelsStatus.textContent = "";
-      if (!labelsBox.hidden) {
-        labelsText.value = (app.state.ui.task_labels ?? []).join("\n");
-        labelsText.focus();
-      }
-    },
-  });
-
   const desk = el("section", { class: "desk log-desk" }, [
     el("div", { class: "log-week-row" }, [earlier, weekWords, later]),
-    el("div", { class: "log-actions" }, [editLabels, exportButton]),
-    exportResult,
+    el("div", { class: "log-actions" }, [exportResult, exportButton]),
   ]);
-  const content = el("div", { class: "log-content", role: "log-content" });
-  const skipped = el("div", {});
-  frame.body.replaceChildren(desk, labelsBox, content, skipped);
+  // One part shows at a time: by day, by task, the sessions, the labels, and the folders
+  // that could not be read when there are any.
+  const dayPanel = el("div", { class: "log-panel", role: "log-by-day" });
+  const taskPanel = el("div", { class: "log-panel paged", role: "log-by-label" });
+  const entriesPanel = el("div", { class: "log-panel paged", role: "log-entries" });
+  const skippedPanel = el("div", { class: "log-panel paged", role: "log-skipped" });
+  const holder = el("div", { class: "log", role: "log-content" });
+  let tabs = null;
+  let hadSkipped = null;
+  function buildTabs() {
+    const has = list.skipped.length > 0;
+    if (tabs && has === hadSkipped) return;
+    hadSkipped = has;
+    const chosen = tabs?.selected();
+    tabs = createTabs({
+      role: "log-view",
+      label: W.heading,
+      onchange: (id) => {
+        if (id !== "labels") return;
+        labelsStatus.textContent = "";
+        labelsText.value = (app.state.ui.task_labels ?? []).join("\n");
+      },
+      tabs: [
+        { id: "days", text: W.by_day, content: dayPanel },
+        { id: "tasks", text: W.by_label, content: taskPanel },
+        { id: "sessions", text: W.entries, content: entriesPanel },
+        { id: "labels", text: W.edit_labels, content: labelsBox },
+        has ? { id: "skipped", text: W.skipped, content: skippedPanel } : null,
+      ].filter(Boolean),
+    });
+    if (chosen) tabs.select(chosen);
+    holder.replaceChildren(desk, tabs.element);
+  }
+  frame.body.replaceChildren(holder);
+  labelsText.value = (app.state.ui.task_labels ?? []).join("\n");
 
   function move(n) {
     week = weekAfter(week, n);
@@ -122,13 +141,13 @@ export function createLog(app, frame) {
     weekWords.dataset.week = isoDay(week.start_unix);
     bars?.dispose();
     bars = null;
-    if (list.sessions.length === 0) {
-      content.replaceChildren(el("p", { class: "log-empty", role: "log-empty", text: W.empty }));
-      return;
-    }
-    const inWeek = stretchesIn(list.sessions, week);
-    if (inWeek.length === 0) {
-      content.replaceChildren(el("p", { class: "log-empty", role: "log-empty-week", text: W.empty_week }));
+    buildTabs();
+    const nothing = list.sessions.length === 0 ? ["log-empty", W.empty] : stretchesIn(list.sessions, week).length === 0 ? ["log-empty-week", W.empty_week] : null;
+    if (nothing) {
+      // The same sentence in each of the three parts; the first carries the name.
+      dayPanel.replaceChildren(el("p", { class: "log-empty", role: nothing[0], text: nothing[1] }));
+      taskPanel.replaceChildren(el("p", { class: "log-empty", text: nothing[1] }));
+      entriesPanel.replaceChildren(el("p", { class: "log-empty", text: nothing[1] }));
       return;
     }
     const days = byDay(list.sessions, week, m);
@@ -161,7 +180,8 @@ export function createLog(app, frame) {
 
     // By label.
     const labels = byLabel(list.sessions, week, m);
-    const labelTable = el("table", { class: "table", role: "label-table" }, [
+    const labelBody = el("tbody", {});
+    const labelTable = el("table", { class: "table table-fixed", role: "label-table" }, [
       el("thead", {}, [
         el("tr", {}, [
           el("th", { scope: "col", text: W.columns.task }),
@@ -170,12 +190,13 @@ export function createLog(app, frame) {
           el("th", { scope: "col", class: "num", text: WORDS.states.calm }),
         ]),
       ]),
-      el(
-        "tbody",
-        {},
+      labelBody,
+    ]);
+    const labelPager = createPager({ role: "label-rows", perPage: 9, render: (shown) => labelBody.replaceChildren(...shown) });
+    labelPager.set(
         labels.map((row, i) => {
           const tr = el("tr", { role: `label-row-${i}` }, [
-            el("td", { class: "label-cell", text: row.label ?? WORDS.session.task_none }),
+            el("td", { class: "label-cell cut", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
             el("td", { class: "num", text: span(row.seconds) }),
             el("td", { class: "num", text: span(row.focused) }),
             el("td", { class: "num", text: span(row.calm) }),
@@ -186,23 +207,27 @@ export function createLog(app, frame) {
           tr.dataset.calm = String(row.calm);
           return tr;
         }),
-      ),
-    ]);
+    );
 
     // The stretches, newest first, filtered by label.
-    const filterButton = (text, value) => {
-      const b = button(text, { role: "label-filter", "aria-pressed": String(filter === value), onclick: () => ((filter = value), render()) });
-      b.classList.add("chip");
-      b.dataset.label = value === undefined ? "" : (value ?? "");
-      b.dataset.all = String(value === undefined);
-      return b;
-    };
-    const filters = el("div", { class: "log-filters", aria_role: "group", "aria-label": W.columns.task }, [
-      filterButton(W.all_labels, undefined),
-      ...labels.map((row) => filterButton(row.label ?? WORDS.session.task_none, row.label)),
-    ]);
+    // "" stands for every task, "none" for no task, "label:…" for a label.
+    const keyOf = (value) => (value === undefined ? "" : value === null ? "none" : `label:${value}`);
+    const filterSelect = el(
+      "select",
+      { class: "select", role: "label-filter", id: "log-filter" },
+      [el("option", { value: "", text: W.all_labels }), ...labels.map((row) => el("option", { value: keyOf(row.label ?? null), text: row.label ?? WORDS.session.task_none }))],
+    );
+    filterSelect.value = keyOf(filter);
+    filterSelect.addEventListener("change", () => {
+      const key = filterSelect.value;
+      filter = key === "" ? undefined : key === "none" ? null : key.slice(6);
+      render();
+      holder.querySelector('[data-role="label-filter"]')?.focus();
+    });
+    const filters = el("div", { class: "field log-filters" }, [el("label", { class: "field-label", for: "log-filter", text: W.columns.task }), filterSelect]);
     const entries = rows(list.sessions, week, filter, m);
-    const entryTable = el("table", { class: "table", role: "entry-table" }, [
+    const entryBody = el("tbody", {});
+    const entryTable = el("table", { class: "table table-fixed log-entry-table", role: "entry-table" }, [
       el("thead", {}, [
         el("tr", {}, [
           el("th", { scope: "col", text: W.columns.when }),
@@ -213,9 +238,27 @@ export function createLog(app, frame) {
           el("th", { scope: "col", class: "num", text: WORDS.states.calm }),
         ]),
       ]),
-      el(
-        "tbody",
-        {},
+      entryBody,
+    ]);
+    // What a session file says there is to know is said in one line under the table, for the
+    // session whose "Note" was pressed; pressing it again takes the line away.
+    const noteLine = el("p", { class: "field-note cut log-note", role: "entry-note-words", "aria-live": "polite" });
+    let noteOf = null;
+    const noteButtons = [];
+    const noteButton = (row) => {
+      const key = `${row.id} ${row.started_unix}`;
+      const b = el("button", { type: "button", class: "tag tag-button log-tag", role: "entry-note", text: W.note, "aria-expanded": "false" });
+      b.addEventListener("click", () => {
+        noteOf = noteOf === key ? null : key;
+        for (const other of noteButtons) other.setAttribute("aria-expanded", String(other === b && noteOf === key));
+        noteLine.textContent = noteOf === key ? say(W.note_of, { when: say(WORDS.start.session_line, { day: dayWords(row.started_unix), time: time(row.started_unix) }), note: row.note }) : "";
+        noteLine.title = noteLine.textContent;
+      });
+      noteButtons.push(b);
+      return b;
+    };
+    const entryPager = createPager({ role: "entry-rows", perPage: ENTRIES_SHOWN, render: (shown) => entryBody.replaceChildren(...shown) });
+    entryPager.set(
         entries.map((row) => {
           const open = el("button", {
             type: "button",
@@ -228,8 +271,13 @@ export function createLog(app, frame) {
           open.dataset.id = row.id;
           const tr = el("tr", { role: "entry-row" }, [
             el("td", {}, [open]),
-            el("td", {}, [el("span", { text: WORDS.kinds[row.kind] ?? "" }), row.unfinished ? el("span", { class: "tag log-tag", role: "entry-unfinished", text: W.unfinished }) : null]),
-            el("td", { class: "label-cell", role: "entry-label", text: row.label ?? WORDS.session.task_none }),
+            el("td", { class: "log-kind-cell" }, [
+              el("span", { text: WORDS.kinds[row.kind] ?? "" }),
+              row.unfinished ? el("span", { class: "tag log-tag", role: "entry-unfinished", text: W.unfinished }) : null,
+              row.unrecorded_parts > 0 ? el("span", { class: "tag log-tag", role: "entry-part-missing", title: say(W.part_missing_title, { n: row.unrecorded_parts }), text: W.part_missing }) : null,
+              row.note ? noteButton(row) : null,
+            ]),
+            el("td", { class: "label-cell cut", role: "entry-label", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
             el("td", { class: "num", text: span(row.seconds) }),
             el("td", { class: "num", text: row.kind === "record_only" ? WORDS.format.none : span(row.focused) }),
             el("td", { class: "num", text: row.kind === "record_only" ? WORDS.format.none : span(row.calm) }),
@@ -239,32 +287,24 @@ export function createLog(app, frame) {
           tr.dataset.id = row.id;
           return tr;
         }),
-      ),
-    ]);
-
-    content.replaceChildren(
-      group(W.by_day, [el("div", { class: "log-days" }, [barsBox, dayTable])], { role: "log-by-day" }),
-      group(W.by_label, [labelTable], { role: "log-by-label" }),
-      group(W.entries, [filters, entryTable], { role: "log-entries" }),
     );
+    dayPanel.replaceChildren(el("div", { class: "log-days" }, [barsBox, dayTable]));
+    taskPanel.replaceChildren(labelTable, labelPager.element);
+    entriesPanel.replaceChildren(filters, entryTable, el("div", { class: "log-foot" }, [entryPager.element, noteLine]));
   }
 
+  const skippedList = el("ul", { class: "log-skipped", role: "skipped-list" });
+  const skippedPager = createPager({
+    role: "skipped",
+    perPage: 7,
+    render: (shown) =>
+      skippedList.replaceChildren(
+        ...shown.map((s) => el("li", { role: "skipped-folder" }, [el("span", { class: "log-skipped-folder cut", title: s.folder, text: s.folder }), el("span", { class: "field-note cut", title: s.reason, text: s.reason })])),
+      ),
+  });
+  skippedPanel.replaceChildren(el("p", { class: "group-note", text: W.skipped_note }), skippedList, skippedPager.element);
   function renderSkipped() {
-    skipped.replaceChildren(
-      ...(list.skipped.length
-        ? [group(
-            W.skipped,
-            [
-              el(
-                "ul",
-                { class: "log-skipped", role: "skipped-list" },
-                list.skipped.map((s) => el("li", { role: "skipped-folder" }, [el("span", { class: "log-skipped-folder", text: s.folder }), el("span", { class: "field-note", text: s.reason })])),
-              ),
-            ],
-            { role: "log-skipped" },
-          )]
-        : []),
-    );
+    skippedPager.set(list.skipped);
   }
 
   /** Show `next` (`{ sessions, skipped }`), at the week of its newest session. */

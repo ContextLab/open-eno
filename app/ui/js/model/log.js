@@ -76,5 +76,8 @@ export function rows(entries, week, label = undefined, measure = "app") {
       focused: stretch.state[measure].focused,
       calm: stretch.state[measure].calm,
       unfinished: !entry.finished,
+      // What the session file says there is to know, and what went wrong while saving.
+      note: [entry.note, entry.save_error].filter(Boolean).join(" ") || null,
+      unrecorded_parts: entry.unrecorded_parts ?? 0,
     }));
 }

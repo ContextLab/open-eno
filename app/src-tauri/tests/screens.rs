@@ -57,6 +57,9 @@ fn scenario() -> &'static PathBuf {
                 "demo_late20": source(&[&made.demo_late], 20.0, 0.0, late),
                 "desk20": source(&[&made.desk], 20.0, 0.0, demo + 7200.0),
                 "demo_parts20": source(&[&made.demo_first, &made.demo_second], 20.0, 30.0, demo + 14_400.0),
+                "demo4": source(&[&made.demo], 4.0, 0.0, demo + 18_000.0),
+                // 300 s between the parts: longer than a baseline is kept for.
+                "demo_gap20": source(&[&made.demo_first, &made.demo_second], 20.0, 300.0, demo + 21_600.0),
             },
         });
         let file = dir.join("scenario.json");
@@ -278,6 +281,43 @@ fn every_screen_is_reached_and_used_by_keyboard() {
             serde_json::json!([]),
             "{screen}"
         );
+    } // Every tab of every screen and dialog is reached with the arrow keys, and what it shows
+      // is held to the same limits.
+    assert_eq!(
+        s["tabs_the_arrow_keys_did_not_reach"],
+        serde_json::json!([]),
+        "{s:#}"
+    );
+    let reached: Vec<&str> = s["tabs_reached_by_keyboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for tab in [
+        "settings: settings-view-tab-signal",
+        "settings: settings-view-tab-saving",
+        "session: session-view-tab-trace",
+        "sound: sound-group-tab-melody",
+        "sound: sound-group-tab-following",
+        "summary: summary-view-tab-trace",
+        "summary: summary-view-tab-tasks",
+        "summary: summary-view-tab-brain",
+        "network: network-view-tab-links",
+        "network: network-view-tab-tasks",
+        "network: network-view-tab-average",
+        "log: log-view-tab-tasks",
+        "log: log-view-tab-sessions",
+        "log: log-view-tab-labels",
+    ] {
+        assert!(reached.contains(&tab), "{tab} not in {reached:?}");
+    }
+    for (name, audit) in s["audits"].as_object().unwrap() {
+        assert_eq!(
+            audit["contrast"]["below_limits"],
+            serde_json::json!([]),
+            "{name}"
+        );
     }
 }
 
@@ -333,6 +373,8 @@ fn the_fit_screen_shows_each_contact_as_the_backend_reports_it() {
     assert!(r["desk"]["off_contacts"].as_u64().unwrap() >= 1);
     assert_eq!(r["desk"]["advice_names_the_worst_sensor"], true);
     assert_eq!(r["desk"]["off_warning_shown"], true);
+    assert_eq!(r["desk"]["says_the_sides_are_not_confirmed"], true, "{r:#}");
+    assert_eq!(r["demo"]["says_the_sides_are_not_confirmed"], true, "{r:#}");
     assert_eq!(r["desk"]["start_button_enabled"], true);
     // The demo recording: the cards equal what the backend's contact events say.
     assert_eq!(r["demo"]["cards_equal_last_contact_event"], true);
@@ -795,6 +837,83 @@ fn a_window_shown_again_is_right_within_a_second() {
     );
 }
 
+/// A run of its own: a page that missed events, a page loaded during a session, and a
+/// session that began a new baseline.
+fn resync() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        run_app_with(
+            "screens-resync",
+            &[("OPEN_ENO_APP_SELFTEST_CHECKS", "resync")],
+        )
+    })
+}
+
+#[test]
+fn a_page_held_back_shows_the_backends_clock_and_time_in_state() {
+    // demo at 4 x, not saved; the page gets no events from second 70 for 60 s of the session
+    let r = &resync().result("held_back")["info"];
+    println!(
+        "held from second {}; the page had second {} and {} lines; the backend was at {}",
+        r["held_from_second"],
+        r["page_had_second_while_held"],
+        r["lines_the_page_had_while_held"],
+        r["backend_second_at_release"]
+    );
+    assert!(
+        r["backend_second_at_release"].as_u64().unwrap()
+            >= r["page_had_second_while_held"].as_u64().unwrap() + 50,
+        "the page was not held back: {r:#}"
+    );
+    assert_eq!(r["screen_equals_backend_at_release"], true, "{r:#}");
+    assert_eq!(r["page_misses_lines"], true, "{r:#}");
+    assert_eq!(r["screen_equals_backend_twenty_seconds_on"], true, "{r:#}");
+    assert_eq!(r["missed_sentence_names_the_gap"], true);
+}
+
+#[test]
+fn a_long_gap_starts_a_new_baseline_and_the_screen_says_so() {
+    // demo cut in two, 300 s apart
+    let r = &resync().result("new_baseline")["info"];
+    assert_eq!(r["new_part_begins_after_the_gap"], true, "{r:#}");
+    assert_eq!(r["phase_is_baseline_again"], true, "{r:#}");
+    assert_eq!(
+        r["says_a_new_baseline_with_its_own_progress"], true,
+        "{r:#}"
+    );
+    assert_eq!(r["progress_is_within_the_setting"], true);
+    assert_eq!(r["no_held_back_sentence"], true, "{r:#}");
+    assert_eq!(r["agrees_with_backend"]["equal"], true, "{r:#}");
+    assert_eq!(r["closed_no_sooner_than_its_setting"], true, "{r:#}");
+    assert_eq!(r["closed_words_right"], true, "{r:#}");
+}
+
+#[test]
+fn a_page_loaded_during_a_session_shows_it_and_can_end_it() {
+    let r = &resync().result("loaded_during_a_session")["info"];
+    assert_eq!(r["session_known"], true, "{r:#}");
+    assert_eq!(r["shows_the_session"], true, "{r:#}");
+    assert_eq!(r["screen_equals_backend_after_loading"], true, "{r:#}");
+    assert_eq!(r["lines_read_back_from_the_saved_session"], true);
+    assert_eq!(r["ended_and_summary_shown"], true);
+}
+
+#[test]
+fn the_log_marks_a_part_with_no_recording_and_shows_the_note() {
+    // demo cut in two; the folder of the second part cannot be made
+    let r = &resync().result("log_notes")["info"];
+    assert_eq!(r["backend_says_one_part_has_no_recording"], true, "{r:#}");
+    assert_eq!(r["backend_has_a_sentence"], true, "{r:#}");
+    assert!(r["rows_of_the_session"].as_u64().unwrap() >= 1, "{r:#}");
+    assert_eq!(r["every_row_marks_the_part"], true, "{r:#}");
+    assert_eq!(r["note_button"], true, "{r:#}");
+    assert_eq!(
+        r["note_words_end_with_the_backends_sentence"], true,
+        "{r:#}"
+    );
+    assert_eq!(r["note_expanded"], true);
+}
+
 #[test]
 fn a_lost_link_pauses_the_screen_and_the_session_goes_on() {
     let r = &front().result("lost_link")["info"];
@@ -976,6 +1095,47 @@ fn the_readmes_and_guide_show_the_committed_pictures() {
     assert!(readme.contains("These are numbers computed from four sensors. They are not a measurement of how calm or focused you were."));
 }
 
+/// The run that draws the brain alone, as the brain view draws it and as a solid shape.
+fn surface() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        run_app_with(
+            "screens-surface",
+            &[("OPEN_ENO_APP_SELFTEST_CHECKS", "surface")],
+        )
+    })
+}
+
+#[test]
+fn the_brain_view_shows_only_the_nearest_part_of_the_surface() {
+    // The brain is see-through. Where a part of the surface behind the nearest one is
+    // blended in too, the cortex shows patches of another shade: at no more than 1 point
+    // in 200 inside the outline may the picture differ from one layer over the ground.
+    let r = &surface().result("brain_surface")["info"];
+    if no_webgl_expected() {
+        assert_eq!(r["webgl_available"], false);
+        assert_eq!(r["no_3d_sentence_shown"], true);
+        return;
+    }
+    assert_eq!(r["webgl_available"], true);
+    for view in ["default", "front", "side", "top", "back"] {
+        let v = &r["views"][view];
+        println!(
+            "{view}: {} of {} points with more than one layer (worst difference {})",
+            v["points_with_more_than_one_layer"], v["points_inside_the_outline"], v["worst"]
+        );
+    }
+    for view in ["default", "front", "side", "top", "back"] {
+        let v = &r["views"][view];
+        assert!(
+            v["points_inside_the_outline"].as_u64().unwrap() > 50_000,
+            "{view}: {v}"
+        );
+        assert!(v["share"].as_f64().unwrap() <= 0.005, "{view}: {v}");
+    }
+    assert_eq!(r["pictures"].as_array().unwrap().len(), 5);
+}
+
 /// The run that looks at every screen and dialog for anything that scrolls or is cut off.
 fn noscroll() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
@@ -995,12 +1155,20 @@ fn nothing_scrolls_and_every_control_is_inside_the_window() {
         r["states"], r["found"]["ellipsis"]
     );
     assert_eq!(r["stages_that_stopped"], serde_json::json!({}));
-    assert!(r["states"].as_u64().unwrap() >= 80, "{}", r["states"]);
+    assert!(r["states"].as_u64().unwrap() >= 200, "{}", r["states"]);
     assert_eq!(
         r["found"]["wrong"],
         serde_json::json!({}),
         "{:#}",
         r["found"]["wrong"]
+    );
+    assert_eq!(r["found"]["pictures_not_taken"], serde_json::json!([]));
+    // The buttons of a paged list are reached and pressed with the keyboard.
+    assert_eq!(r["pager_by_keyboard"]["next_reached_by_tab"], true, "{r:#}");
+    assert_eq!(r["pager_by_keyboard"]["space_showed_the_next_page"], true);
+    assert_eq!(
+        r["pager_by_keyboard"]["previous_reached_and_went_back"],
+        true
     );
 }
 

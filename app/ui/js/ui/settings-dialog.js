@@ -4,6 +4,7 @@ import { button, el, freshId, radioGroup, switchRow } from "../dom.js";
 import { lastFolder } from "../format.js";
 import { WORDS } from "../wording.js";
 import { openDialog } from "./dialog.js";
+import { createTabs } from "./tabs.js";
 
 const W = WORDS.settings;
 
@@ -13,9 +14,15 @@ export function whatIsThis(text, role) {
   const words = el("p", { class: "explain", id, role: `${role}-words`, text });
   words.hidden = true;
   const link = el("button", { type: "button", class: "link-button", role, text: WORDS.what_is_this, "aria-expanded": "false", "aria-controls": id });
+  // The explanation opens over what is under it, so nothing moves; one is open at a time.
   link.addEventListener("click", () => {
-    words.hidden = !words.hidden;
-    link.setAttribute("aria-expanded", String(!words.hidden));
+    const open = words.hidden;
+    for (const other of document.querySelectorAll(".explain:not([hidden])")) {
+      other.hidden = true;
+      document.querySelector(`[aria-controls="${other.id}"]`)?.setAttribute("aria-expanded", "false");
+    }
+    words.hidden = !open;
+    link.setAttribute("aria-expanded", String(open));
   });
   return { link, words };
 }
@@ -52,8 +59,8 @@ export function createSettingsDialog(app, { onClose } = {}) {
   // Under each card, its explanation behind a small link.
   measure.group.append(
     el("div", { class: "settings-explains" }, [
-      el("div", {}, [explainApp.link, explainApp.words]),
-      el("div", {}, [explainOwn.link, explainOwn.words]),
+      el("div", { class: "explain-holder" }, [explainApp.link, explainApp.words]),
+      el("div", { class: "explain-holder" }, [explainOwn.link, explainOwn.words]),
     ]),
   );
 
@@ -101,17 +108,21 @@ export function createSettingsDialog(app, { onClose } = {}) {
     ]),
   ]);
 
-  dialog.body.append(
-    measure.group,
-    el("p", { class: "field-note", text: W.measure_note }),
-    el("div", { class: "settings-row" }, [
-      mains.group,
-      el("div", { class: "field" }, [el("label", { for: baselineId, text: W.baseline }), baseline, baselineNote]),
-    ]),
-    save.row,
-    folder,
-    status,
-  );
+  // One section shows at a time, so the dialog is as high as its longest section and no more.
+  const tabs = createTabs({
+    role: "settings-view",
+    label: W.heading,
+    tabs: [
+      { id: "measure", text: W.tabs.measure, content: [measure.group, el("p", { class: "field-note", text: W.measure_note })] },
+      {
+        id: "signal",
+        text: W.tabs.signal,
+        content: el("div", { class: "settings-row" }, [mains.group, el("div", { class: "field" }, [el("label", { for: baselineId, text: W.baseline }), baseline, baselineNote])]),
+      },
+      { id: "saving", text: W.tabs.saving, content: [save.row, folder] },
+    ],
+  });
+  dialog.body.append(tabs.element, status);
 
   function show() {
     const s = settings();
@@ -121,6 +132,7 @@ export function createSettingsDialog(app, { onClose } = {}) {
     save.set({ checked: Boolean(s.save_sessions) });
     // Only the last name of the folder is shown, never where it is.
     folderName.textContent = s.sessions_dir ? lastFolder(s.sessions_dir) : W.folder_default;
+    folderName.title = folderName.textContent;
   }
   stop = app.subscribe((topic) => {
     if (topic === "settings") show();

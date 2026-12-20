@@ -93,7 +93,7 @@ export function createBrainPanel(container, { live = false, app = null, still = 
   ]);
 
   const root = el("div", { class: "brain-panel", role: "brain-panel" }, [
-    el("div", { class: "brain-main" }, [viewBox, el("div", { class: "brain-controls" }, [bandChoice.group, linksSwitch.row])]),
+    el("div", { class: "brain-main" }, [viewBox, el("div", { class: "brain-controls" }, [bandChoice.group, linksSwitch.row]), captions]),
     el("div", { class: "brain-side" }, [
       el("section", { class: "brain-group" }, [
         el("h3", { class: "brain-heading", text: W.areas }),
@@ -104,7 +104,6 @@ export function createBrainPanel(container, { live = false, app = null, still = 
       ]),
       el("section", { class: "brain-group" }, [el("h3", { class: "brain-heading", text: W.links }), linksWait, linksList]),
     ]),
-    captions,
   ]);
   container.append(root);
 

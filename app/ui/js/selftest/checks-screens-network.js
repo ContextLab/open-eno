@@ -6,7 +6,7 @@ import { heldLinks } from "../model/links-hold.js";
 import { linkValue } from "../ui/brain-panel.js";
 import { say, WORDS } from "../wording.js";
 import { contrastAudit } from "./audit.js";
-import { all, app, click, el, has, press, size, snap, text, until } from "./drive.js";
+import { all, app, click, el, has, press, size, snap, text, until, everyPage } from "./drive.js";
 import { invoke, register, sleep } from "./run.js";
 
 const W = WORDS.network;
@@ -141,7 +141,7 @@ register(
       const select = el("pair-select");
       select.value = String(pair);
       select.dispatchEvent(new Event("change", { bubbles: true }));
-      const rows = [...all("by-task-table")[0].querySelectorAll("tbody tr")];
+      const rows = everyPage("by-task", () => all("by-task-table")[0].querySelectorAll("tbody tr"));
       focus.tasks.forEach((stretch, i) => {
         let sum = 0;
         let n = 0;
@@ -182,12 +182,12 @@ register(
     info.strongest_equal_held = same(info.strongest, wantedOrder) && wantedOrder.length > 0;
 
     // The session's average beside it.
-    click("compare-average");
+    el("network-view-tab-average").click();
     await sleep(60);
-    info.average_shown = !el("average").hidden && text("average-link-0") !== "";
+    info.average_shown = el("average").getClientRects().length > 0 && getComputedStyle(el("average")).visibility === "visible" && text("average-link-0") !== "";
     info.contrast = contrastAudit();
     info.pictures.push((await snap("network_1440"), "network_1440"));
-    click("compare-average");
+    el("network-view-tab-brain").click();
 
     // Play: from second 250 to the end.
     scrub(250);
@@ -214,18 +214,16 @@ register(
 
     scrub(130);
     await size(1024, 700);
-    window.scrollTo(0, 0);
     await sleep(500);
     info.pictures.push((await snap("network_1024"), "network_1024"));
-    window.scrollTo(0, document.documentElement.scrollHeight);
+    el("network-view-tab-links").click();
     await sleep(300);
     info.pictures.push((await snap("network_1024_2"), "network_1024_2"));
-    window.scrollTo(0, 0);
     await size(1440, 900);
-    window.scrollTo(0, document.documentElement.scrollHeight);
+    el("network-view-tab-tasks").click();
     await sleep(300);
     info.pictures.push((await snap("network_1440_2"), "network_1440_2"));
-    window.scrollTo(0, 0);
+    el("network-view-tab-brain").click();
 
     // Back goes to the session's Summary.
     click("network-back");

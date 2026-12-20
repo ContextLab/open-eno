@@ -47,8 +47,7 @@ export function createAreasView(container, meshes, areas, opts = {}) {
   }
   const head = createHead(stage, meshes, { strength: 0.55 });
   const brain = createBrain(stage, meshes);
-  brain.mesh.material.transparent = true;
-  brain.mesh.material.opacity = BRAIN_OPACITY;
+  brain.setLook(BRAIN_OPACITY);
   const weights = bytesOf(areas.shade);
 
   // Nodes: one ball for each area, in front of everything so that its colour is the ramp's.
@@ -132,6 +131,7 @@ export function createAreasView(container, meshes, areas, opts = {}) {
   holder.innerHTML = `<svg class="areas-leads" aria-hidden="true">${list.map(() => "<line></line>").join("")}</svg>`;
   const leads = holder.firstElementChild;
   const leadLines = [...leads.querySelectorAll("line")];
+  const halves = [];
   container.insertBefore(leads, labels);
   const BRAIN_MIDDLE = [0, -20, 18];
   stage.onAfterRender(() => {
@@ -165,7 +165,14 @@ export function createAreasView(container, meshes, areas, opts = {}) {
     }
     for (const p of placed) {
       const label = names[p.i];
-      const x = Math.max(8, Math.min(width - 8, p.x));
+      // A name stays whole inside the view: its middle keeps half its own width from the
+      // edges. The width is measured once (the words do not change).
+      if (!halves[p.i]) halves[p.i] = label.offsetWidth / 2;
+      const half = halves[p.i] || 40;
+      // A name at a side begins (or ends) at its place; one over the head is centred on it.
+      const before = (p.side < 0 ? 2 * half : p.side > 0 ? 0 : half) + 4;
+      const after = (p.side > 0 ? 2 * half : p.side < 0 ? 0 : half) + 4;
+      const x = Math.max(before, Math.min(width - after, p.x));
       const y = Math.max(14, Math.min(height - 14, p.y));
       label.style.left = `${x}px`;
       label.style.top = `${y}px`;
@@ -318,7 +325,10 @@ export function createAreasView(container, meshes, areas, opts = {}) {
       }
       return { points, outside, bends };
     },
-    /** For the checks: draw everything (`all`), only the links, or only the brain as a solid shape. */
+    /**
+     * For the checks: draw everything (`all`), only the links, only the brain as a solid shape
+     * (`brain`), or only the brain as the view draws it (`surface`).
+     */
     show(next) {
       what = next;
       const all = what === "all";
@@ -326,10 +336,7 @@ export function createAreasView(container, meshes, areas, opts = {}) {
       leads.style.display = all ? "" : "none";
       labels.hidden = !all;
       for (const node of nodes) node.ball.visible = all;
-      brain.mesh.visible = what !== "links";
-      brain.mesh.material.transparent = what !== "brain";
-      brain.mesh.material.opacity = what === "brain" ? 1 : BRAIN_OPACITY;
-      brain.mesh.material.needsUpdate = true;
+      brain.setLook(what === "brain" ? 1 : BRAIN_OPACITY, what !== "links");
       apply(null);
       stage.invalidate();
     },

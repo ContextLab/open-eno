@@ -2,7 +2,7 @@
 // session's seconds; the brain panel shows the line of that second with the links held as
 // they were during the session; a strip shows every link window as it was computed; a table
 // gives one pair's mean in each task.
-import { button, el, group, switchRow } from "../dom.js";
+import { button, el, group } from "../dom.js";
 import { percent } from "../format.js";
 import { AREA_ORDER } from "../model/areas.js";
 import { linkWindows, meanByStretch, sessionMean } from "../model/links-by-task.js";
@@ -11,6 +11,8 @@ import { stretchAt } from "../model/tally.js";
 import { LINK_PAIRS } from "../scene3d/links.js";
 import { createBrainPanel, linkValue } from "../ui/brain-panel.js";
 import { createLinksStrip } from "../ui/links-strip.js";
+import { createPager } from "../ui/pager.js";
+import { createTabs } from "../ui/tabs.js";
 import { WORDS, areaName, say } from "../wording.js";
 
 const W = WORDS.network;
@@ -33,18 +35,16 @@ function build(app, frame, data, params) {
   let timer = null;
   let pair = 0;
 
-  const back = button(W.back, { role: "network-back", onclick: () => app.go("summary", params.from ?? (data.id ? { id: data.id } : { live: true })) });
-  frame.nav.replaceChildren(back);
+  frame.standardNav(app, { back: { role: "network-back", go: () => app.go("summary", params.from ?? (data.id ? { id: data.id } : { live: true })) } });
 
   // The scrubber.
   const range = el("input", { type: "range", class: "slider network-range", role: "scrubber", min: "1", max: String(Math.max(1, last)), step: "1", value: String(t), "aria-label": W.position });
   const words = el("p", { class: "network-position figure", role: "position-words", "aria-live": "off" });
   const still = () => Boolean(app.state.still);
   const play = button(still() ? W.step : W.play, { role: "network-play", kind: "primary" });
-  const compare = switchRow(W.compare, { role: "compare-average", checked: false, onchange: () => showAverage() });
   const desk = el("section", { class: "desk network-desk" }, [
     el("div", { class: "network-scrub" }, [el("div", { class: "network-scrub-head" }, [el("h2", { class: "group-heading", text: W.position }), words]), range]),
-    el("div", { class: "network-actions" }, [play, compare.row]),
+    play,
   ]);
 
   const panelBox = el("div", { class: "network-brain" });
@@ -52,10 +52,7 @@ function build(app, frame, data, params) {
 
   // The session's average, beside the scrubbed values.
   const average = el("section", { class: "network-average", role: "average" });
-  average.hidden = true;
   function showAverage() {
-    average.hidden = !compare.input.checked;
-    if (average.hidden) return;
     const mean = sessionMean(lines, brain.band());
     const areaRows = AREA_ORDER.map((id, i) =>
       el("li", { class: "brain-row" }, [el("span", { class: "brain-name", text: areaName(id) }), el("span", { class: "brain-value figure", role: `average-area-${id}`, text: mean.shares ? percent(mean.shares[i]) : "" })]),
@@ -67,7 +64,7 @@ function build(app, frame, data, params) {
       ]),
     );
     average.replaceChildren(
-      el("h2", { class: "group-heading", text: W.average }),
+      el("p", { class: "group-note", text: W.average_note }),
       el("div", { class: "network-average-lists" }, [
         el("div", {}, [el("h3", { class: "brain-heading", text: WORDS.brain.areas }), el("ul", { class: "brain-list" }, areaRows)]),
         el("div", {}, [el("h3", { class: "brain-heading", text: WORDS.brain.links }), mean.links ? el("ul", { class: "brain-list" }, linkRows) : el("p", { class: "field-note", text: W.no_links })]),
@@ -93,7 +90,7 @@ function build(app, frame, data, params) {
   function showByTask() {
     const rows = meanByStretch(windows, stretches, brain.band(), pair).map((row, i) => {
       const tr = el("tr", { role: `by-task-row-${i}` }, [
-        el("td", { class: "label-cell", text: row.label ?? WORDS.session.task_none }),
+        el("td", { class: "label-cell cut", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
         el("td", { class: "num", role: "by-task-mean", text: row.mean === null ? WORDS.format.none : linkValue(row.mean) }),
         el("td", { class: "num", role: "by-task-windows", text: String(row.windows) }),
       ]);
@@ -101,39 +98,50 @@ function build(app, frame, data, params) {
       tr.dataset.windows = String(row.windows);
       return tr;
     });
-    byTaskBody.replaceChildren(...rows);
+    byTaskPager.set(rows);
   }
-  let below = null;
+  const byTaskPager = createPager({ role: "by-task", perPage: 8, render: (shown) => byTaskBody.replaceChildren(...shown) });
+  // One part shows at a time under the position: the brain view, the links over the
+  // session, the mean of a link by task, and the session's average.
+  const parts = [{ id: "brain", text: WORDS.brain.heading, content: panelBox }];
   if (hasLinks) {
     const stripBox = el("div", {});
     strip = createLinksStrip(stripBox, { onPick: (second) => move(second) });
     strip.set(windows, stretches, last, brain.band());
     const C = W.by_task_columns;
-    below = el("div", { class: "network-below" }, [
-      group(W.strip, [stripBox], { role: "network-strip", note: W.strip_note }),
-      el("div", { class: "network-columns" }, [
-        group(W.strongest, [strongestNone, strongest], { role: "network-strongest" }),
-        group(
-          W.by_task,
-          [
-            el("div", { class: "field network-pair" }, [el("label", { class: "field-label", for: "network-pair", text: W.pair }), pairSelect]),
-            el("table", { class: "table", role: "by-task-table" }, [
-              el("thead", {}, [el("tr", {}, [el("th", { scope: "col", text: C.label }), el("th", { scope: "col", class: "num", text: C.mean }), el("th", { scope: "col", class: "num", text: C.windows })])]),
-              byTaskBody,
-            ]),
-          ],
-          { role: "network-by-task" },
-        ),
-      ]),
-    ]);
+    parts.push(
+      {
+        id: "links",
+        text: W.strip,
+        content: el("div", { class: "network-links" }, [
+          el("section", { role: "network-strip" }, [el("p", { class: "group-note", text: W.strip_note }), stripBox]),
+          group(W.strongest, [strongestNone, strongest], { role: "network-strongest" }),
+        ]),
+      },
+      {
+        id: "tasks",
+        text: W.by_task,
+        content: el("section", { class: "paged network-by-task", role: "network-by-task" }, [
+          el("div", { class: "field network-pair" }, [el("label", { class: "field-label", for: "network-pair", text: W.pair }), pairSelect]),
+          el("table", { class: "table table-fixed", role: "by-task-table" }, [
+            el("thead", {}, [el("tr", {}, [el("th", { scope: "col", text: C.label }), el("th", { scope: "col", class: "num", text: C.mean }), el("th", { scope: "col", class: "num", text: C.windows })])]),
+            byTaskBody,
+          ]),
+          byTaskPager.element,
+        ]),
+      },
+    );
   } else {
-    below = el("p", { class: "network-none", role: "no-links", text: W.no_links });
+    parts.push({ id: "links", text: W.strip, content: el("p", { class: "network-none", role: "no-links", text: W.no_links }) });
   }
+  parts.push({ id: "average", text: W.average, content: average });
+  const tabs = createTabs({ role: "network-view", label: W.heading, tabs: parts });
 
   function show() {
     range.value = String(t);
     const text = positionWords(t, stretches);
     words.textContent = text;
+    words.title = text;
     range.setAttribute("aria-valuetext", text);
     brain.setLines(lines, t);
     strip?.setMark(t);
@@ -202,12 +210,13 @@ function build(app, frame, data, params) {
     }
   });
 
-  frame.body.replaceChildren(desk, el("div", { class: "network-main" }, [panelBox, average]), below);
+  frame.body.replaceChildren(el("div", { class: "network" }, [desk, tabs.element]));
   showByTask();
   show();
 
   return {
     data,
+    tabs,
     brain,
     strip,
     second: () => t,
@@ -228,7 +237,7 @@ export function createNetwork(app, frame, params = {}) {
   frame.body.classList.add("screen-network");
   const loading = el("p", { class: "field-note", role: "network-loading", text: WORDS.summary.loading });
   frame.body.replaceChildren(loading);
-  frame.nav.replaceChildren(button(W.back, { role: "network-back", onclick: () => app.go(params.id || params.live ? "summary" : "start", params.from ?? params) }));
+  frame.standardNav(app, { back: { role: "network-back", go: () => app.go(params.id || params.live ? "summary" : "start", params.from ?? params) } });
   let built = null;
   let disposed = false;
   const ready = (async () => {

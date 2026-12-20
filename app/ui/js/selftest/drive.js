@@ -30,6 +30,25 @@ export function click(role, root = document) {
   return node;
 }
 
+/**
+ * What `read()` gives on every page of the list paged by `pager` (its role), first page to
+ * last, by pressing its own buttons; the list is left on its first page. With one page, or
+ * no pager, it is `read()` once.
+ */
+export function everyPage(pager, read) {
+  const prev = document.querySelector(`[data-role="${pager}-prev"]`);
+  const next = document.querySelector(`[data-role="${pager}-next"]`);
+  if (!prev || !next || next.parentElement.hidden) return [...read()];
+  while (!prev.disabled) prev.click();
+  const out = [...read()];
+  while (!next.disabled) {
+    next.click();
+    out.push(...read());
+  }
+  while (!prev.disabled) prev.click();
+  return out;
+}
+
 /** Have the backend press a real key in the app's window; with `role`, on that element. */
 export async function press(key, role, count = 1) {
   if (role) el(role).focus();
@@ -72,7 +91,7 @@ export const settle = () =>
   Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), sleep(500)]);
 
 /** A picture of the visible web view saved as `<name>.png`; `region` is an element. */
-export async function snap(name, region) {
+export async function snap(name, region, { viewport = false } = {}) {
   await settle();
   await sleep(120);
   let part = null;
@@ -80,7 +99,8 @@ export async function snap(name, region) {
     const box = region.getBoundingClientRect();
     part = [box.left / innerWidth, box.top / innerHeight, box.width / innerWidth, box.height / innerHeight];
   }
-  const answer = await invoke("selftest_snapshot", { name, region: part });
+  // `viewport`: a picture of what the page lays out in and no more.
+  const answer = await invoke("selftest_snapshot", { name, region: part, viewport: viewport ? [innerWidth, innerHeight] : null });
   return { ...answer, device_pixel_ratio: devicePixelRatio };
 }
 
@@ -88,6 +108,23 @@ export async function snap(name, region) {
 export async function size(width, height) {
   await invoke("selftest_resize", { width, height });
   await until(() => innerWidth === width && innerHeight === height, 3000, `the size ${width} by ${height}`).catch(() => {});
+  await settle();
+  await sleep(150);
+}
+
+/**
+ * Give the page itself this size: the window is made larger by whatever the system keeps
+ * of it (a title bar took 32 points of the height on one system).
+ */
+export async function viewportSize(width, height) {
+  await invoke("selftest_resize", { width, height });
+  await until(() => innerWidth === width, 3000, `the width ${width}`).catch(() => {});
+  await settle();
+  await sleep(150);
+  if (innerHeight !== height || innerWidth !== width) {
+    await invoke("selftest_resize", { width: width + (width - innerWidth), height: height + (height - innerHeight) });
+    await until(() => innerWidth === width && innerHeight === height, 3000, `a page of ${width} by ${height}`).catch(() => {});
+  }
   await settle();
   await sleep(150);
 }

@@ -1,7 +1,8 @@
 // A run of its own: every screen and every dialog, each tab and each opened "more" of it,
 // in each state of the data this run can make, at the smallest window and at 1440 by 900.
 // Nothing may scroll, nothing may be cut off, and every control lies inside the window.
-import { all, app, click, el, has, openLink, sessionEnded, size, snap, type, until, untilSecond } from "./drive.js";
+import { ENTRIES_SHOWN } from "../screens/log.js";
+import { all, app, click, el, has, openLink, press, sessionEnded, size, snap, tabTo, text, type, until, untilSecond } from "./drive.js";
 import { fits, scope } from "./fits.js";
 import { invoke, register, sleep } from "./run.js";
 import { prepareSession } from "./steps.js";
@@ -17,8 +18,10 @@ const LONG = [
   "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
 ];
 
-const tabsNow = () => [...scope().querySelectorAll('[role="tab"]')].filter((tab) => tab.getClientRects().length);
-const closedNow = () => [...scope().querySelectorAll('button[aria-expanded="false"]')].filter((b) => b.getClientRects().length && !b.disabled);
+// In view: laid out, and not in a tab that is away.
+const seen = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
+const tabsNow = () => [...scope().querySelectorAll('[role="tab"]')].filter(seen);
+const closedNow = () => [...scope().querySelectorAll('button[aria-expanded="false"]')].filter((b) => seen(b) && !b.disabled);
 const label = (node) => (node.dataset.role ?? node.textContent.trim()).slice(0, 30);
 
 /** Measure the state on the screen now under `key`, and take its picture if asked. */
@@ -28,7 +31,11 @@ async function note(found, key, picture) {
   found.states.push(key);
   found.ellipsis += ellipsis;
   if (wrong.length) found.wrong[key] = wrong;
-  if (picture) await snap(`fit_${key.replace(/[^a-z0-9]+/gi, "_")}`).catch(() => {});
+  if (picture) {
+    // A picture's name may have 40 characters: the tab is named by its last word.
+    const file = `fit_${key.replace(/[a-z]+-(view|group)-tab-/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_")}`.slice(0, 40);
+    await snap(file, null, { viewport: true }).catch((error) => found.pictures_not_taken.push(`${file}: ${error.message ?? error}`));
+  }
 }
 
 /** The state on the screen, each of its tabs, and each thing each tab can open, at both sizes. */
@@ -58,7 +65,7 @@ async function sweep(found, name, { pictures = false } = {}) {
         await sleep(60);
       }
       // Every page of every paged list of this tab.
-      for (const next of [...scope().querySelectorAll('[data-role$="-later"], [data-role$="-next"]')]) {
+      for (const next of [...scope().querySelectorAll('[data-pager] [data-role$="-next"]')].filter(seen)) {
         let pages = 0;
         while (!next.disabled && next.isConnected && pages < 40) {
           next.click();
@@ -95,7 +102,7 @@ register(
     const a = app();
     await a.ready;
     a.setStill(true);
-    const found = { states: [], wrong: {}, ellipsis: 0 };
+    const found = { states: [], wrong: {}, pictures_not_taken: [], ellipsis: 0 };
     const info = { found, stages_that_stopped: {} };
     // A stage that stops says so and the next one goes on, so that one run shows everything.
     const stage = async (name, fn) => {
@@ -189,13 +196,8 @@ register(
       await sweep(found, "start_with_sessions", { pictures: true });
       await invoke("selftest_broken_folder", { present: true });
       a.go("log");
-      await until(() => has("entry-table") || has("log-entry"), 10000, "the Log");
+      await until(() => has("entry-table"), 10000, "the Log");
       await sweep(found, "log_sessions", { pictures: true });
-      if (has("edit-labels")) {
-        click("edit-labels");
-        await sleep(200);
-        await sweep(found, "log_labels", { pictures: true });
-      }
       await invoke("selftest_broken_folder", { present: false });
       const list = await a.call("list_sessions");
       const many = [];
@@ -207,6 +209,23 @@ register(
       await sleep(300);
       a.currentScreen().show({ sessions: many, skipped: Array.from({ length: 30 }, (_, i) => ({ folder: `folder-${i}-${LONG[0]}`, reason: LONG[1] })) }, {});
       await sweep(found, "log_200", { pictures: true });
+
+      // The buttons of a paged list, with the keyboard alone.
+      await size(1024, 700);
+      el("log-view-tab-sessions").click();
+      await sleep(100);
+      while (!el("entry-rows-prev").disabled) el("entry-rows-prev").click();
+      const out = { count_before: text("entry-rows-count") };
+      out.next_reached_by_tab = await tabTo("entry-rows-next", 150);
+      await press("space");
+      out.count_after = text("entry-rows-count");
+      out.space_showed_the_next_page = out.count_after !== out.count_before && out.count_after.startsWith(`${ENTRIES_SHOWN + 1}–`);
+      out.focus_after_the_last_page = document.activeElement?.dataset?.role ?? null;
+      const back = await tabTo("entry-rows-prev", 150);
+      await press("space");
+      out.count_back = text("entry-rows-count");
+      out.previous_reached_and_went_back = back && out.count_back === out.count_before;
+      info.pager_by_keyboard = out;
     });
 
     a.setStill(null);

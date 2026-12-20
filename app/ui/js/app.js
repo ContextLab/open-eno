@@ -42,7 +42,7 @@ function repairUi(ui) {
   if (typeof out.volume !== "number" || !(out.volume >= 0 && out.volume <= 1)) out.volume = UI_DEFAULTS.volume;
   if (!["theta", "alpha", "beta"].includes(out.band)) out.band = "alpha";
   out.task_labels = (Array.isArray(out.task_labels) ? out.task_labels : [])
-    .filter((label) => typeof label === "string" && label.trim().length > 0 && label.length <= 60)
+    .filter((label) => typeof label === "string" && label.trim().length > 0 && [...label].length <= 60)
     .slice(0, 12);
   out.sound = out.sound !== null && typeof out.sound === "object" ? out.sound : {};
   out.sound_presets = parseSaved(JSON.stringify(Array.isArray(out.sound_presets) ? out.sound_presets : []));
@@ -143,10 +143,30 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
 
   const saveUi = (patch) => saveSettings({ ui: { ...state.ui, ...patch } });
 
+  /**
+   * A choice that changes many times a second while a slider is dragged: shown and used at
+   * once, and stored once, a little after the last change.
+   */
+  let storeSoon = 0;
+  function keepUi(patch) {
+    if (!state.settings) return;
+    state.settings = { ...state.settings, ui: { ...state.ui, ...patch } };
+    state.ui = repairUi(state.settings.ui);
+    notify("settings");
+    clearTimeout(storeSoon);
+    storeSoon = setTimeout(() => {
+      storeSoon = 0;
+      saveSettings({});
+    }, 300);
+  }
+
   /** The sound settings of a session kind: the stored ones, repaired, or the kind's defaults. */
   const soundSettings = (kind) => normalise(state.ui.sound?.[kind] ?? defaultsFor(kind), kind);
 
   // --- the session -----------------------------------------------------------------------
+
+  /** The change of playback speed that was asked for last; a session waits for it. */
+  let speedChange = Promise.resolve();
 
   /** Resolves when the sound of the last session has stopped. */
   let soundStopping = Promise.resolve();
@@ -173,7 +193,13 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
       task: args.task ?? null,
       task_s: 0,
       baseline: { setting_s: started.baseline_s, readings_s: 0, needed: 45, closed_at_s: null },
+      /** The session second at which the open baseline began (after a long gap, not 0). */
+      baseline_from_s: 0,
+      /** The backend's counts by label, and the session second they were counted up to. */
       seconds: null,
+      seconds_at: 0,
+      /** True for a session the page did not start itself: it was running when the page loaded. */
+      joined: false,
       save_error: null,
       note: null,
       ended_by: null,
@@ -196,7 +222,9 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     if (!s || !s.live) return;
     const last = s.lines.length ? s.lines[s.lines.length - 1].second : 0;
     if (!(line.second > last)) return;
-    if (line.second > last + 1 && last > 0) s.missed.push([last + 1, line.second - 1]);
+    // A run of seconds without a line. (A long gap in the signal has no lines either: the
+    // `session` event that follows names its end, and the run is then taken out again.)
+    if (line.second > last + 1 && (last > 0 || s.joined) && line.second - 1 !== s.baseline_from_s) s.missed.push([last + 1, line.second - 1]);
     s.lines.push(line);
     if (line.second > s.second) s.second = line.second;
     if (s.music) sound.onMetrics(line);
@@ -215,7 +243,11 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     s.phase = event.phase;
     s.second = Math.max(s.second, event.second);
     s.baseline = event.baseline;
+    s.baseline_from_s = event.baseline_from_s ?? 0;
+    // The seconds of a long gap were never sent: they are not seconds the page missed.
+    if (s.baseline_from_s > 0) s.missed = s.missed.filter((run) => run[1] !== s.baseline_from_s);
     s.seconds = event.seconds;
+    s.seconds_at = event.second;
     s.save_error = event.save_error ?? null;
     s.note = event.note ?? null;
     s.ended_by = event.ended_by ?? null;
@@ -266,6 +298,9 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
       sound: sounds,
     };
     try {
+      // A change of speed still on its way is let finish: the session plays at the speed
+      // that was chosen.
+      await speedChange.catch(() => {});
       frame.alert("");
       const started = await call("start_session", { args });
       newSession(started, args);
@@ -308,6 +343,10 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
         notify("session");
         go("summary", { live: true });
         return summary;
+      } catch (error) {
+        // The session is still running: its screen offers to end it again.
+        notify("not_ended");
+        throw error;
       } finally {
         ending = null;
       }
@@ -355,18 +394,81 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
   }
 
   /** Play the open recording again at another speed; the choice is kept for the next one. */
-  async function setReplaySpeed(speed) {
-    await saveUi({ replay_speed: speed });
-    if (!state.source || state.session?.live) return state.source;
-    const info = await call("set_replay_speed", { speed });
-    state.source = info;
-    state.contact = null;
-    state.trace = null;
-    notify("source");
-    return info;
+  function setReplaySpeed(speed) {
+    const change = (async () => {
+      await saveUi({ replay_speed: speed });
+      if (!state.source || state.session?.live || starting) return state.source;
+      const info = await call("set_replay_speed", { speed });
+      state.source = info;
+      state.contact = null;
+      state.trace = null;
+      notify("source");
+      return info;
+    })();
+    speedChange = change;
+    return change;
   }
 
   // --- where things stand ----------------------------------------------------------------
+
+  /** The runs of seconds `lines` has no line of, but for the long gaps the backend names. */
+  function missedRuns(lines, s) {
+    const runs = [];
+    let last = 0;
+    for (const line of lines) {
+      if (line.second > last + 1 && line.second - 1 !== s.baseline_from_s) runs.push([last + 1, line.second - 1]);
+      last = line.second;
+    }
+    return runs;
+  }
+
+  /**
+   * Read a saved session's lines back from the disk and put them under the lines that came
+   * meanwhile (the file is some lines behind, and lines go on arriving while it is read).
+   */
+  async function readBack(s) {
+    try {
+      const detail = await backendCall("read_session", { id: s.id });
+      const read = detail.metrics;
+      const upTo = read.length ? read[read.length - 1].second : 0;
+      const newer = s.lines.filter((line) => line.second > upTo);
+      if (read.length + newer.length >= s.lines.length) {
+        s.lines = [...read, ...newer];
+        s.missed = missedRuns(s.lines, s);
+      }
+      return detail;
+    } catch {
+      // What the page has is kept.
+      return null;
+    }
+  }
+
+  /**
+   * Take up a session that is running although this page did not start it (the page was
+   * loaded during it): show it, and let it be ended.
+   */
+  async function join(now) {
+    const started = now.started;
+    newSession(started, { kind: started.kind, planned_s: started.planned_s, task: null });
+    const s = state.session;
+    s.joined = true;
+    s.baseline_from_s = now.session.baseline_from_s ?? 0;
+    if (s.saved) {
+      const detail = await readBack(s);
+      const tasks = detail?.entry?.tasks ?? [];
+      if (tasks.length) s.stretches = tasks.map((task) => ({ label: task.label ?? null, start_s: task.start_s }));
+      if (detail?.markers) s.markers = detail.markers;
+    }
+    if (now.metrics) takeLine(now.metrics);
+    takeSession(now.session);
+    // Sound cannot begin without a press: the session screen offers to bring it back.
+    if (started.with_sound) {
+      s.music = true;
+      sound.start({ kind: s.kind, settings: soundSettings(s.kind), volume: state.ui.volume, muted: state.ui.muted }).catch(() => {});
+    }
+    notify("session");
+    go("session");
+  }
 
   /** Ask the backend where things stand and show that. */
   function refresh() {
@@ -382,28 +484,24 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
         notify("source");
         notify("link");
         notify("contact");
+        if (!state.session?.live && !starting && now.running && now.session && now.started?.id === now.session.id && now.session.phase !== "ended") {
+          await join(now);
+          return;
+        }
         const s = state.session;
         if (s && now.session && now.session.id === s.id) {
           const last = s.lines.length ? s.lines[s.lines.length - 1].second : 0;
           if (s.live && now.session.second > last + 1) {
             // Lines were missed. A saved session's lines are on the disk: read them back.
             // Otherwise the newest line is taken and the gap is said.
-            if (s.saved) {
-              try {
-                const detail = await backendCall("read_session", { id: s.id });
-                if (detail.metrics.length >= s.lines.length) {
-                  s.lines = detail.metrics;
-                  s.missed = [];
-                }
-              } catch {
-                // What the page has is kept.
-              }
-            }
+            if (s.saved) await readBack(s);
             // The newest line is taken either way; what lies between is said as missed. The
             // sound then follows where the signal is now, not what was missed.
             if (now.metrics) takeLine(now.metrics);
           }
-          takeSession(now.session);
+          // While the lines were read, newer events may have come: what was asked before
+          // them is not put over them.
+          if (now.session.second >= s.second || now.session.phase === "ended") takeSession(now.session);
         }
       } catch {
         // The next event or the next time the page shows will bring it.
@@ -506,6 +604,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     setSettings,
     saveSettings,
     saveUi,
+    keepUi,
     soundSettings,
     openRecording,
     setReplaySpeed,
@@ -528,6 +627,10 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
       current?.dispose?.();
       for (const dialog of [...openDialogs]) dialog.close();
       for (const stop of stops) stop();
+      if (storeSoon) {
+        clearTimeout(storeSoon);
+        saveSettings({});
+      }
       sound.stop().catch(() => {});
       frame.dispose();
       listeners.clear();

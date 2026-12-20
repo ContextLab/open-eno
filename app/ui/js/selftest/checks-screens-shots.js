@@ -3,7 +3,7 @@
 // each screen is measured in the smallest window the app allows.
 import { WORDS } from "../wording.js";
 import { textMatching } from "./audit.js";
-import { all, app, click, el, has, openLink, sessionEnded, shown, size, snap, text, until, untilSecond } from "./drive.js";
+import { all, app, click, el, has, openLink, sessionEnded, shown, size, snap, viewportSize, text, until, untilSecond } from "./drive.js";
 import { register, sleep } from "./run.js";
 import { prepareSession } from "./steps.js";
 
@@ -14,7 +14,7 @@ const PATH = /(^|[\s"'(])(\/[\w.-]+){2,}|[A-Za-z]:\\|~\//;
 async function shot(info, name, heading) {
   window.scrollTo(0, 0);
   await sleep(350);
-  const picture = await snap(`shot_${name}`);
+  const picture = await snap(`shot_${name}`, null, { viewport: true });
   info[name] = {
     heading: text("heading"),
     screen_text_present: text("heading") === heading || (app().dialog() !== null && all("dialog-heading").some((h) => h.textContent === heading)),
@@ -65,7 +65,7 @@ async function small(info, screen, more = () => ({})) {
   window.scrollTo(0, 0);
   await sleep(300);
   info.smallest_window[screen] = { ...measure(), ...more() };
-  await size(1440, 900);
+  await viewportSize(1440, 900);
   await sleep(200);
 }
 
@@ -75,7 +75,7 @@ register(
     const a = app();
     await a.ready;
     const info = { device_pixel_ratio: devicePixelRatio, smallest_window: {} };
-    await size(1440, 900);
+    await viewportSize(1440, 900);
     info.window = { inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight], client: [document.documentElement.clientWidth, document.documentElement.clientHeight], visual: [visualViewport.width, visualViewport.height] };
     a.setStill(true);
     await a.saveSettings({ measure: "app", save_sessions: true });

@@ -5,15 +5,34 @@
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.75fr);
   gap: var(--space-5);
-  align-items: start;
+  height: 100%;
+  min-height: 0;
+}
+
+/* The head takes what height is left over the signals. */
+.fit-stage {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  min-width: 0;
+  min-height: 0;
 }
 
 .fit-view {
-  height: clamp(320px, calc(100vh - 360px), 600px);
+  position: relative;
+  min-height: 0;
 }
 
-.dialog .fit-view {
-  height: clamp(280px, calc(100vh - 440px), 480px);
+.fit-sides {
+  margin-top: var(--space-2);
+}
+
+.fit-side {
+  min-width: 0;
+}
+
+/* Over a session the same parts fill a dialog that takes the window. */
+.dialog .fit {
+  height: calc(100vh - 150px);
 }
 
 .fit-view [data-role="fit-reset"] {
@@ -23,7 +42,7 @@
 }
 
 .fit-signals {
-  margin-top: var(--space-4);
+  margin-top: var(--space-3);
 }
 
 .fit-cards {

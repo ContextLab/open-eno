@@ -1,16 +1,23 @@
 // The Summary of one session: of a saved one from its folder (`read_session`), of one that
-// was not saved from what the engine answered when it ended. Every number here is the
-// backend's; the page adds nothing up for a saved session.
+// was not saved from what the engine answered when it ended. The totals, the scores and the
+// table by task are the backend's. From the saved lines the page counts one thing itself:
+// the seconds of the last baseline that had a value (`fromDetail`), and it averages the
+// lines for the brain view.
 import { button, el, group } from "../dom.js";
 import { clock, count, day, share, span, time } from "../format.js";
 import { meanLine } from "../model/session-mean.js";
 import { createBrainPanel } from "../ui/brain-panel.js";
 import { createIndexTrace, taskColours } from "../ui/index-trace.js";
+import { createPager } from "../ui/pager.js";
 import { whatIsThis } from "../ui/settings-dialog.js";
+import { createTabs } from "../ui/tabs.js";
 import { WORDS, say } from "../wording.js";
-import { APP_LEVELS } from "./session.js";
+import { APP_LEVELS, traceLegend } from "./session.js";
 
 const W = WORDS.summary;
+
+/** How many tasks the table shows at a time. */
+export const TASKS_SHOWN = 9;
 const LABELS = ["focused", "calm", "neither", "no_reading"];
 
 /** The start of a session from its id (`2026-12-14T10-05-00Z-focus`), in seconds since 1970. */
@@ -153,7 +160,7 @@ function taskTable(view, measure) {
     const chip = el("span", { class: "task-chip", "aria-hidden": "true" });
     if (fills.has(task.label ?? null)) chip.style.background = fills.get(task.label);
     const row = el("tr", { role: `task-row-${i}` }, [
-      el("td", { class: "label-cell" }, [chip, el("span", { role: "task-cell-label", text: task.label ?? WORDS.session.task_none })]),
+      el("td", { class: "label-cell cut", title: task.label ?? WORDS.session.task_none }, [chip, el("span", { role: "task-cell-label", text: task.label ?? WORDS.session.task_none })]),
       el("td", { class: "num", role: "task-cell-time", text: span(task.seconds) }),
       states ? el("td", { class: "num", role: "task-cell-state", text: span(task.state[measure][inState]) }) : null,
       states
@@ -165,14 +172,24 @@ function taskTable(view, measure) {
     if (states) row.dataset.score = task.scores.counted_s > 0 ? String(task.scores[which]) : "";
     return row;
   });
-  return el("table", { class: "table", role: "task-table" }, [el("thead", {}, [head]), el("tbody", {}, rows)]);
+  const body = el("tbody", {});
+  const pager = createPager({ role: "task-rows", perPage: TASKS_SHOWN, render: (shown) => body.replaceChildren(...shown) });
+  pager.set(rows);
+  return el("div", { class: "paged" }, [el("table", { class: "table table-fixed", role: "task-table" }, [el("thead", {}, [head]), body]), pager.element]);
 }
 
 function recording(app, view) {
   const fact = (name, value, role) => [el("dt", { text: name }), el("dd", { role, text: value })];
   const missing = view.parts.map((part, i) => (part.recorded === false ? say(W.part_not_recorded, { part: part.dir ?? `part-${i + 1}` }) : null)).filter(Boolean);
   const status = el("span", { class: "field-note", role: "reveal-status" });
-  return el("div", {}, [
+  const missingBox = el("div", { class: "rec-missing" });
+  const missingPager = createPager({
+    role: "rec-missing",
+    perPage: 4,
+    render: (shown) => missingBox.replaceChildren(...shown.map((sentence) => el("p", { class: "field-note", role: "rec-part-missing", text: sentence }))),
+  });
+  missingPager.set(missing);
+  return el("div", { class: "summary-recording" }, [
     el("dl", { class: "facts" }, [
       ...fact(W.folder, view.id, "rec-folder"),
       ...fact(W.channels, W.channels_value, "rec-channels"),
@@ -181,7 +198,8 @@ function recording(app, view) {
       ...fact(W.markers, count(view.markers.length), "rec-markers"),
       ...fact(W.parts_label, count(view.parts.length), "rec-parts"),
     ]),
-    ...missing.map((sentence) => el("p", { class: "field-note", role: "rec-part-missing", text: sentence })),
+    missingBox,
+    missingPager.element,
     view.cut ? el("p", { class: "field-note", role: "summary-cut", text: view.cut }) : null,
     el("div", { class: "actions" }, [
       button(W.reveal, {
@@ -265,7 +283,11 @@ function build(app, frame, view, params) {
   let traceGroup = null;
   if (states) {
     const canvas = el("canvas", { class: "trace-canvas summary-trace", role: "summary-trace", aria_role: "img", "aria-label": W.trace });
-    traceGroup = group(W.trace, [canvas], { role: "summary-trace-group" });
+    const level = measure === "own" ? view.enter_sd : APP_LEVELS[view.kind];
+    traceGroup = el("section", { class: "summary-trace-group", role: "summary-trace-group" }, [
+      canvas,
+      el("p", { class: "field-note trace-legend", role: "trace-legend", text: traceLegend(view.kind, measure, level) }),
+    ]);
     trace = createIndexTrace(canvas, { kind: view.kind, measure });
     trace.set(view.lines, view.stretches, {
       level: measure === "own" ? view.enter_sd : APP_LEVELS[view.kind],
@@ -273,7 +295,7 @@ function build(app, frame, view, params) {
     });
   }
 
-  const tasks = group(W.tasks, [taskTable(view, measure)], { role: "summary-tasks" });
+  const tasks = el("section", { class: "summary-tasks", role: "summary-tasks" }, [taskTable(view, measure)]);
 
   // The brain view of the session's mean.
   let brain = null;
@@ -281,8 +303,11 @@ function build(app, frame, view, params) {
   const mean = states ? meanLine(view.lines) : null;
   if (states) {
     const box = el("div", { class: "summary-brain" });
-    const explore = button(W.explore, { role: "explore-network", kind: "primary", onclick: () => app.go("network", view.saved ? { id: view.id, from: params } : { live: true, from: params }) });
-    brainGroup = group(W.brain, [el("div", { class: "summary-brain-head" }, [el("p", { class: "group-note", text: mean ? W.brain_note : W.brain_none }), explore]), box], { role: "summary-brain-group" });
+    const explore = button(W.explore, { role: "explore-network", onclick: () => app.go("network", view.saved ? { id: view.id, from: params } : { live: true, from: params }) });
+    brainGroup = el("section", { class: "summary-brain-group", role: "summary-brain-group" }, [
+      el("div", { class: "summary-brain-head" }, [el("p", { class: "group-note", text: mean ? W.brain_note : W.brain_none }), explore]),
+      box,
+    ]);
     if (mean) {
       brain = createBrainPanel(box, { app });
       brain.setLines([mean], mean.second);
@@ -291,16 +316,24 @@ function build(app, frame, view, params) {
     }
   }
 
-  const rec = view.saved ? group(W.recording, [recording(app, view)], { role: "summary-recording" }) : null;
+  const rec = view.saved ? el("section", { class: "summary-rec", role: "summary-recording" }, [recording(app, view)]) : null;
 
-  frame.nav.replaceChildren(
-    button(W.open_log, { role: "open-log", onclick: () => app.go("log") }),
-    button(W.done, { role: "summary-done", kind: "primary", onclick: () => app.go("start") }),
-  );
+  // One part of the Summary shows at a time; the first holds what the session came to.
+  const overview = el("div", { class: "summary-overview" }, [desk, totalsGroup].filter(Boolean));
+  const tabs = createTabs({
+    role: "summary-view",
+    label: W.heading,
+    tabs: [
+      { id: "overview", text: W.tabs.overview, content: overview },
+      traceGroup ? { id: "trace", text: W.tabs.trace, content: traceGroup } : null,
+      { id: "tasks", text: W.tabs.tasks, content: tasks },
+      brainGroup ? { id: "brain", text: W.tabs.brain, content: brainGroup } : null,
+      rec ? { id: "recording", text: W.tabs.recording, content: rec } : null,
+    ].filter(Boolean),
+  });
+  frame.standardNav(app, { roles: { start: "summary-done" } });
   frame.body.classList.add("screen-summary");
-  frame.body.replaceChildren(
-    ...[desk, totalsGroup, traceGroup, el("div", { class: `summary-columns${rec ? "" : " summary-columns-one"}` }, [tasks, rec]), brainGroup].filter(Boolean),
-  );
+  frame.body.replaceChildren(tabs.element);
   return { trace, brain, mean, view };
 }
 
@@ -310,7 +343,7 @@ export function createSummary(app, frame, params = {}) {
   frame.body.classList.add("screen-summary");
   const loading = el("p", { class: "field-note", role: "summary-loading", text: W.loading });
   frame.body.replaceChildren(loading);
-  frame.nav.replaceChildren(button(W.done, { role: "summary-done", kind: "primary", onclick: () => app.go("start") }));
+  frame.standardNav(app, { roles: { start: "summary-done" } });
   let built = null;
   let disposed = false;
   const live = app.state.session && !app.state.session.live && app.state.session.ended_summary ? app.state.session : null;

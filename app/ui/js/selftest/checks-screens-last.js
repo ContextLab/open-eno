@@ -16,6 +16,8 @@ register(
     const info = {
       screens_reached_by_keyboard: [],
       dialogs_reached_by_keyboard: [],
+      tabs_reached_by_keyboard: [],
+      tabs_the_arrow_keys_did_not_reach: [],
       contrast: {},
       audits: {},
       controls_without_a_name: [],
@@ -25,6 +27,14 @@ register(
       first_minute_in_text: [],
       caution_sentence_on_a_screen: false,
     };
+    // The focus ring is drawn only in the window that takes the keys. Another program may
+    // have come in front during the run: the window is brought back first.
+    info.window_had_the_keys_at_first = document.hasFocus();
+    if (!document.hasFocus()) {
+      await invoke("selftest_window", { shown: true, afterMs: 0 });
+      await until(() => document.hasFocus(), 5000, "the window to take the keys").catch(() => {});
+    }
+    info.window_has_the_keys = document.hasFocus();
     let headingFocused = true;
     let ringVisible = true;
     const list = await invoke("list_sessions");
@@ -43,7 +53,29 @@ register(
         "open-eno-work-log.csv",
       ];
     };
+    // A screen or dialog with tabs is looked at once for each tab, each reached with the
+    // arrow keys from the one before it.
     const audit = async (name, isDialog = false) => {
+      await auditOne(name, isDialog);
+      const root = showing();
+      const rows = [...root.querySelectorAll('[role="tablist"]')].filter((row) => row.getClientRects().length > 0 && getComputedStyle(row).visibility === "visible");
+      for (const row of rows) {
+        const tabs = [...row.querySelectorAll('[role="tab"]')];
+        for (let i = 1; i <= tabs.length; i += 1) {
+          const from = tabs[i - 1];
+          const to = tabs[i % tabs.length];
+          expect(await tabTo(from.dataset.role, 150), `Tab never reached ${from.dataset.role}`, info);
+          await press("right");
+          const there = document.activeElement === to && to.getAttribute("aria-selected") === "true" && from.getAttribute("aria-selected") === "false";
+          if (!there) info.tabs_the_arrow_keys_did_not_reach.push(`${name}: ${to.dataset.role}`);
+          else if (i < tabs.length) {
+            info.tabs_reached_by_keyboard.push(`${name}: ${to.dataset.role}`);
+            await auditOne(`${name}/${to.dataset.role}`, true);
+          }
+        }
+      }
+    };
+    const auditOne = async (name, isDialog = false) => {
       const root = showing();
       const contrast = contrastAudit(root);
       const tab = await tabAudit(root);
@@ -78,8 +110,8 @@ register(
     };
 
     // Start, with no source and then with a recording.
-    await a.saveSettings({ measure: "app" });
-    await a.saveUi({ kind: "focus", planned_s: null, music: true, brain_view: true, volume: 0, replay_speed: 16 });
+    await a.saveSettings({ measure: "app", save_sessions: true });
+    await a.saveUi({ kind: "focus", planned_s: null, music: true, brain_view: true, volume: 0, replay_speed: 1 });
     a.go("start");
     await arrive("start");
     setReplay("demo");
@@ -100,13 +132,20 @@ register(
     await audit("fit");
     await use("fit-start");
     await arrive("session");
-    await untilSecond(45, 60000);
+    // The recording plays at its own speed: the session must still be running when every
+    // tab of the sound panel has been walked through.
+    await untilSecond(45, 90000);
     await audit("session");
     await dialog("sound-settings", "sound");
     await use("end-session");
     await arrive("summary");
     await sessionEnded(20000);
     await audit("summary");
+    // The way to the Network screen is on the Summary's brain tab: Tab to the tabs, the
+    // arrow keys to that tab, Tab to the button.
+    expect(await tabTo("summary-view-tab-overview", 150), "Tab never reached the Summary's tabs", info);
+    for (let i = 0; i < 6 && document.activeElement?.dataset?.role !== "summary-view-tab-brain"; i += 1) await press("right");
+    expect(document.activeElement?.dataset?.role === "summary-view-tab-brain", "the arrow keys never reached the brain tab", info);
     await use("explore-network");
     await arrive("network");
     await audit("network");

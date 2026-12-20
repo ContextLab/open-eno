@@ -6,7 +6,7 @@ import { createFitView } from "../scene3d/fit-view.js";
 import { loadJson, loadMeshes } from "../scene3d/meshes.js";
 import { openDialog } from "../ui/dialog.js";
 import { createSignalStrip } from "../ui/signal-strip.js";
-import { say, WORDS } from "../wording.js";
+import { SIDES_CONFIRMED, say, WORDS } from "../wording.js";
 
 const W = WORDS.fit;
 /** The order the cards stand in; the `contact` event's order is A2, A1, C4, C3. */
@@ -137,11 +137,12 @@ function layout(parts, actions) {
   return el("div", { class: "fit" }, [
     el("div", { class: "fit-stage" }, [
       parts.viewBox,
+      // The drawing puts each sensor on one side of the head; which side is not known.
+      SIDES_CONFIRMED ? null : el("p", { class: "field-note fit-sides", role: "fit-sides", text: WORDS.brain.sides }),
       el("section", { class: "group fit-signals" }, [el("h2", { class: "group-heading", text: W.signals }), parts.stripBox]),
     ]),
     el("div", { class: "fit-side" }, [
-      el("div", { class: "desk fit-desk" }, [parts.list, parts.advice, parts.warning, parts.ended]),
-      actions ? el("div", { class: "actions fit-actions" }, actions) : null,
+      el("div", { class: "desk fit-desk" }, [parts.list, parts.advice, parts.warning, parts.ended, actions ? el("div", { class: "actions fit-actions" }, actions) : null]),
     ]),
   ]);
 }
@@ -152,8 +153,8 @@ export function createFit(app, frame) {
   const parts = createFitParts(app);
   const start = button(W.start, { kind: "primary", role: "fit-start", onclick: () => app.startSession() });
   start.classList.add("btn-large");
-  const back = button(W.back, { role: "fit-back", onclick: () => app.go("start") });
-  frame.body.append(layout(parts, [start, back]));
+  frame.standardNav(app, { back: { role: "fit-back", go: () => app.go("start") } });
+  frame.body.append(layout(parts, [start]));
   frame.body.classList.add("screen-fit");
   const sync = () => {
     start.disabled = !app.state.source;

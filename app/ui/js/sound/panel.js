@@ -6,6 +6,7 @@
 // it the choices stand in groups; each group shows its main controls and keeps the rest behind
 // a button. A control that does nothing at the moment (the melody's density with the melody
 // off) is disabled and dimmed.
+import { createTabs } from "../ui/tabs.js";
 import { WORDS, say } from "../wording.js";
 import { SHIPPED, deletePreset, listPresets, savePreset } from "./presets.js";
 import { FOLLOW_TARGETS, KINDS, RANGES, normalise } from "./settings.js";
@@ -239,7 +240,8 @@ export function createSoundPanel(
   const followingNote = el("p", { class: "sound-note", text: W.following_note[kind] });
   const kindRow = choiceControl("kind", W.choices.kind);
   kindRow.classList.add("sound-kind");
-  const head = el("div", { class: "sound-head" }, [el("h2", { text: W.title }), kindRow]);
+  // The panel's name is for a screen reader: the dialog or the page it is in says it in view.
+  const head = el("div", { class: "sound-head" }, [el("h2", { class: "sound-title", text: W.title }), kindRow]);
 
   // The desk: the preset, saving and deleting, the volume and mute. Always in view.
   const presetId = `${prefix}-preset`;
@@ -261,6 +263,8 @@ export function createSoundPanel(
   /** Saving is a second step: the quiet button shows the name field, and a name enables Save. */
   const showSave = (open) => {
     saveForm.hidden = !open;
+    // The name field takes the place of the preset list; the desk keeps its height.
+    presetRow.hidden = open;
     openButton.hidden = open;
     openButton.setAttribute("aria-expanded", String(open));
     if (!open) nameInput.value = "";
@@ -294,6 +298,7 @@ export function createSoundPanel(
     // Only one of the user's own presets can be deleted: the button is there only for those.
     deleteButton.hidden = !isOwn(presetSelect.value);
     confirmRow.hidden = true;
+    presetRow.hidden = !saveForm.hidden;
   };
   const fillPresets = (selected = "") => {
     presetSelect.replaceChildren(el("option", { value: "", text: W.labels.preset_none }));
@@ -333,6 +338,8 @@ export function createSoundPanel(
     showSave(false);
     deleteButton.hidden = true;
     confirmRow.hidden = false;
+    // The question takes the place of the preset list.
+    presetRow.hidden = true;
     keepButton.focus();
   });
   keepButton.addEventListener("click", () => {
@@ -367,10 +374,11 @@ export function createSoundPanel(
   const mute = switchControl(`${prefix}-muted`, W.labels.muted, { "data-setting": "muted" }, (on) => onMuted?.(on));
   const mutedInput = mute.input;
 
+  const presetRow = el("div", { class: "sound-preset-row" }, [presetSelect, openButton, deleteButton]);
   const desk = el("div", { class: "sound-desk" }, [
     el("div", { class: "sound-desk-preset" }, [
       el("label", { class: "sound-desk-label", for: presetId, text: W.labels.preset }),
-      el("div", { class: "sound-preset-row" }, [presetSelect, openButton, deleteButton]),
+      presetRow,
       saveForm,
       confirmRow,
       presetStatus,
@@ -420,16 +428,18 @@ export function createSoundPanel(
     meterText.textContent = reading ? "" : words;
   };
 
-  // The groups.
+  // The groups: one shows at a time. In each, what is used most is on one side and what
+  // "More…" opens is on the other, in a place that is kept for it, so nothing grows.
   const groups = GROUPS.map(({ name, main, more }) => {
     const headingId = `${prefix}-group-${name}`;
-    const children = [el("h3", { id: headingId, text: W.groups[name] }), ...main.map(controlFor)];
+    const first = [el("h3", { id: headingId, text: W.groups[name] }), ...main.map(controlFor)];
     const extra = [...more.map(controlFor)];
     if (name === "beat") extra.push(el("p", { class: "sound-note", text: W.beat_note }));
     if (name === "following") {
-      children.push(meter);
+      first.push(meter);
       extra.push(targetControls(), followingNote);
     }
+    const sides = [];
     if (extra.length) {
       const extraId = `${prefix}-more-${name}`;
       const box = el("div", { class: "sound-more", id: extraId, hidden: true }, extra);
@@ -442,15 +452,23 @@ export function createSoundPanel(
         button.setAttribute("aria-expanded", String(open));
         button.textContent = W.more[name][open ? 1 : 0];
       });
-      children.push(button, box);
+      first.push(button);
+      sides.push(el("div", { class: "sound-group-more" }, [box]));
     }
-    return el("section", { class: "sound-group", "data-group": name, "aria-labelledby": headingId }, children);
+    sides.unshift(el("div", { class: "sound-group-main" }, first));
+    return { name, section: el("section", { class: "sound-group", "data-group": name, "aria-labelledby": headingId }, sides) };
   });
+  const tabs = createTabs({
+    role: "sound-group",
+    label: W.title,
+    tabs: groups.map(({ name, section }) => ({ id: name, text: W.groups[name], content: section })),
+  });
+  tabs.element.classList.add("sound-groups");
 
   const root = el("form", { class: "sound-panel", "aria-label": W.title }, [
     head,
     desk,
-    el("div", { class: "sound-groups" }, groups),
+    tabs.element,
   ]);
   root.addEventListener("submit", (event) => event.preventDefault());
 

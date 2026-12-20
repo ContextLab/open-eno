@@ -414,6 +414,12 @@ fn the_panel_and_presets_work_by_keyboard_and_survive_bad_files() {
     assert_eq!(p["tab_order_is_the_order_on_the_page"], true);
     assert_eq!(p["shift_tab_went_back_one"], true);
     assert_eq!(p["controls_not_focusable"], 0);
+    // The groups are tabs: each is reached with the Right arrow key from the one before.
+    assert_eq!(p["every_tab_reached_by_the_arrow_key"], true, "{p:#}");
+    assert_eq!(
+        p["tabs_reached_by_the_arrow_key"].as_array().unwrap().len(),
+        5
+    );
 }
 
 /// The page for a person to listen with: half a minute of each shipped preset at the default

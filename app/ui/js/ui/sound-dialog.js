@@ -37,7 +37,7 @@ export function createSoundDialog(app, { onClose } = {}) {
     },
     onVolume: (volume) => {
       app.sound.setVolume(volume);
-      app.saveUi({ volume });
+      app.keepUi({ volume });
     },
     onMuted: (muted) => {
       app.sound.setMuted(muted);

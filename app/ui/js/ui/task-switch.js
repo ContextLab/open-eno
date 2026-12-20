@@ -3,6 +3,10 @@
 import { button, el, freshId } from "../dom.js";
 import { clock } from "../format.js";
 import { say, WORDS } from "../wording.js";
+import { createPager } from "./pager.js";
+
+/** How many saved labels are offered at a time; the rest are a press of "Next" away. */
+export const LABELS_SHOWN = 3;
 
 const W = WORDS.session;
 
@@ -47,27 +51,39 @@ export function createTaskSwitch(container, { labels = [], onSwitch, onNewLabel 
     }
   });
 
+  const none = button(W.task_none, { role: "task-none", onclick: () => go(null) });
+  none.classList.add("btn-small");
+  const pager = createPager({
+    role: "task-labels",
+    perPage: LABELS_SHOWN,
+    render: (labels) => {
+      // The buttons are made anew; the keyboard's focus stays on the label it was on.
+      const focused = quick.contains(document.activeElement) ? document.activeElement.dataset.label : null;
+      quick.replaceChildren(
+        ...labels.map((label) => {
+          const b = button("", { role: "task-label", onclick: () => go(label) });
+          b.classList.add("btn-small");
+          b.textContent = label;
+          b.title = label;
+          b.dataset.label = label;
+          b.setAttribute("aria-pressed", String(label === current));
+          return b;
+        }),
+      );
+      quick.hidden = labels.length === 0;
+      if (focused !== null) [...quick.children].find((b) => b.dataset.label === focused)?.focus();
+    },
+  });
   function showQuick() {
-    quick.replaceChildren(
-      ...saved.map((label) => {
-        const b = button("", { role: "task-label", onclick: () => go(label) });
-        b.textContent = label;
-        b.dataset.label = label;
-        b.setAttribute("aria-pressed", String(label === current));
-        return b;
-      }),
-      (() => {
-        const b = button(W.task_none, { role: "task-none", onclick: () => go(null) });
-        b.setAttribute("aria-pressed", String(current === null));
-        return b;
-      })(),
-    );
+    pager.set(saved, true);
+    none.setAttribute("aria-pressed", String(current === null));
   }
 
   const root = el("section", { class: "task-switch", role: "task-switch" }, [
-    el("h2", { class: "session-label", text: W.task }),
-    el("p", { class: "task-now" }, [name, time]),
+    el("h2", { class: "visually-hidden", text: W.task }),
+    el("div", { class: "task-now" }, [el("p", { class: "task-now-words" }, [name, time]), none]),
     quick,
+    pager.element,
     el("div", { class: "task-new" }, [
       el("label", { class: "visually-hidden", for: id, text: W.task_new }),
       field,
@@ -87,6 +103,7 @@ export function createTaskSwitch(container, { labels = [], onSwitch, onNewLabel 
       current = label ?? null;
       // Text, never markup.
       name.textContent = current ?? W.task_none;
+      name.title = name.textContent;
       time.textContent = say(W.task_for, { clock: clock(seconds) });
       if (changed) showQuick();
     },

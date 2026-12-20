@@ -9,15 +9,6 @@ export const KINDS = ["focus", "meditation", "record_only"];
 export const LENGTHS = [900, 1500, 2700, null];
 export const SPEEDS = [1, 4, 16];
 
-/** The nav every screen outside a session carries: the work log, the settings and About. */
-export function standardNav(app, frame, { log = true } = {}) {
-  if (log) frame.nav.append(button(WORDS.nav.log, { role: "open-log", onclick: () => app.go("log") }));
-  frame.nav.append(
-    button(WORDS.nav.settings, { role: "open-settings", onclick: () => app.open("settings") }),
-    button(WORDS.nav.about, { role: "open-about", onclick: () => app.open("about") }),
-  );
-}
-
 /** One saved session as a line that opens its summary. */
 export function sessionLine(app, entry) {
   const when = say(W.session_line, { day: day(entry.started_unix), time: time(entry.started_unix) });
@@ -43,7 +34,7 @@ export function sessionLine(app, entry) {
 
 export function createStart(app, frame) {
   frame.heading(W.heading);
-  standardNav(app, frame);
+  frame.standardNav(app, { here: "start" });
   const ui = () => app.state.ui;
 
   // The source.

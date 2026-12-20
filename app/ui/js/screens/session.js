@@ -10,6 +10,7 @@ import { labelOf, tally } from "../model/tally.js";
 import { createBrainPanel } from "../ui/brain-panel.js";
 import { createIndexTrace } from "../ui/index-trace.js";
 import { createSignalStrip } from "../ui/signal-strip.js";
+import { createTabs } from "../ui/tabs.js";
 import { createTaskSwitch } from "../ui/task-switch.js";
 import { say, WORDS } from "../wording.js";
 import { contactBySensor, CARD_ORDER } from "./fit.js";
@@ -40,6 +41,13 @@ export function traceLevels(session, measure) {
 }
 
 /** The latest value of the trace in words. */
+/** One sentence that says what the trace's line, its dashed line and its strip are. */
+export function traceLegend(kind, measure, level) {
+  const L = W.trace_legend;
+  if (typeof level !== "number") return L.no_level;
+  return say(measure === "own" ? L.own : L.app[kind === "meditation" ? "meditation" : "focus"], { level: String(level) });
+}
+
 export function traceWords(line, kind, measure) {
   if (!line) return "";
   if (measure === "own") {
@@ -61,6 +69,8 @@ export function createSession(app, frame) {
   const recordOnly = kind === "record_only";
   const brainOn = !recordOnly && app.state.ui.brain_view;
   frame.heading(W.heading[kind]);
+  // Nothing here leaves the screen of a session that runs: its way out is "End session".
+  frame.standardNav(app, { session: true });
   frame.body.classList.add("screen-session");
 
   // The clock, the label, the time in state, the baseline.
@@ -77,7 +87,7 @@ export function createSession(app, frame) {
   // The contacts.
   const contactLine = el("span", { role: "contact-summary" });
   const contacts = el("section", { class: "session-row" }, [
-    el("h2", { class: "session-label", text: W.contacts }),
+    el("h2", { class: "visually-hidden", text: W.contacts }),
     el("div", { class: "session-row-main" }, [
       contactLine,
       el("button", { type: "button", class: "link-button", role: "session-fit", text: W.contacts_open, onclick: () => app.open("fit") }),
@@ -98,8 +108,10 @@ export function createSession(app, frame) {
   volume.addEventListener("input", () => {
     const v = Number(volume.value);
     app.sound.setVolume(v);
-    app.saveUi({ volume: v });
+    // Stored once the slider rests, not at every step of a drag.
+    app.keepUi({ volume: v });
   });
+  volume.addEventListener("change", () => app.saveUi({ volume: Number(volume.value) }));
   const mute = switchRow(WORDS.sound.labels.muted, {
     role: "session-mute",
     onchange: (on) => {
@@ -153,21 +165,34 @@ export function createSession(app, frame) {
   const end = button(W.end, { role: "end-session", kind: "danger", onclick: () => app.endSession().catch(() => {}) });
   end.classList.add("btn-large");
 
-  // Beside them: the brain view and the trace.
+  // Beside them: the brain view and the trace, one at a time.
   const side = el("div", { class: "session-side" });
-  const brain = brainOn ? createBrainPanel(side, { live: true, app }) : null;
+  const brainBox = el("div", { class: "session-brain" });
+  const brain = brainOn ? createBrainPanel(brainBox, { live: true, app }) : null;
   let trace = null;
+  let tabs = null;
   const traceWordsNode = el("p", { class: "session-trace-value", role: "trace-value" });
   if (!recordOnly) {
     const canvas = el("canvas", { class: "trace-canvas", role: "trace-canvas" });
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", W.trace_alt);
-    side.append(
-      el("section", { class: "group session-trace" }, [
-        el("div", { class: "session-trace-head" }, [el("h2", { class: "group-heading", text: W.trace[kind] }), traceWordsNode]),
-        canvas,
-      ]),
-    );
+    const traceBox = el("section", { class: "session-trace" }, [
+      el("div", { class: "session-trace-head" }, [brain ? null : el("h2", { class: "group-heading", text: W.trace[kind] }), traceWordsNode]),
+      canvas,
+      el("p", { class: "field-note trace-legend", role: "trace-legend", text: traceLegend(kind, measure, traceLevels(session, measure).level) }),
+      missed,
+    ]);
+    if (brain) {
+      tabs = createTabs({
+        role: "session-view",
+        label: W.views,
+        tabs: [
+          { id: "brain", text: WORDS.brain.heading, content: brainBox },
+          { id: "trace", text: W.trace[kind], content: traceBox },
+        ],
+      });
+      side.append(tabs.element);
+    } else side.append(traceBox);
     trace = createIndexTrace(canvas, { kind, measure, window_seconds: TRACE_WINDOW_S });
   }
 
@@ -196,7 +221,6 @@ export function createSession(app, frame) {
         sound,
         marker,
         el("div", { class: "session-end" }, [end, saveWords]),
-        missed,
       ]),
       side,
     ]),
@@ -241,7 +265,9 @@ export function createSession(app, frame) {
   function show() {
     const lines = session.lines;
     const line = lines.length ? lines[lines.length - 1] : null;
-    time.textContent = clock(lines.length);
+    // The clock is the session's own second, as the backend counts it: the page may not
+    // have every line (it was held back), and a long gap has no lines at all.
+    time.textContent = clock(session.second);
     planned.textContent = session.planned_s ? say(W.clock_of, { clock: clock(session.planned_s) }) : "";
     if (!recordOnly) {
       const label = line ? labelOf(line, measure) : null;
@@ -251,8 +277,12 @@ export function createSession(app, frame) {
       const notClean = measure === "app" && line !== null && line.app !== null && line.app !== undefined && line.app_clean !== true;
       state.classList.toggle("not-clean", notClean);
       stateNote.textContent = notClean ? WORDS.measure.not_clean : "";
-      const totals = tally(lines, measure);
-      const seconds = kind === "meditation" ? totals.calm : totals.focused;
+      // The backend's count up to its last word, and the lines since then.
+      const which = kind === "meditation" ? "calm" : "focused";
+      const counted = session.seconds?.[measure]?.[which];
+      let since = lines.length;
+      while (counted !== undefined && since > 0 && lines[since - 1].second > session.seconds_at) since -= 1;
+      const seconds = counted === undefined ? tally(lines, measure)[which] : counted + tally(lines.slice(since), measure)[which];
       inState.textContent = say(W.in_state_line[kind], { span: span(seconds) });
       inState.dataset.seconds = String(seconds);
     } else {
@@ -261,7 +291,11 @@ export function createSession(app, frame) {
     const b = session.baseline;
     if (b?.closed_at_s !== null && b?.closed_at_s !== undefined) baseline.textContent = say(W.baseline_closed, { clock: clock(b.closed_at_s) });
     else if (session.phase === "baseline_waiting") baseline.textContent = say(W.baseline_waiting, { k: b.readings_s, needed: b.needed });
-    else baseline.textContent = say(W.baseline_running, { now: clock(lines.length), end: clock(b?.setting_s ?? session.baseline_s) });
+    else {
+      // After a long gap the baseline is collected again, counted from where the new part began.
+      const from = session.baseline_from_s ?? 0;
+      baseline.textContent = say(from > 0 ? W.baseline_again : W.baseline_running, { now: clock(Math.max(0, session.second - from)), end: clock(b?.setting_s ?? session.baseline_s) });
+    }
     baseline.dataset.phase = session.phase;
     task.set(session.task, session.task_s);
     saveWords.textContent = session.saved ? say(W.saving, { folder: session.folder_name ?? "" }) : W.not_saved;
@@ -287,6 +321,10 @@ export function createSession(app, frame) {
     else if (topic === "ending") {
       end.disabled = true;
       end.textContent = W.ending;
+    } else if (topic === "not_ended") {
+      // The backend refused to end it: the button is there to try again.
+      end.disabled = false;
+      end.textContent = W.end;
     }
   });
   const stopSound = app.sound.onStatus?.(() => showSound());

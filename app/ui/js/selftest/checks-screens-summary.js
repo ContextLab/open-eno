@@ -5,7 +5,7 @@ import { tally, trace as traceOf } from "../model/tally.js";
 import { createIndexTrace } from "../ui/index-trace.js";
 import { say, WORDS } from "../wording.js";
 import { contrastAudit, textMatching } from "./audit.js";
-import { all, app, click, el, has, size, snap, text, until } from "./drive.js";
+import { all, app, click, el, has, size, snap, text, until, everyPage } from "./drive.js";
 import { invoke, register, sleep } from "./run.js";
 
 const W = WORDS.summary;
@@ -45,7 +45,7 @@ async function saved(entry, measure) {
     info.other_measure_equals_backend = ["baseline", ...LABELS].every((name) => !has(`other-${name}`) || Number(el(`other-${name}`).dataset.seconds) === entry.seconds.own[name]);
   }
   // The table by task.
-  const rows = all("task-table")[0].querySelectorAll("tbody tr");
+  const rows = everyPage("task-rows", () => all("task-table")[0].querySelectorAll("tbody tr"));
   info.task_rows = rows.length;
   info.task_labels = [...rows].map((row) => row.querySelector('[data-role="task-cell-label"]').textContent);
   info.task_table_equals_backend_tasks =
@@ -122,7 +122,7 @@ register(
         baseline_never_words_shown:
           e.baseline_end_s === null && words === say(WORDS.own.baseline_never, { k: e.baseline.readings_s, needed: e.baseline.needed }),
         totals_equal_summary: LABELS.every((name) => Number(el(`totals-${name}`).dataset.seconds) === e.seconds.app[name]),
-        task_rows: all("task-table")[0].querySelectorAll("tbody tr").length,
+        task_rows: everyPage("task-rows", () => all("task-table")[0].querySelectorAll("tbody tr")).length,
         score_text: text("score-focus"),
         contrast: contrastAudit(),
       };
@@ -190,7 +190,7 @@ register(
         scores_in_the_second_row: el("other-measure").contains(el("scores")),
         score_text: text("score-focus"),
         task_state_cells_equal_backend_own: detail.tasks.every(
-          (task, i) => all("task-table")[0].querySelectorAll("tbody tr")[i].querySelector('[data-role="task-cell-state"]').textContent === span(task.state.own.focused),
+          (task, i) => everyPage("task-rows", () => all("task-table")[0].querySelectorAll("tbody tr"))[i].querySelector('[data-role="task-cell-state"]').textContent === span(task.state.own.focused),
         ),
         contrast: contrastAudit(),
       };
