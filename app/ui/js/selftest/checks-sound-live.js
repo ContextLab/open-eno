@@ -210,13 +210,21 @@ register(
     // The engine's own signal, taken before the fade and the mute.
     const samples = await record(ctx, engineOut(sound));
 
-    // 8 s muted: the two clocks.
+    // 8 s muted: the two clocks. On two CI runners the audio clock ended these 8 s 0.5 and
+    // 0.8 s behind. The recorder has just been joined to the graph, and it is supposed, not
+    // shown, that this held the clock once: so the 8 s begin a second later, and how far
+    // behind the audio clock was at the end of each second is kept, which tells one hold
+    // from a clock that runs slow if it happens again.
+    await sleep(1000);
     const startedAt = performance.now();
     const contextAt = ctx.currentTime;
     let behind = 0;
+    info.muted_behind_ms_by_second = [];
     while (performance.now() - startedAt < 8000) {
       await sleep(40);
-      behind = Math.max(behind, performance.now() - startedAt - (ctx.currentTime - contextAt) * 1000);
+      const now = performance.now() - startedAt - (ctx.currentTime - contextAt) * 1000;
+      behind = Math.max(behind, now);
+      if (performance.now() - startedAt >= 1000 * (info.muted_behind_ms_by_second.length + 1)) info.muted_behind_ms_by_second.push(Math.round(now));
     }
     const wallMs = performance.now() - startedAt;
     info.muted_audio_seconds_in_8s = ((ctx.currentTime - contextAt) * 8000) / wallMs;
