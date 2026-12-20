@@ -85,6 +85,7 @@ export const WORDS = {
       not_clean:
         "{k} of these {m} seconds came from a window in which a contact was off or the signal was not usable.",
       method: "This score follows the method of the headset maker's app, written here in this project's own words.",
+      counted: "The score counts those seconds. The time under each label shows them as No reading.",
     },
     not_clean: "{k} of {m} seconds not usable",
   },
@@ -362,6 +363,8 @@ export const WORDS = {
     columns: { day: "Day", when: "Started", kind: "Kind", task: "Task", time: "Time" },
     unfinished: "Unfinished",
     skipped: "Folders left out",
+    skipped_folder: "Folder",
+    skipped_reason: "Why it was left out",
     edit_labels: "Labels",
     note: "Note",
     part_missing: "Part not recorded",

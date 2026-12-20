@@ -112,3 +112,51 @@ register(
   },
   120000,
 );
+
+// A view on a tab that is not shown draws nothing: the live brain asks for no frame and draws
+// none while the trace shows, and the trace is not drawn while the brain shows. Each draws at
+// once when its tab is chosen.
+register(
+  "tabs_not_shown",
+  async () => {
+    const a = app();
+    await a.ready;
+    const info = { webgl: webglWorks() };
+    await prepareSession({ source: "demo4", kind: "focus", save: false, music: false });
+    click("start-session");
+    await until(() => a.state.session?.live && a.screen() === "session", 15000, "the session");
+    try {
+      await untilSecond(8, 30000);
+      const canvas = el("trace-canvas");
+      const draws = () => Number(canvas.dataset.draws ?? 0);
+      const stage = info.webgl ? [...liveStages].at(-1) : null;
+      // The brain shows (the first tab): the trace is away.
+      const t0 = draws();
+      const s0 = a.state.session.second;
+      await untilSecond(s0 + 8, 30000);
+      info.trace_while_away = { seconds: a.state.session.second - s0, draws: draws() - t0 };
+      if (stage) info.brain_while_shown = { frames: stage.counts().frames };
+      // The trace is chosen: it draws at once, and the brain goes away.
+      click("session-view-tab-trace");
+      info.trace_drawn_when_chosen = draws() - t0;
+      await sleep(300);
+      if (stage) {
+        const c0 = stage.counts();
+        const s1 = a.state.session.second;
+        await untilSecond(s1 + 8, 30000);
+        const c1 = stage.counts();
+        info.brain_while_away = { seconds: a.state.session.second - s1, requested: c1.requested - c0.requested, frames: c1.frames - c0.frames, waiting: c1.waiting };
+        click("session-view-tab-brain");
+        info.brain_frames_when_chosen = stage.counts().frames - c1.frames;
+      }
+      const t1 = draws();
+      await untilSecond(a.state.session.second + 4, 30000);
+      info.trace_away_again = draws() - t1;
+    } finally {
+      await a.endSession().catch(() => {});
+    }
+    a.go("start");
+    return info;
+  },
+  120000,
+);

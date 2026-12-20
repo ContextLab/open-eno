@@ -145,6 +145,51 @@ register(
   200000,
 );
 
+// The same long gap, with the page held back from before its end until some seconds into the
+// new part: the first lines of the new part never reach the page. The seconds of the gap had
+// no line and are not called missed; the seconds after it that the page did not get are.
+register(
+  "gap_then_held",
+  async () => {
+    const a = app();
+    await prepareSession({ source: "demo_gap20", kind: "focus", measure: "app", save: false, music: false });
+    const info = {};
+    click("start-session");
+    await until(() => a.state.session?.live && a.screen() === "session", 15000, "the session to start");
+    try {
+      await until(() => a.state.session.phase === "reconnecting", 60000, "the link to be lost");
+      info.last_line_before_the_gap = a.state.session.lines.at(-1).second;
+      setHeld(true);
+      let now = null;
+      for (;;) {
+        now = await invoke("current_state");
+        if (!now.session || now.session.phase === "ended") break;
+        if (now.session.baseline_from_s > 0 && now.session.second >= now.session.baseline_from_s + 4) break;
+        await sleep(20);
+      }
+      info.backend_at_release = { second: now.session?.second, baseline_from_s: now.session?.baseline_from_s, phase: now.session?.phase };
+      setHeld(false);
+      const from = now.session.baseline_from_s;
+      await until(() => a.state.session.lines.at(-1).second > from && a.state.session.baseline_from_s === from, 20000, "a line of the new part and its session event");
+      await sleep(80);
+      const s = a.state.session;
+      info.first_line_the_page_got_after_the_gap = s.lines.find((line) => line.second > from).second;
+      info.first_lines_of_the_new_part_never_arrived = info.first_line_the_page_got_after_the_gap > from + 1;
+      info.missed = s.missed.map((run) => [...run]);
+      info.missed_is_only_what_followed_the_gap =
+        s.missed.length === 1 && s.missed[0][0] === from + 1 && s.missed[0][1] === info.first_line_the_page_got_after_the_gap - 1;
+      info.missed_words = text("missed-words");
+      info.words_name_those_seconds = info.missed_words === say(W.missed, { from: from + 1, to: info.first_line_the_page_got_after_the_gap - 1 });
+    } finally {
+      setHeld(false);
+      await a.endSession().catch(() => {});
+    }
+    a.go("start");
+    return info;
+  },
+  150000,
+);
+
 // The app is mounted again while a session runs, as a page that loads then: it must show
 // that session and be able to end it.
 register(

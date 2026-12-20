@@ -212,31 +212,28 @@
   margin-top: var(--space-2);
 }
 
-/* An explanation behind "what is this?": it opens over what is under it. */
-.explain-holder,
-.score {
-  position: relative;
+/* An explanation behind "what is this?": a dialog like the others, a little narrower. */
+.dialog.explain {
+  width: min(520px, calc(100vw - 48px));
+  white-space: normal;
+  text-align: left;
 }
 
-.explain {
-  position: absolute;
-  top: calc(100% + var(--space-1));
-  left: 0;
-  z-index: 5;
-  width: min(56ch, 80vw);
+/* Opened inside another dialog: in the middle of the window all the same, the rest dimmed. */
+.dialog.explain:not(:modal) {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  height: fit-content;
+  margin: auto;
+  box-shadow: 0 0 0 100vmax rgba(8, 11, 20, 0.72);
+}
+
+.explain-words {
   margin: 0;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--field-edge);
-  border-radius: var(--radius-1);
-  background: var(--navy);
   color: var(--text-2);
-  font-size: 14px;
-  line-height: 1.45;
-}
-
-.explain-holder:nth-child(even) .explain {
-  right: 0;
-  left: auto;
+  font: 400 15px/1.5 var(--font-body);
+  max-width: none;
 }
 
 .dialog-status {

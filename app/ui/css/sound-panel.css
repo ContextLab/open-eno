@@ -30,17 +30,13 @@
   white-space: nowrap;
 }
 
-.sound-head {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: var(--space-2);
+/* The kind of session: the first thing on the desk, under a heading like the others. */
+.sound-desk-kind {
+  white-space: nowrap;
 }
 
-.sound-kind {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  white-space: nowrap;
+.sound-desk-kind select {
+  margin-top: var(--space-2);
 }
 
 /* Fields */
@@ -58,11 +54,6 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
   align-items: center;
   gap: var(--space-3);
-}
-
-.sound-kind.sound-field-list {
-  display: flex;
-  margin-top: 0;
 }
 
 .sound-field-head {
@@ -255,7 +246,7 @@
 
 .sound-desk {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  grid-template-columns: 150px minmax(0, 1.4fr) minmax(0, 1fr);
   gap: var(--space-5);
   /* The same height whatever the preset row holds. */
   min-height: 150px;
@@ -282,10 +273,6 @@
 
 .sound-preset-row select {
   flex: 1;
-}
-
-.sound-save {
-  margin-top: var(--space-4);
 }
 
 .sound-save-row {
@@ -365,11 +352,38 @@
   color: var(--text);
 }
 
+/* What is used most takes two columns of controls; what "More…" opens has the third. */
 .sound-group {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: var(--space-6);
   align-items: start;
+}
+
+.sound-group-main {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-6);
+  align-items: start;
+}
+
+.sound-group-main > * {
+  margin-top: 0;
+}
+
+/* A choice from a list has its label above it, as a slider has: the rows then line up. */
+.sound-group-main > .sound-field-list {
+  display: block;
+}
+
+.sound-group-main > .sound-field-list select {
+  margin-top: var(--space-2);
+}
+
+/* The button that opens the rest: under the controls, at their left edge. */
+.sound-group-main > .sound-more-button {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 
 .sound-group-more .sound-more > :first-child {
@@ -393,7 +407,7 @@
    its height; its edge is the quiet one (the filled edge is too faint on this ground). */
 .sound-panel button.sound-more-button {
   height: 32px;
-  margin-top: var(--space-3);
+  margin-top: 0;
 }
 
 .sound-targets {
@@ -424,8 +438,9 @@
 /* The meter: read, not moved. A flat bar with a mark in the middle for the baseline, filled
    in amber from that mark to where the number stands. No thumb, no rounded track. */
 
+/* Beside the slider it reads, its heading on the slider's own line. */
 .sound-meter {
-  margin-top: var(--space-4);
+  margin-top: 0;
 }
 
 .sound-meter-label {
@@ -566,7 +581,9 @@
 }
 
 @media (max-width: 760px) {
-  .sound-desk {
+  .sound-desk,
+  .sound-group,
+  .sound-group-main {
     grid-template-columns: minmax(0, 1fr);
   }
 }

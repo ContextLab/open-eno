@@ -54,6 +54,8 @@ export function createTabs({ role, label, tabs, selected = tabs[0]?.id, onchange
     if (!panels.has(id) || id === now) return;
     now = id;
     show();
+    // What is drawn only while it shows (a 3D view, a chart) draws now.
+    panels.get(id).dispatchEvent(new CustomEvent("tab-shown", { bubbles: true }));
     if (tell) onchange?.(id);
   }
   show();

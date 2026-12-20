@@ -39,8 +39,12 @@ function sayNo3d(container) {
   container.append(note);
 }
 
-/** The stages that exist now, oldest first: the views a check can reach without their screens. */
+/**
+ * The stages that exist now, oldest first: the views a check can reach without their screens.
+ * Kept only in a self-test page (its `<html>` says so); in the app's own page it stays empty.
+ */
 export const liveStages = new Set();
+const SELFTEST = document.documentElement.hasAttribute("data-selftest");
 
 /**
  * Put a stage into `container`. Returns null without WebGL, after putting one sentence in
@@ -124,8 +128,17 @@ export function createStage(container, { still = false, testable = false, label 
     camera.updateProjectionMatrix();
   }
 
-  function draw(time = performance.now()) {
+  // A view on a tab that is not shown draws nothing; it draws once when its tab is chosen.
+  const away = () => Boolean(container.closest(".is-away"));
+  let waiting = false;
+
+  function draw(time = performance.now(), forced = false) {
     if (!alive || lost) return;
+    if (!forced && away()) {
+      waiting = true;
+      return;
+    }
+    waiting = false;
     const dt = Math.min(0.1, Math.max(0, (time - lastTime) / 1000));
     lastTime = time;
     if (!isStill) for (const fn of frameFns) fn(dt, time / 1000);
@@ -141,6 +154,10 @@ export function createStage(container, { still = false, testable = false, label 
     if (!alive || asked) return;
     // A hidden window gets no animation frames: none is asked for. Becoming visible draws.
     if (document.visibilityState !== "visible") return;
+    if (away()) {
+      waiting = true;
+      return;
+    }
     requested += 1;
     asked = requestAnimationFrame((time) => {
       asked = 0;
@@ -164,6 +181,13 @@ export function createStage(container, { still = false, testable = false, label 
     }
   };
   document.addEventListener("visibilitychange", onVisible);
+  const onShown = () => {
+    if (!alive || away()) return;
+    fit();
+    draw();
+    invalidate();
+  };
+  document.addEventListener("tab-shown", onShown);
 
   // Turning and zooming: drag, scroll, and the keys when the canvas has the focus.
   const turn = (dAzimuth, dElevation) => {
@@ -283,7 +307,7 @@ export function createStage(container, { still = false, testable = false, label 
     /** Draw at once, outside any animation frame. */
     renderNow() {
       fit();
-      draw();
+      draw(performance.now(), true);
     },
     /** Where a point lands on the canvas, in the pixels of the drawing buffer from its top-left corner. */
     project([x, y, z]) {
@@ -329,7 +353,7 @@ export function createStage(container, { still = false, testable = false, label 
       return () => afterFns.delete(fn);
     },
     /** Animation frames asked for and frames drawn so far. */
-    counts: () => ({ requested, frames }),
+    counts: () => ({ requested, frames, waiting }),
     lost: () => lost,
     dispose() {
       alive = false;
@@ -337,6 +361,7 @@ export function createStage(container, { still = false, testable = false, label 
       if (asked) cancelAnimationFrame(asked);
       observer?.disconnect();
       document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("tab-shown", onShown);
       scene.traverse((object) => {
         object.geometry?.dispose?.();
         const materials = [].concat(object.material ?? []);
@@ -349,6 +374,6 @@ export function createStage(container, { still = false, testable = false, label 
   };
   applyView();
   invalidate();
-  liveStages.add(stage);
+  if (SELFTEST) liveStages.add(stage);
   return stage;
 }

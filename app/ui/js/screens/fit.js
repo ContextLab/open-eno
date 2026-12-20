@@ -139,10 +139,12 @@ function layout(parts, actions) {
       parts.viewBox,
       // The drawing puts each sensor on one side of the head; which side is not known.
       SIDES_CONFIRMED ? null : el("p", { class: "field-note fit-sides", role: "fit-sides", text: WORDS.brain.sides }),
-      el("section", { class: "group fit-signals" }, [el("h2", { class: "group-heading", text: W.signals }), parts.stripBox]),
     ]),
+    // The contacts and what to do about them, and under them the signals themselves: the
+    // head has the whole height of its side.
     el("div", { class: "fit-side" }, [
       el("div", { class: "desk fit-desk" }, [parts.list, parts.advice, parts.warning, parts.ended, actions ? el("div", { class: "actions fit-actions" }, actions) : null]),
+      el("section", { class: "group fit-signals" }, [el("h2", { class: "group-heading", text: W.signals }), parts.stripBox]),
     ]),
   ]);
 }

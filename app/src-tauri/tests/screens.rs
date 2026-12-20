@@ -877,6 +877,67 @@ fn a_page_held_back_shows_the_backends_clock_and_time_in_state() {
 }
 
 #[test]
+fn a_page_held_back_over_the_end_of_a_long_gap_calls_only_the_seconds_after_it_missed() {
+    // demo cut in two, 300 s apart, not saved; the page gets no event from the loss of the
+    // link until four seconds into the new part
+    let r = &resync().result("gap_then_held")["info"];
+    assert_eq!(
+        r["first_lines_of_the_new_part_never_arrived"], true,
+        "{r:#}"
+    );
+    assert_eq!(r["missed_is_only_what_followed_the_gap"], true, "{r:#}");
+    assert_eq!(r["words_name_those_seconds"], true, "{r:#}");
+}
+
+/// The two hooks the checks use (holding events back, the list of 3D views) work only in a
+/// page whose `<html>` says it is a self-test page; the app's own page does not say so.
+#[test]
+fn the_self_test_hooks_do_nothing_in_the_apps_own_page() {
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
+    let read = |name: &str| std::fs::read_to_string(ui.join(name)).unwrap();
+    assert!(!read("index.html").contains("data-selftest"));
+    assert!(read("selftest-screens.html").contains("<html lang=\"en\" data-selftest>"));
+    let backend = read("js/backend.js");
+    assert!(backend.contains("held = SELFTEST && Boolean(on);"));
+    assert!(backend
+        .contains("const SELFTEST = document.documentElement.hasAttribute(\"data-selftest\");"));
+    let stage = read("js/scene3d/stage.js");
+    assert!(stage.contains("if (SELFTEST) liveStages.add(stage);"));
+    assert_eq!(stage.matches("liveStages.add(").count(), 1);
+    // Neither is put where a page's own script could reach it without importing the module.
+    for file in ["js/backend.js", "js/scene3d/stage.js", "js/app.js"] {
+        let text = read(file);
+        assert!(
+            !text.contains("window.setHeld") && !text.contains("globalThis."),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_view_on_a_tab_that_is_not_shown_draws_nothing_and_draws_when_chosen() {
+    // demo at 4 x, a running Focus session
+    let r = &front().result("tabs_not_shown")["info"];
+    let away = &r["trace_while_away"];
+    assert!(away["seconds"].as_u64().unwrap() >= 8, "{r:#}");
+    assert_eq!(away["draws"], 0, "{r:#}");
+    assert!(r["trace_drawn_when_chosen"].as_u64().unwrap() >= 1, "{r:#}");
+    assert_eq!(r["trace_away_again"], 0, "{r:#}");
+    if no_webgl_expected() {
+        assert_eq!(r["webgl"], false);
+        return;
+    }
+    let brain = &r["brain_while_away"];
+    assert!(brain["seconds"].as_u64().unwrap() >= 8, "{r:#}");
+    assert_eq!(brain["requested"], 0, "{r:#}");
+    assert_eq!(brain["frames"], 0, "{r:#}");
+    assert!(
+        r["brain_frames_when_chosen"].as_u64().unwrap() >= 1,
+        "{r:#}"
+    );
+}
+
+#[test]
 fn a_long_gap_starts_a_new_baseline_and_the_screen_says_so() {
     // demo cut in two, 300 s apart
     let r = &resync().result("new_baseline")["info"];
@@ -933,7 +994,7 @@ fn reload() -> &'static Run {
 }
 
 #[test]
-fn a_web_view_reloaded_during_a_session_shows_it_and_its_sound_goes_on_or_is_offered() {
+fn a_web_view_reloaded_during_a_session_shows_it_and_plays_its_sound_again_by_itself() {
     // demo at 4 x, saved, with music; `location.reload()` at second 40
     let r = &reload().result("after_the_reload")["info"];
     assert_eq!(r["address_says_reloaded"], true, "{r:#}");
@@ -946,13 +1007,15 @@ fn a_web_view_reloaded_during_a_session_shows_it_and_its_sound_goes_on_or_is_off
     assert_eq!(r["task_shown"], "Before the reload", "{r:#}");
     assert!(r["lines_read_back"].as_u64().unwrap() >= 30, "{r:#}");
     // The new page was given no press: no sound yet, and the button that brings it back.
-    // The sound goes on by itself in this web view (it asks for no press); where it does
-    // not, the screen must offer the button that brings it back.
-    assert!(
-        r["sound_status"] == "running"
-            || (r["bring_back_shown"] == true && r["bring_back_is_the_wording"] == true),
-        "{r:#}"
-    );
+    // In this app's web view no kind of media needs a press (the web view library, wry,
+    // sets that up unless told otherwise: its `autoplay` is on by default). So the reloaded
+    // page plays the session's sound again by itself: the audio context runs and its clock
+    // moves, and the screen says nothing about the sound and offers no button.
+    assert_eq!(r["sound_status"], "running", "{r:#}");
+    assert_eq!(r["audio_context_state"], "running", "{r:#}");
+    assert!(r["audio_clock_moved_s"].as_f64().unwrap() > 0.3, "{r:#}");
+    assert_eq!(r["sound_words"], "", "{r:#}");
+    assert_eq!(r["bring_back_shown"], false, "{r:#}");
     assert_eq!(r["ended_and_summary_shown"], true, "{r:#}");
 }
 
@@ -1221,6 +1284,24 @@ fn nothing_scrolls_and_every_control_is_inside_the_window() {
             .filter(|k| k.as_str().unwrap().contains(at))
             .count();
         assert!(n >= 60, "{at}: {n}");
+    }
+    // A running session with twelve long labels: each tab and the pages of the desk's labels,
+    // at every size.
+    let states: Vec<&str> = r["found"]["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    for at in ["@1024", "@1200", "@1440"] {
+        for part in [
+            "/session-view-tab-trace",
+            "/session-view-tab-brain>task-labels-next1",
+            "/session-view-tab-brain>task-labels-next5",
+        ] {
+            let key = format!("session_live_long{at}{part}");
+            assert!(states.contains(&key.as_str()), "{key} not in {states:?}");
+        }
     }
     assert_eq!(
         r["found"]["wrong"],

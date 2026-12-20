@@ -9,22 +9,35 @@ import { createTabs } from "./tabs.js";
 const W = WORDS.settings;
 
 /** A small "what is this?" button that shows and hides one paragraph. */
-export function whatIsThis(text, role) {
+export function whatIsThis(text, role, title = "") {
   const id = freshId("explain");
-  const words = el("p", { class: "explain", id, role: `${role}-words`, text });
+  const words = el("p", { class: "explain-words", id, role: `${role}-words`, text });
   words.hidden = true;
-  const link = el("button", { type: "button", class: "link-button", role, text: WORDS.what_is_this, "aria-expanded": "false", "aria-controls": id });
-  // The explanation opens over what is under it, so nothing moves; one is open at a time.
-  link.addEventListener("click", () => {
-    const open = words.hidden;
-    for (const other of document.querySelectorAll(".explain:not([hidden])")) {
-      other.hidden = true;
-      document.querySelector(`[aria-controls="${other.id}"]`)?.setAttribute("aria-expanded", "false");
-    }
+  // A second line for what holds only sometimes; empty and hidden unless the caller fills it.
+  const also = el("p", { class: "field-note", role: `${role}-also`, hidden: true });
+  const heading = el("h2", { class: "dialog-heading", role: `${role}-heading`, text: title });
+  const closeButton = button(WORDS.nav.close, { role: `${role}-close` });
+  // A dialog like the app's others: in the middle, the rest dimmed, closed by its button,
+  // by Escape or by the link again. It covers neither the line it explains nor its neighbours
+  // more than any dialog does, and it moves nothing.
+  const box = el("dialog", { class: "dialog explain" }, [
+    el("div", { class: "dialog-head" }, [heading, closeButton]),
+    el("div", { class: "dialog-body" }, [words, also]),
+  ]);
+  box.setAttribute("aria-labelledby", (heading.id = `${id}-heading`));
+  const link = el("button", { type: "button", class: "link-button", role, text: WORDS.what_is_this, "aria-expanded": "false", "aria-controls": id, "aria-haspopup": "dialog" });
+  const show = (open) => {
     words.hidden = !open;
     link.setAttribute("aria-expanded", String(open));
-  });
-  return { link, words };
+    // Over a screen it is a dialog of its own. Inside a dialog it opens over that dialog
+    // without taking the keys from it: Escape then closes the dialog it is part of.
+    if (open && !box.open) link.closest("dialog") ? box.show() : box.showModal();
+    if (!open && box.open) box.close();
+  };
+  link.addEventListener("click", () => show(words.hidden));
+  closeButton.addEventListener("click", () => show(false));
+  box.addEventListener("close", () => show(false));
+  return { link, words, also, box, heading };
 }
 
 export function createSettingsDialog(app, { onClose } = {}) {
@@ -53,13 +66,13 @@ export function createSettingsDialog(app, { onClose } = {}) {
     ],
     { role: "measure", value: settings().measure, cards: true, onchange: (m) => saved(app.saveSettings({ measure: m })) },
   );
-  const explainApp = whatIsThis(W.explain_app, "explain-app");
-  const explainOwn = whatIsThis(W.explain_own, "explain-own");
+  const explainApp = whatIsThis(W.explain_app, "explain-app", WORDS.measure.app);
+  const explainOwn = whatIsThis(W.explain_own, "explain-own", WORDS.measure.own);
   // Under each card, its explanation behind a small link.
   measure.group.append(
     el("div", { class: "settings-explains" }, [
-      el("div", { class: "explain-holder" }, [explainApp.link, explainApp.words]),
-      el("div", { class: "explain-holder" }, [explainOwn.link, explainOwn.words]),
+      el("div", { class: "explain-holder" }, [explainApp.link, explainApp.box]),
+      el("div", { class: "explain-holder" }, [explainOwn.link, explainOwn.box]),
     ]),
   );
 

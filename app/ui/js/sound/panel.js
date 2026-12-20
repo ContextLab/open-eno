@@ -239,9 +239,11 @@ export function createSoundPanel(
   // The head: what the panel is, and the kind of session the sound is for.
   const followingNote = el("p", { class: "sound-note", text: W.following_note[kind] });
   const kindRow = choiceControl("kind", W.choices.kind);
-  kindRow.classList.add("sound-kind");
+  // On the desk, with the desk's other headings: the kind is what the presets are offered for.
+  kindRow.className = "sound-desk-kind sound-kind";
+  kindRow.querySelector("label").className = "sound-desk-label";
   // The panel's name is for a screen reader: the dialog or the page it is in says it in view.
-  const head = el("div", { class: "sound-head" }, [el("h2", { class: "sound-title", text: W.title }), kindRow]);
+  const head = el("h2", { class: "sound-title", text: W.title });
 
   // The desk: the preset, saving and deleting, the volume and mute. Always in view.
   const presetId = `${prefix}-preset`;
@@ -255,14 +257,17 @@ export function createSoundPanel(
   const openButton = el("button", { type: "button", class: "sound-quiet", text: W.labels.save_open, "data-role": "preset-save-open" });
   openButton.setAttribute("aria-expanded", "false");
   const cancelButton = el("button", { type: "button", class: "sound-quiet", text: W.labels.save_cancel, "data-role": "preset-save-cancel" });
+  // The form has no heading of its own: the desk's one heading says "Save these settings as"
+  // while it is open, and names the field.
   const saveForm = el("div", { class: "sound-save", hidden: true }, [
-    el("label", { class: "sound-desk-label", for: nameId, text: W.labels.save_name }),
     el("div", { class: "sound-save-row" }, [nameInput, saveButton, cancelButton]),
     el("p", { class: "sound-note", id: hintId, text: W.save_hint }),
   ]);
   /** Saving is a second step: the quiet button shows the name field, and a name enables Save. */
   const showSave = (open) => {
     saveForm.hidden = !open;
+    presetLabel.textContent = open ? W.labels.save_name : W.labels.preset;
+    presetLabel.htmlFor = open ? nameId : presetId;
     // The name field takes the place of the preset list; the desk keeps its height.
     presetRow.hidden = open;
     openButton.hidden = open;
@@ -378,6 +383,7 @@ export function createSoundPanel(
 
   presetRow.append(presetSelect, openButton, deleteButton);
   const desk = el("div", { class: "sound-desk" }, [
+    kindRow,
     el("div", { class: "sound-desk-preset" }, [
       presetLabel,
       presetRow,

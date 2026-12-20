@@ -18,11 +18,14 @@ export function call(command, args) {
 }
 
 // A self-test holds the page back with this: while it is set, events that arrive are dropped
-// as a page that was frozen never gets them. Nothing in the app sets it.
+// as a page that was frozen never gets them. Nothing in the app sets it, and it does nothing
+// outside a self-test page (one whose `<html>` says so): in the app's own page it cannot be
+// set at all.
+const SELFTEST = document.documentElement.hasAttribute("data-selftest");
 let held = false;
 
 export function setHeld(on) {
-  held = Boolean(on);
+  held = SELFTEST && Boolean(on);
 }
 
 /** Listen to an event of the Rust side; returns a function that stops listening. */

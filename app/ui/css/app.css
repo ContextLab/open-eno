@@ -43,6 +43,11 @@ fieldset {
   min-width: 0;
 }
 
+/* A group's heading starts at the group's left edge (the system insets it by two pixels). */
+legend {
+  padding: 0;
+}
+
 ul,
 ol {
   list-style: none;

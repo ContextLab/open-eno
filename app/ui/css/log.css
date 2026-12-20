@@ -253,25 +253,18 @@
   margin-left: var(--space-2);
 }
 
-.log-skipped {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
+/* Folders left out: the folder's name in a column of its own, the reason whole beside it. */
+.log-skipped th.log-skipped-folder {
+  width: 32%;
 }
 
-.log-skipped li {
-  display: grid;
-  gap: 2px;
+.log-skipped td {
+  vertical-align: top;
 }
 
-.log-skipped-folder {
-  color: var(--text);
-}
-
-.log-skipped .field-note {
-  margin: 0;
+.log-skipped td.log-skipped-reason {
+  color: var(--text-2);
+  white-space: normal;
 }
 
 @media (max-width: 1180px) {

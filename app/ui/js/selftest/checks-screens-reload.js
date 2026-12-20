@@ -54,6 +54,12 @@ if (location.hash !== "#reloaded") {
         info.lines_read_back = a.state.session.lines.length;
         // Sound cannot begin again without a press: the screen says so and offers the button.
         info.sound_status = a.sound.status();
+        // Whether sound is really being made: the audio clock moves and the context runs.
+        const ctx = a.sound.context();
+        const c0 = ctx?.currentTime ?? null;
+        await sleep(500);
+        info.audio_context_state = ctx?.state ?? null;
+        info.audio_clock_moved_s = ctx ? ctx.currentTime - c0 : null;
         info.sound_words = text("sound-words");
         info.bring_back_shown = has("sound-bring-back") && el("sound-bring-back").getClientRects().length > 0;
         info.bring_back_says = info.bring_back_shown ? text("sound-bring-back") : null;

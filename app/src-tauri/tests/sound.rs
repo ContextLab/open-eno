@@ -816,6 +816,12 @@ fn the_panel_names_its_buttons_keeps_saving_quiet_and_shows_a_meter_that_is_read
     assert_eq!(p["save_form_hidden_after_cancel"], true);
     assert_eq!(p["save_disabled_for_a_name_of_spaces"], true);
     assert_eq!(p["desk_labels_in_one_style"], true, "{}", p["desk_labels"]);
+    // One heading over the preset's place: it reads "Save these settings as" while the form
+    // is open, with the kind before it and the volume after.
+    assert_eq!(
+        p["desk_labels"],
+        serde_json::json!(["Session kind", "Save these settings as", "Volume"]),
+    );
     assert_eq!(p["own_settings_shown_in_the_list"], true);
     // Sliders: a value or two named ends, never neither and never both; the ends are spoken.
     assert!(p["sliders"].as_u64().unwrap() >= 10, "{}", p["sliders"]);

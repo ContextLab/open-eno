@@ -84,6 +84,9 @@ async function sweep(found, name, { pictures = false } = {}) {
           pages += 1;
           if (pages <= 2 || next.disabled) await note(found, `${at}${tabName}>${label(next)}${pages}`, false);
         }
+        // Back to the first page, so that the next tab and the next size page it as well.
+        const back = next.closest("[data-pager]")?.querySelector('[data-role$="-prev"]');
+        for (let i = 0; back && !back.disabled && back.isConnected && i < 60; i += 1) back.click();
       }
     }
     if (tabs) tabsNow()[0]?.click();
@@ -144,6 +147,16 @@ register(
       await sweep(found, "session_baseline", { pictures: true });
       await dialog(found, a, "sound", "sound_dialog");
       await dialog(found, a, "fit", "fit_dialog");
+      await a.endSession();
+      await sessionEnded(20000);
+    });
+
+    // The same at its own speed with twelve long labels and a long task: every tab at every
+    // size, and every page of the desk's labels.
+    await stage("session_live_long", async () => {
+      await runSession(a, { source: "demo1", kind: "focus", labels: [...LONG, ...Array.from({ length: 9 }, (_, i) => `${i} ${LONG[i % 3]}`.slice(0, 60))], until: 3 });
+      await a.switchTask(LONG[2]);
+      await sweep(found, "session_live_long", { pictures: true });
       await a.endSession();
       await sessionEnded(20000);
     });

@@ -296,16 +296,24 @@ export function createLog(app, frame) {
     entriesPanel.replaceChildren(filters, entryTable, el("div", { class: "log-foot" }, [entryPager.element]));
   }
 
-  const skippedList = el("ul", { class: "log-skipped", role: "skipped-list" });
+  // A table like the Log's others: the folder by its name, and beside it, whole, why it was
+  // left out. Five to a page: a reason may take two lines.
+  const skippedBody = el("tbody", { role: "skipped-list" });
+  const skippedTable = el("table", { class: "table table-fixed log-skipped", role: "skipped-table" }, [
+    el("thead", {}, [el("tr", {}, [el("th", { scope: "col", class: "log-skipped-folder", text: W.skipped_folder }), el("th", { scope: "col", text: W.skipped_reason })])]),
+    skippedBody,
+  ]);
   const skippedPager = createPager({
     role: "skipped",
-    perPage: 7,
+    perPage: 5,
     render: (shown) =>
-      skippedList.replaceChildren(
-        ...shown.map((s) => el("li", { role: "skipped-folder" }, [el("span", { class: "log-skipped-folder cut", "data-typed": "", title: s.folder, text: s.folder }), el("span", { class: "field-note cut", title: s.reason, text: s.reason })])),
+      skippedBody.replaceChildren(
+        ...shown.map((s) =>
+          el("tr", { role: "skipped-folder" }, [el("td", { class: "label-cell cut", "data-typed": "", title: s.folder, text: s.folder }), el("td", { class: "log-skipped-reason", text: s.reason })]),
+        ),
       ),
   });
-  skippedPanel.replaceChildren(el("p", { class: "group-note", text: W.skipped_note }), skippedList, skippedPager.element);
+  skippedPanel.replaceChildren(el("p", { class: "group-note", text: W.skipped_note }), skippedTable, skippedPager.element);
   function renderSkipped() {
     skippedPager.set(list.skipped);
   }

@@ -120,7 +120,7 @@ export function createSession(app, frame) {
     },
   });
   const soundWords = el("p", { class: "field-note", role: "sound-words" });
-  const bringBack = button(W.sound_bring_back, { role: "sound-bring-back", onclick: () => app.sound.resume().then(showSound, showSound) });
+  const bringBack = button(W.sound_bring_back, { role: "sound-bring-back", onclick: () => app.soundBack().then(showSound, showSound) });
   const soundSettings = el("button", { type: "button", class: "link-button", role: "sound-settings", text: W.sound_settings, onclick: () => app.open("sound") });
   const soundControls = el("div", { class: "session-sound-controls" }, [
     el("div", { class: "session-volume-field" }, [el("label", { for: volumeId, text: WORDS.sound.labels.volume }), volume]),
@@ -233,7 +233,8 @@ export function createSession(app, frame) {
       return;
     }
     const status = app.sound.status();
-    const blocked = status === "blocked" && session.live;
+    // Not playing: the context is held back, or (on a page that joined) it never started.
+    const blocked = (status === "blocked" || (status === "off" && session.sound_failed === true)) && session.live;
     soundWords.textContent = blocked ? W.sound_blocked : "";
     bringBack.hidden = !blocked;
     if (document.activeElement !== volume) volume.value = String(app.state.ui.volume);

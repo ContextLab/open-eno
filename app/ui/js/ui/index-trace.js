@@ -31,7 +31,18 @@ export function createIndexTrace(canvas, { kind, measure, window_seconds = null 
   let drawn = null;
   let mark = null;
 
-  function draw() {
+  // A chart on a tab that is not shown is not drawn: it is drawn once when its tab is chosen,
+  // or when someone asks what it holds.
+  let pending = false;
+  let draws = 0;
+  function draw(forced = false) {
+    if (!forced && canvas.closest(".is-away")) {
+      pending = true;
+      return;
+    }
+    pending = false;
+    draws += 1;
+    canvas.dataset.draws = String(draws);
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     const points = trace(lines, kind, measure);
@@ -229,6 +240,10 @@ export function createIndexTrace(canvas, { kind, measure, window_seconds = null 
 
   const observer = new ResizeObserver(() => draw());
   observer.observe(canvas);
+  const onShown = () => {
+    if (pending && !canvas.closest(".is-away")) draw();
+  };
+  document.addEventListener("tab-shown", onShown);
 
   return {
     /**
@@ -247,7 +262,10 @@ export function createIndexTrace(canvas, { kind, measure, window_seconds = null 
       draw();
     },
     /** What the last drawing held, as numbers. */
-    describe: () => drawn,
+    describe() {
+      if (pending) draw(true);
+      return drawn;
+    },
     /** The second at a horizontal place in the canvas (CSS pixels from its left edge). */
     secondAt(px) {
       if (!drawn || !canvas.clientWidth) return null;
@@ -255,6 +273,7 @@ export function createIndexTrace(canvas, { kind, measure, window_seconds = null 
     },
     dispose() {
       observer.disconnect();
+      document.removeEventListener("tab-shown", onShown);
     },
   };
 }

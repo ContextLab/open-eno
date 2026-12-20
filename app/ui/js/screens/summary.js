@@ -102,7 +102,13 @@ function scoreBlock(view, which, large) {
         say(WORDS.score.explain.not_clean, { k: view.scores.not_clean_s, m: view.scores.counted_s }),
         WORDS.score.explain.method,
       ];
-  const what = whatIsThis("", `explain-score-${which}`);
+  const what = whatIsThis("", `explain-score-${which}`, none ? WORDS.score[`none_${which}`] : say(WORDS.score[which], { n }));
+  // The score counts every second with a value; the labels call the unusable ones "No
+  // reading". Both are as defined, and where they differ the explanation says so.
+  if (!none && view.scores.not_clean_s > 0) {
+    what.also.textContent = WORDS.score.explain.counted;
+    what.also.hidden = false;
+  }
   // One sentence to an element, with a space between them.
   what.words.replaceChildren(...[].concat(words).flatMap((sentence, i) => (i ? [" ", el("span", { text: sentence })] : [el("span", { text: sentence })])));
   return el("div", { class: `score${large ? " score-first" : ""}` }, [
@@ -110,7 +116,7 @@ function scoreBlock(view, which, large) {
       el("p", { class: "score-text", role: `score-${which}`, text: none ? WORDS.score[`none_${which}`] : say(WORDS.score[which], { n }) }),
       what.link,
     ]),
-    what.words,
+    what.box,
   ]);
 }
 

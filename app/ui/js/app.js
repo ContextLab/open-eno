@@ -223,8 +223,11 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     const last = s.lines.length ? s.lines[s.lines.length - 1].second : 0;
     if (!(line.second > last)) return;
     // A run of seconds without a line. (A long gap in the signal has no lines either: the
-    // `session` event that follows names its end, and the run is then taken out again.)
-    if (line.second > last + 1 && (last > 0 || s.joined) && line.second - 1 !== s.baseline_from_s) s.missed.push([last + 1, line.second - 1]);
+    // `session` event that follows names its end, and its seconds are then taken out again.)
+    if (line.second > last + 1 && (last > 0 || s.joined)) {
+      const run = afterGap([last + 1, line.second - 1], s.baseline_from_s);
+      if (run) s.missed.push(run);
+    }
     s.lines.push(line);
     if (line.second > s.second) s.second = line.second;
     if (s.music) sound.onMetrics(line);
@@ -245,7 +248,8 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     s.baseline = event.baseline;
     s.baseline_from_s = event.baseline_from_s ?? 0;
     // The seconds of a long gap were never sent: they are not seconds the page missed.
-    if (s.baseline_from_s > 0) s.missed = s.missed.filter((run) => run[1] !== s.baseline_from_s);
+    // What the page did miss after the gap (the first lines of the new part) stays.
+    if (s.baseline_from_s > 0) s.missed = s.missed.map((run) => afterGap(run, s.baseline_from_s)).filter(Boolean);
     s.seconds = event.seconds;
     s.seconds_at = event.second;
     s.save_error = event.save_error ?? null;
@@ -411,12 +415,24 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
 
   // --- where things stand ----------------------------------------------------------------
 
+  /**
+   * A run of seconds without a line, less the long gap that ends at second `from` (where the
+   * backend says the new baseline starts): the gap's seconds never had a line, so they were
+   * not missed. Whatever lies after `from` in the run was; null when nothing does. This does
+   * not rest on the first line of the new part having arrived.
+   */
+  function afterGap([first, last], from) {
+    if (!(from > 0) || from < first || from > last) return [first, last];
+    return from < last ? [from + 1, last] : null;
+  }
+
   /** The runs of seconds `lines` has no line of, but for the long gaps the backend names. */
   function missedRuns(lines, s) {
     const runs = [];
     let last = 0;
     for (const line of lines) {
-      if (line.second > last + 1 && line.second - 1 !== s.baseline_from_s) runs.push([last + 1, line.second - 1]);
+      const run = line.second > last + 1 ? afterGap([last + 1, line.second - 1], s.baseline_from_s) : null;
+      if (run) runs.push(run);
       last = line.second;
     }
     return runs;
@@ -464,10 +480,15 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     // if it is not behind them.
     if (now.metrics && !(s.lines.length && s.lines[s.lines.length - 1].second >= now.metrics.second)) takeLine(now.metrics);
     if (!(s.second > now.session.second)) takeSession(now.session);
-    // Sound cannot begin without a press: the session screen offers to bring it back.
+    // The sound is started as at any start. Where the web view lets it run without a press
+    // it plays; where it does not, or the start fails, the session screen says that it is not
+    // playing and offers to bring it back.
     if (started.with_sound) {
       s.music = true;
-      sound.start({ kind: s.kind, settings: soundSettings(s.kind), volume: state.ui.volume, muted: state.ui.muted }).catch(() => {});
+      sound.start({ kind: s.kind, settings: soundSettings(s.kind), volume: state.ui.volume, muted: state.ui.muted }).catch(() => {
+        s.sound_failed = true;
+        notify("settings");
+      });
     }
     notify("session");
     go("session");
@@ -595,6 +616,14 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
   const app = {
     state,
     sound,
+    /** Bring the session's sound back from a press: resumed, or started if it never began. */
+    async soundBack() {
+      const s = state.session;
+      if (s?.live && s.music && sound.status() === "off") {
+        await sound.start({ kind: s.kind, settings: soundSettings(s.kind), volume: state.ui.volume, muted: state.ui.muted });
+        s.sound_failed = false;
+      } else await sound.resume();
+    },
     frame,
     words: WORDS,
     subscribe(fn) {
