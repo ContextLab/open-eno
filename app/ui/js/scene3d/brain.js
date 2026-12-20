@@ -152,9 +152,30 @@ export function createBrain(stage, meshes) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.renderOrder = 2;
   stage.scene.add(mesh);
+  // The same surface drawn into the depth buffer only, before anything see-through. With it,
+  // a see-through brain shows the nearest part of its surface at each point and nothing of
+  // the folds behind. Without it the triangles blend in the order of the file, and a fold
+  // behind shows through wherever it happens to be drawn first: patches of another shade.
+  // It lies a hair behind the surface so that the surface itself always passes.
+  const nearest = new THREE.Mesh(
+    geometry,
+    new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
+  );
+  nearest.renderOrder = 1;
+  nearest.visible = false;
+  stage.scene.add(nearest);
   let cellAt = null;
   return {
     mesh,
+    /** Draw the brain see-through (`opacity` below 1) or solid (1), or not at all. */
+    setLook(opacity, visible = true) {
+      material.transparent = opacity < 1;
+      material.opacity = opacity;
+      material.depthWrite = true;
+      material.needsUpdate = true;
+      mesh.visible = visible;
+      nearest.visible = visible && opacity < 1;
+    },
     /**
      * Whether a point is inside the brain with `room_mm` to spare in every direction along
      * the three axes.

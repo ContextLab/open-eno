@@ -11,7 +11,9 @@
   project, from whose `meshes.json` the head in `meshes.json` here comes). It stands for a
   head in general; it is not the head of anyone who used this app.
 - **Brain surface.** fsaverage, the average subject of FreeSurfer: its pial surface at
-  fsaverage5 resolution (20484 vertices). What was read about its licence, and what was not
+  fsaverage5 resolution (20484 vertices). Changes made: 72 of its vertices were moved, by at
+  most 1.5 mm, so that the two halves no longer reach into each other and no triangles cut
+  each other (`scripts/meshes/repair_meshes.py`). What was read about its licence, and what was not
   found, is in `docs/analysis.md` ("Where the weights come from").
 - **3D drawing.** three.js r128, by Mr.doob and the three.js authors, MIT licence
   (`../vendor/three/LICENSE`).

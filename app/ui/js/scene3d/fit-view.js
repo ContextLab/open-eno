@@ -72,9 +72,7 @@ export function createFitView(container, meshes, fit, opts = {}) {
   createHead(stage, meshes);
   const brain = createBrain(stage, meshes);
   // The brain is only a hint here: the fit is about the headset.
-  brain.mesh.material.transparent = true;
-  brain.mesh.material.opacity = 0.35;
-  brain.mesh.material.depthWrite = false;
+  brain.setLook(0.35);
   const headset = createHeadset(stage, fit);
   const colours = stateColours();
   const textures = Object.fromEntries(["good", "weak", "off", "none"].map((s) => [s, markTexture(s, colours[s])]));
