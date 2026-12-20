@@ -367,9 +367,26 @@ mod picture {
     pub unsafe fn take(
         view: *mut c_void,
         region: Option<[f64; 4]>,
+        viewport: Option<[f64; 2]>,
         done: Sender<Result<Picture, String>>,
     ) {
         let view = view.cast::<AnyObject>();
+        // The web view can be larger than what the page lays out in (it was 32 points higher
+        // under one system's title bar); a picture of the viewport alone is asked for by size.
+        let config: *mut AnyObject = match viewport {
+            Some([width, height]) => {
+                let config: *mut AnyObject = msg_send![class!(WKSnapshotConfiguration), new];
+                let rect = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                };
+                let _: () = msg_send![config, setRect: rect];
+                config
+            }
+            None => std::ptr::null_mut(),
+        };
         let handler = RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
             let result = if image.is_null() {
                 Err("the web view gave no picture".to_string())
@@ -381,9 +398,46 @@ mod picture {
         });
         let _: () = msg_send![
             view,
-            takeSnapshotWithConfiguration: std::ptr::null_mut::<AnyObject>(),
+            takeSnapshotWithConfiguration: config,
             completionHandler: &*handler,
         ];
+        if !config.is_null() {
+            // The web view keeps its own copy.
+            let _: () = msg_send![config, release];
+        }
+    }
+
+    /// A rectangle as AppKit takes one (`CGRect`: an origin and a size, four doubles).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+
+    // SAFETY: four doubles in the order and layout of `CGRect`.
+    unsafe impl objc2::encode::Encode for Rect {
+        const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct(
+            "CGRect",
+            &[
+                objc2::encode::Encoding::Struct(
+                    "CGPoint",
+                    &[
+                        objc2::encode::Encoding::Double,
+                        objc2::encode::Encoding::Double,
+                    ],
+                ),
+                objc2::encode::Encoding::Struct(
+                    "CGSize",
+                    &[
+                        objc2::encode::Encoding::Double,
+                        objc2::encode::Encoding::Double,
+                    ],
+                ),
+            ],
+        );
     }
 
     unsafe fn read(image: *mut AnyObject, region: Option<[f64; 4]>) -> Result<Picture, String> {
@@ -454,13 +508,15 @@ mod picture {
 
 /// Save a picture of the web view as `<name>.png` and say what is in it: its size in pixels,
 /// how many distinct colours it has, and how many inside `region` (left, top, width, height
-/// as fractions of the picture) when one is given.
+/// as fractions of the picture) when one is given. With `viewport` (a width and a height in
+/// points) the picture is of that much of the web view from its top-left corner.
 #[tauri::command(async)]
 pub fn selftest_snapshot(
     window: tauri::WebviewWindow,
     out: State<'_, OutDir>,
     name: String,
     region: Option<[f64; 4]>,
+    viewport: Option<[f64; 2]>,
 ) -> Result<serde_json::Value, String> {
     if !plain_name(&name) {
         return Err(format!(
@@ -473,7 +529,7 @@ pub fn selftest_snapshot(
         window
             .with_webview(move |webview| {
                 // SAFETY: Tauri runs this on the main thread and hands over its own web view.
-                unsafe { picture::take(webview.inner(), region, done) };
+                unsafe { picture::take(webview.inner(), region, viewport, done) };
             })
             .map_err(|e| e.to_string())?;
         let picture = answer
@@ -494,7 +550,7 @@ pub fn selftest_snapshot(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, out, region);
+        let _ = (window, out, region, viewport);
         Err("pictures of the web view are taken on macOS only".into())
     }
 }
@@ -575,7 +631,13 @@ pub fn selftest_window(
     let visible = window.is_visible().map_err(|e| e.to_string())?;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(after_ms));
-        let _ = if shown { window.show() } else { window.hide() };
+        let _ = if shown {
+            // Shown and made the window that takes the keys: another program may have come
+            // in front since the run began.
+            window.show().and_then(|()| window.set_focus())
+        } else {
+            window.hide()
+        };
     });
     Ok(visible)
 }

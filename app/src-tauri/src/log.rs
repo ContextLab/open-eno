@@ -80,6 +80,8 @@ pub struct SessionEntry {
     pub finished: bool,
     pub ended_by: Option<EndedBy>,
     pub parts: u32,
+    /// How many of the parts have no recording (it could not be started).
+    pub unrecorded_parts: u32,
     pub model: String,
     pub measure: Measure,
     pub seconds: Seconds,
@@ -548,6 +550,7 @@ fn load(folder: &Path) -> Result<Loaded, String> {
         finished: session.finished,
         ended_by: session.ended_by,
         parts: session.parts.len() as u32,
+        unrecorded_parts: session.parts.iter().filter(|part| !part.recorded).count() as u32,
         model: session.model.clone(),
         measure: session.measure,
         seconds,

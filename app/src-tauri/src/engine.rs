@@ -216,6 +216,9 @@ pub struct SessionEvent {
     /// Seconds the current task stretch has run.
     pub task_s: f64,
     pub baseline: BaselineProgress,
+    /// The session second at which the baseline of `baseline` began: 0, or where the
+    /// analysis started again after a long gap.
+    pub baseline_from_s: u64,
     pub seconds: Seconds,
     pub saved: bool,
     pub save_error: Option<String>,
@@ -939,6 +942,7 @@ impl Worker {
             task: task.and_then(|t| t.label.clone()),
             task_s: task.map_or(0.0, |t| (self.second as f64 - t.start_s).max(0.0)),
             baseline: self.progress,
+            baseline_from_s: self.offset_s,
             seconds: self.seconds,
             saved: self.folder.is_some(),
             save_error: self.save_error.clone(),

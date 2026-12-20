@@ -307,8 +307,10 @@ fn in_use(app: &AppHandle) -> Result<(Settings, PathBuf), String> {
 }
 
 /// The newest of what the page is sent, kept so that a page that missed events (a hidden
-/// page can be held back whole for minutes) can ask where things stand. Its lock is taken
-/// only to put one value in or to copy them out, never together with the hub's.
+/// page can be held back whole for minutes) can ask where things stand. Its lock is held
+/// only to put one value in or to copy them out. It may be taken while the hub's is held
+/// (`set_replay_speed` and `current_state` do); the hub's is never taken while this one is
+/// held, so the two cannot wait on each other.
 #[derive(Default)]
 struct Latest {
     source: Option<ReplayInfo>,
@@ -316,6 +318,8 @@ struct Latest {
     contact: Option<Value>,
     metrics: Option<Value>,
     session: Option<Value>,
+    /// What `start_session` answered for the session of `session`, with what it was asked.
+    started: Option<Value>,
 }
 
 static LATEST: Mutex<Latest> = Mutex::new(Latest {
@@ -324,6 +328,7 @@ static LATEST: Mutex<Latest> = Mutex::new(Latest {
     contact: None,
     metrics: None,
     session: None,
+    started: None,
 });
 
 fn latest() -> MutexGuard<'static, Latest> {
@@ -348,6 +353,12 @@ pub struct CurrentState {
     pub metrics: Option<Value>,
     /// The payload of the last `session` event.
     pub session: Option<Value>,
+    /// Whether a session is running now.
+    pub running: bool,
+    /// For the running or last session: what `start_session` answered, with the `kind`,
+    /// `planned_s` and whether sound settings were given (`with_sound`). A page that loads
+    /// while a session runs shows the session from this.
+    pub started: Option<Value>,
 }
 
 /// A sink that sends every event to the page under the event's name, and keeps the newest
@@ -378,9 +389,19 @@ fn sink(app: &AppHandle) -> Sink {
 /// since it may have missed events. No path is in the answer.
 #[tauri::command]
 pub fn current_state() -> CurrentState {
-    let may_save = hub().source.as_ref().is_some_and(Source::may_save);
+    let (may_save, running) = {
+        let hub = hub();
+        (
+            hub.source.as_ref().is_some_and(Source::may_save),
+            hub.engine
+                .as_ref()
+                .is_some_and(|engine| engine.is_running()),
+        )
+    };
     let latest = latest();
     CurrentState {
+        running,
+        started: latest.started.clone(),
         source: latest.source.clone(),
         may_save,
         link: latest.link.clone(),
@@ -611,7 +632,13 @@ pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, 
         let mut latest = latest();
         latest.metrics = None;
         latest.session = None;
+        latest.started = None;
     }
+    let asked = serde_json::json!({
+        "kind": args.kind,
+        "planned_s": args.planned_s,
+        "with_sound": args.sound.is_some(),
+    });
     let started = (|| {
         if let Some(preview) = preview {
             preview.end();
@@ -621,9 +648,18 @@ pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, 
     })();
     match started {
         Ok((engine, started)) => {
-            let mut hub = hub();
-            hub.engine = Some(Arc::new(engine));
-            hub.starting = false;
+            {
+                let mut hub = hub();
+                hub.engine = Some(Arc::new(engine));
+                hub.starting = false;
+            }
+            // The answer is kept with what was asked, for a page that loads later.
+            if let Ok(Value::Object(mut kept)) = serde_json::to_value(&started) {
+                if let Value::Object(asked) = asked {
+                    kept.extend(asked);
+                }
+                latest().started = Some(Value::Object(kept));
+            }
             Ok(started)
         }
         Err(why) => {
@@ -889,8 +925,22 @@ pub fn selftest_remove_session_folder(app: AppHandle, id: String) -> Result<(), 
     std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())
 }
 
+/// In a self-test run: put a plain file where the next part of the saved session `id` would
+/// make its folder (`part-02`), so that the recording of that part cannot be started.
+#[tauri::command(async)]
+pub fn selftest_block_next_part(app: AppHandle, id: String) -> Result<(), String> {
+    selftest_dir().ok_or("this is not a self-test run")?;
+    log::check_id(&id)?;
+    let folder = in_use(&app)?.1.join(&id);
+    if !folder.is_dir() {
+        return Err("there is no such session folder".to_string());
+    }
+    std::fs::write(folder.join("part-02"), "in the way").map_err(|e| e.to_string())
+}
+
 /// The names of the commands of a self-test run only.
-const SELFTEST_ONLY: [&str; 8] = [
+const SELFTEST_ONLY: [&str; 9] = [
+    "selftest_block_next_part",
     "selftest_remove_session_folder",
     "selftest_broken_folder",
     "selftest_source",
@@ -968,7 +1018,8 @@ pub fn beside(
         selftest_quit,
         selftest_switch_task_at,
         selftest_broken_folder,
-        selftest_remove_session_folder
+        selftest_remove_session_folder,
+        selftest_block_next_part
     ]);
     move |invoke| {
         let name = invoke.message.command();
