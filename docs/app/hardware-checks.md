@@ -24,6 +24,7 @@ Build and start the app as `app/README.md` says, then:
 |Open About|The credits are shown, with the head scan's line: "Infinite, 3D Head Scan" by Lee Perry-Smith, licensed under CC BY 3.0|
 |Cover the app's window with another window during a session for a minute, then bring it back|Within a second the clock, the label and the task timer are right again; if seconds were missed the screen says which|
 |Turn on "Reduce motion" in the system's Accessibility settings, start the app|The head does not turn by itself, nothing fades, and on the Network screen the play button reads "Step one second"|
+|Start a session with music, hide the app (Command-H), and run a program that keeps every processor core busy for five minutes|The music goes on without gaps. Not yet known: the automated check of sound with the window hidden recorded nothing once, on a Mac whose load average was above 20, and it cannot tell a starved check from a real drop-out|
 
 ## With a headset
 
