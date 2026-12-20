@@ -258,7 +258,11 @@ fn every_screen_is_reached_and_used_by_keyboard() {
     let s = &front().result("shell")["info"];
     assert_eq!(
         s["screens_reached_by_keyboard"],
-        serde_json::json!(["start", "fit", "session", "summary", "network", "log"]),
+        // ... then a saved session: started, ended by itself, opened from the Log
+        serde_json::json!([
+            "start", "fit", "session", "summary", "network", "log", "session", "summary", "log",
+            "summary"
+        ]),
         "{s:#}"
     );
     assert_eq!(
@@ -303,6 +307,7 @@ fn every_screen_is_reached_and_used_by_keyboard() {
         "summary: summary-view-tab-trace",
         "summary: summary-view-tab-tasks",
         "summary: summary-view-tab-brain",
+        "saved summary: summary-view-tab-recording",
         "network: network-view-tab-links",
         "network: network-view-tab-tasks",
         "network: network-view-tab-average",
@@ -907,11 +912,62 @@ fn the_log_marks_a_part_with_no_recording_and_shows_the_note() {
     assert!(r["rows_of_the_session"].as_u64().unwrap() >= 1, "{r:#}");
     assert_eq!(r["every_row_marks_the_part"], true, "{r:#}");
     assert_eq!(r["note_button"], true, "{r:#}");
-    assert_eq!(
-        r["note_words_end_with_the_backends_sentence"], true,
+    // The whole of what the session's file says, not a line of it with an ellipsis.
+    assert_eq!(r["note_words_are_the_backends_sentence"], true, "{r:#}");
+    for width in ["1024", "1440"] {
+        let fit = &r["note_fits"][width];
+        assert_eq!(fit["wrong"], serde_json::json!([]), "{width}: {r:#}");
+        assert_eq!(fit["cut"], false, "{width}: {r:#}");
+    }
+}
+
+/// A run of its own in which the web view is reloaded while a session runs.
+fn reload() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        run_app_with(
+            "screens-reload",
+            &[("OPEN_ENO_APP_SELFTEST_CHECKS", "reload")],
+        )
+    })
+}
+
+#[test]
+fn a_web_view_reloaded_during_a_session_shows_it_and_its_sound_goes_on_or_is_offered() {
+    // demo at 4 x, saved, with music; `location.reload()` at second 40
+    let r = &reload().result("after_the_reload")["info"];
+    assert_eq!(r["address_says_reloaded"], true, "{r:#}");
+    assert_eq!(r["before"]["sound_before"], "running", "{r:#}");
+    assert_eq!(r["screen"], "session", "{r:#}");
+    assert_eq!(r["session_is_the_one_before"], true, "{r:#}");
+    assert_eq!(r["end_is_offered"], true, "{r:#}");
+    assert_eq!(r["clock_is_the_backends"], true, "{r:#}");
+    assert_eq!(r["went_on_from_before"], true, "{r:#}");
+    assert_eq!(r["task_shown"], "Before the reload", "{r:#}");
+    assert!(r["lines_read_back"].as_u64().unwrap() >= 30, "{r:#}");
+    // The new page was given no press: no sound yet, and the button that brings it back.
+    // The sound goes on by itself in this web view (it asks for no press); where it does
+    // not, the screen must offer the button that brings it back.
+    assert!(
+        r["sound_status"] == "running"
+            || (r["bring_back_shown"] == true && r["bring_back_is_the_wording"] == true),
         "{r:#}"
     );
-    assert_eq!(r["note_expanded"], true);
+    assert_eq!(r["ended_and_summary_shown"], true, "{r:#}");
+}
+
+#[test]
+fn a_session_ended_at_its_limit_has_a_note_and_the_log_shows_it_whole() {
+    // demo, with the longest a session may last set to 20 s for this run
+    let r = &resync().result("session_note")["info"];
+    assert_eq!(r["note_is_the_engines"], true, "{r:#}");
+    assert_eq!(r["note_button"], true, "{r:#}");
+    assert_eq!(r["note_words_are_the_backends_sentence"], true, "{r:#}");
+    for width in ["1024", "1440"] {
+        let fit = &r["note_fits"][width];
+        assert_eq!(fit["wrong"], serde_json::json!([]), "{width}: {r:#}");
+        assert_eq!(fit["cut"], false, "{width}: {r:#}");
+    }
 }
 
 #[test]
@@ -1156,6 +1212,16 @@ fn nothing_scrolls_and_every_control_is_inside_the_window() {
     );
     assert_eq!(r["stages_that_stopped"], serde_json::json!({}));
     assert!(r["states"].as_u64().unwrap() >= 200, "{}", r["states"]);
+    // at the smallest size, the usual one and one between them
+    for at in ["@1024", "@1200", "@1440"] {
+        let n = r["found"]["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|k| k.as_str().unwrap().contains(at))
+            .count();
+        assert!(n >= 60, "{at}: {n}");
+    }
     assert_eq!(
         r["found"]["wrong"],
         serde_json::json!({}),
@@ -1163,6 +1229,57 @@ fn nothing_scrolls_and_every_control_is_inside_the_window() {
         r["found"]["wrong"]
     );
     assert_eq!(r["found"]["pictures_not_taken"], serde_json::json!([]));
+    // The Log with 200 sessions in one week: paged, the count says 200.
+    assert_eq!(r["log_200_sessions"], 200, "{}", r["log_200_count"]);
+    let kept = &r["page_after_a_setting_was_saved"];
+    assert!(kept["before"].as_str().unwrap().starts_with("8–"), "{kept}");
+    assert_eq!(kept["after"], kept["before"], "{kept}");
+    // What the run opened it really opened, and closed again.
+    assert_eq!(r["found"]["not_opened"], serde_json::json!([]));
+    assert_eq!(r["found"]["not_closed"], serde_json::json!([]));
+    let opened = serde_json::to_string(&r["found"]["opened"]).unwrap();
+    for more in [
+        "More tone settings",
+        "More melody settings",
+        "More pulse settings",
+        "More beat settings",
+        "More following settings",
+        "preset-save-open",
+    ] {
+        for at in ["@1024", "@1440"] {
+            assert!(
+                r["found"]["opened"].as_array().unwrap().iter().any(|k| k
+                    .as_str()
+                    .unwrap()
+                    .contains(more)
+                    && k.as_str().unwrap().contains(at)
+                    && k.as_str().unwrap().contains("sound")),
+                "{more} {at} not in {opened}"
+            );
+        }
+    }
+    // A message too long for the head is read whole in its dialog, at both sizes.
+    let m = &r["messages"];
+    assert!(m["longest_letters"].as_u64().unwrap() > 150, "{m}");
+    assert!(m["refusal"].as_str().unwrap().len() > 10, "{m}");
+    for at in ["alert log 1024", "alert log 1440", "status log 1024"] {
+        assert!(
+            m["read_whole"].as_array().unwrap().iter().any(|k| k == at),
+            "{at}: {m}"
+        );
+    }
+    // The rules can fail: the page drawn at twice its size is found wanting in each way.
+    let small = &r["too_small"];
+    assert_eq!(small["zoom"], "2", "{small}");
+    assert_eq!(
+        small["fits_again_at_the_usual_size"],
+        serde_json::json!([]),
+        "{small}"
+    );
+    for part in ["log", "settings_dialog"] {
+        assert_eq!(small[part]["text_outside"], true, "{small}");
+        assert_eq!(small[part]["control_outside"], true, "{small}");
+    }
     // The buttons of a paged list are reached and pressed with the keyboard.
     assert_eq!(r["pager_by_keyboard"]["next_reached_by_tab"], true, "{r:#}");
     assert_eq!(r["pager_by_keyboard"]["space_showed_the_next_page"], true);
@@ -1196,6 +1313,17 @@ fn a_drag_turns_the_head_the_way_the_pointer_goes() {
         );
         assert!(
             v["drag_down_moved_y"].as_f64().unwrap() > 5.0,
+            "{view}: {v:#}"
+        );
+        // Only the main button turns; a second finger makes no jump.
+        assert!(
+            v["right_button_drag_moved_x"].as_f64().unwrap().abs() < 0.5,
+            "{view}: {v:#}"
+        );
+        let one = v["one_finger_moved_x"].as_f64().unwrap();
+        assert!(one > 5.0, "{view}: {v:#}");
+        assert!(
+            (v["two_fingers_moved_x"].as_f64().unwrap() - one).abs() < 0.5,
             "{view}: {v:#}"
         );
         // The keys turn the way the same drag does.

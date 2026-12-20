@@ -37,6 +37,32 @@ function measure() {
   out.drag_left_moved_x = moved(() => drag(canvas, -40, 0)).x;
   out.drag_up_moved_y = moved(() => drag(canvas, 0, -40)).y;
   out.drag_down_moved_y = moved(() => drag(canvas, 0, 40)).y;
+  // Another button turns nothing; a second finger put down during a drag moves nothing.
+  const fireAs = (type, x, y, more) => {
+    const box = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, clientX: box.left + box.width / 2 + x, clientY: box.top + box.height / 2 + y, bubbles: true, cancelable: true, ...more }));
+  };
+  out.right_button_drag_moved_x = moved(() => {
+    fireAs("pointerdown", 0, 0, { button: 2, buttons: 2 });
+    fireAs("pointermove", 40, 0, { button: -1, buttons: 2 });
+    fireAs("pointerup", 40, 0, { button: 2, buttons: 0 });
+  }).x;
+  const one = { pointerType: "touch", pointerId: 11, isPrimary: true };
+  const two = { pointerType: "touch", pointerId: 12, isPrimary: false };
+  out.one_finger_moved_x = moved(() => {
+    fireAs("pointerdown", 0, 0, one);
+    fireAs("pointermove", 40, 0, one);
+    fireAs("pointerup", 40, 0, one);
+  }).x;
+  out.two_fingers_moved_x = moved(() => {
+    fireAs("pointerdown", 0, 0, one);
+    fireAs("pointerdown", 150, 60, two);
+    fireAs("pointermove", 40, 0, one);
+    fireAs("pointermove", 190, 60, two);
+    fireAs("pointerup", 190, 60, two);
+    fireAs("pointermove", 40, 0, one);
+    fireAs("pointerup", 40, 0, one);
+  }).x;
   out.arrow_right_moved_x = moved(() => key(canvas, "ArrowRight")).x;
   out.arrow_left_moved_x = moved(() => key(canvas, "ArrowLeft")).x;
   out.arrow_up_moved_y = moved(() => key(canvas, "ArrowUp")).y;

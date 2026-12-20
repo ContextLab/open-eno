@@ -104,7 +104,10 @@
   margin-top: var(--space-2);
 }
 
+/* The task of the moment has a line of its own, the whole width of the desk (26 letters
+   or so); the saved labels come two at a time, each wide enough for 16. */
 .task-current {
+  margin: 0;
   overflow: hidden;
   color: var(--text);
   font: 600 20px/1.25 var(--font-display);

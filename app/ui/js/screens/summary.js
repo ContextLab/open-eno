@@ -160,7 +160,7 @@ function taskTable(view, measure) {
     const chip = el("span", { class: "task-chip", "aria-hidden": "true" });
     if (fills.has(task.label ?? null)) chip.style.background = fills.get(task.label);
     const row = el("tr", { role: `task-row-${i}` }, [
-      el("td", { class: "label-cell cut", title: task.label ?? WORDS.session.task_none }, [chip, el("span", { role: "task-cell-label", text: task.label ?? WORDS.session.task_none })]),
+      el("td", { class: "label-cell cut", "data-typed": "", title: task.label ?? WORDS.session.task_none }, [chip, el("span", { role: "task-cell-label", text: task.label ?? WORDS.session.task_none })]),
       el("td", { class: "num", role: "task-cell-time", text: span(task.seconds) }),
       states ? el("td", { class: "num", role: "task-cell-state", text: span(task.state[measure][inState]) }) : null,
       states

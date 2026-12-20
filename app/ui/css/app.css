@@ -145,18 +145,35 @@ ol {
   font-size: 14px;
   line-height: 1.4;
   overflow: hidden;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+}
+
+/* A message that does not fit two lines: a few words and a button that opens it whole. */
+.frame-alert.is-long,
+.frame-status.is-long {
+  align-items: center;
+  gap: var(--space-3);
+  overflow: visible;
+}
+
+.frame-alert.is-long.is-shown,
+.frame-status.is-long.is-shown {
+  display: flex;
+}
+
+.message-words {
+  margin: 0;
+  max-width: 60ch;
+  overflow-wrap: anywhere;
 }
 
 .frame-alert.is-shown {
-  display: -webkit-box;
+  display: block;
   border: 1px solid var(--amber);
   color: var(--text);
 }
 
 .frame-status.is-shown {
-  display: -webkit-box;
+  display: block;
   border: 1px solid var(--field-edge);
   color: var(--text-2);
 }

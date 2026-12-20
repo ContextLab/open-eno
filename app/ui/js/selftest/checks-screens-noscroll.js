@@ -2,13 +2,17 @@
 // in each state of the data this run can make, at the smallest window and at 1440 by 900.
 // Nothing may scroll, nothing may be cut off, and every control lies inside the window.
 import { ENTRIES_SHOWN } from "../screens/log.js";
-import { all, app, click, el, has, openLink, press, sessionEnded, size, snap, tabTo, text, type, until, untilSecond } from "./drive.js";
+import { all, app, click, el, everyPage, has, openLink, press, sessionEnded, size, snap, tabTo, text, type, until, untilSecond } from "./drive.js";
 import { fits, scope } from "./fits.js";
+import { WORDS } from "../wording.js";
 import { invoke, register, sleep } from "./run.js";
 import { prepareSession } from "./steps.js";
 
+// The smallest window, the usual one, and one between them (a layout that holds at both
+// ends can still break between, where a row first wraps).
 const SIZES = [
   [1024, 700],
+  [1200, 760],
   [1440, 900],
 ];
 // Labels of the greatest length a label may have (60 characters).
@@ -57,20 +61,28 @@ async function sweep(found, name, { pictures = false } = {}) {
       // Every "more" of this tab: opened, measured, closed again.
       for (let m = 0; m < closedNow().length; m += 1) {
         const more = closedNow()[m];
-        const moreName = label(more);
+        const moreName = more.dataset.role ?? label(more);
         more.click();
-        await note(found, `${at}${tabName}+${moreName}`, pictures);
-        const back = [...scope().querySelectorAll('button[aria-expanded="true"]')].find((b) => label(b) === moreName) ?? scope().querySelector('button[aria-expanded="true"]');
-        back?.click();
         await sleep(60);
+        const key = `${at}${tabName}+${moreName}`;
+        if (more.getAttribute("aria-expanded") !== "true") found.not_opened.push(key);
+        else found.opened.push(key);
+        await note(found, key, pictures);
+        // Closed by the control that opened it; one that hides itself while open (the
+        // preset's "Save as") by the cancel control it shows instead.
+        if (seen(more)) more.click();
+        else scope().querySelector(`[data-role="${(more.dataset.role ?? "").replace(/-open$/, "-cancel")}"]`)?.click();
+        await sleep(60);
+        if (more.isConnected && more.getAttribute("aria-expanded") === "true") found.not_closed.push(key);
       }
       // Every page of every paged list of this tab.
       for (const next of [...scope().querySelectorAll('[data-pager] [data-role$="-next"]')].filter(seen)) {
         let pages = 0;
-        while (!next.disabled && next.isConnected && pages < 40) {
+        // The second and third pages, and the last (which may hold a single row).
+        while (!next.disabled && next.isConnected && pages < 60) {
           next.click();
           pages += 1;
-          if (pages <= 2) await note(found, `${at}${tabName}>${label(next)}${pages}`, false);
+          if (pages <= 2 || next.disabled) await note(found, `${at}${tabName}>${label(next)}${pages}`, false);
         }
       }
     }
@@ -102,7 +114,7 @@ register(
     const a = app();
     await a.ready;
     a.setStill(true);
-    const found = { states: [], wrong: {}, pictures_not_taken: [], ellipsis: 0 };
+    const found = { states: [], wrong: {}, pictures_not_taken: [], ellipsis: 0, opened: [], not_opened: [], not_closed: [] };
     const info = { found, stages_that_stopped: {} };
     // A stage that stops says so and the next one goes on, so that one run shows everything.
     const stage = async (name, fn) => {
@@ -200,15 +212,24 @@ register(
       await sweep(found, "log_sessions", { pictures: true });
       await invoke("selftest_broken_folder", { present: false });
       const list = await a.call("list_sessions");
+      const newest = new Date(Math.max(...list.sessions.map((s) => s.started_unix)) * 1000);
+      newest.setHours(0, 0, 0, 0);
+      newest.setDate(newest.getDate() - ((newest.getDay() + 6) % 7));
+      const monday = newest.getTime() / 1000;
       const many = [];
       for (let i = 0; many.length < 200; i += 1) {
         const entry = list.sessions[i % list.sessions.length];
-        many.push({ ...entry, id: `${entry.id}-${i}`, started_unix: entry.started_unix - 3600 * i });
+        // All in the week the Log opens on: ten minutes apart from that week's Monday.
+        many.push({ ...entry, id: `${entry.id}-${i}`, started_unix: monday + 600 * i });
       }
       a.go("log");
       await sleep(300);
       a.currentScreen().show({ sessions: many, skipped: Array.from({ length: 30 }, (_, i) => ({ folder: `folder-${i}-${LONG[0]}`, reason: LONG[1] })) }, {});
       await sweep(found, "log_200", { pictures: true });
+      el("log-view-tab-sessions").click();
+      await sleep(100);
+      info.log_200_count = text("entry-rows-count");
+      info.log_200_sessions = new Set(everyPage("entry-rows", () => all("entry-row")).map((row) => row.dataset.id)).size;
 
       // The buttons of a paged list, with the keyboard alone.
       await size(1024, 700);
@@ -226,6 +247,79 @@ register(
       out.count_back = text("entry-rows-count");
       out.previous_reached_and_went_back = back && out.count_back === out.count_before;
       info.pager_by_keyboard = out;
+      // A setting saved while the second page shows draws the Log anew: the page stays.
+      el("entry-rows-next").click();
+      const second = text("entry-rows-count");
+      await a.saveSettings({ measure: "own" });
+      await sleep(200);
+      el("log-view-tab-sessions").click();
+      info.page_after_a_setting_was_saved = { before: second, after: text("entry-rows-count") };
+      await a.saveSettings({ measure: "app" });
+    });
+
+    // Messages in the head: a refusal the backend really makes, and the longest sentence the
+    // app has, on the screen whose head has the least room and on the one with the most.
+    // One too long for the head is opened whole in its dialog.
+    await stage("messages", async () => {
+      const strings = [];
+      const walk = (o) => (typeof o === "string" ? strings.push(o) : o && typeof o === "object" ? Object.values(o).forEach(walk) : null);
+      walk(WORDS);
+      const longest = strings.sort((x, y) => y.length - x.length)[0];
+      info.messages = { longest_letters: longest.length, read_whole: [], refusal: null };
+      for (const screen of ["log", "start"]) {
+        a.go(screen);
+        await sleep(300);
+        await a.call("read_session", { id: "../x" }).catch(() => {});
+        info.messages.refusal = a.frame.alertText();
+        await sweep(found, `message_refusal_${screen}`, { pictures: true });
+        for (const kind of ["alert", "status"]) {
+          a.frame.alert("");
+          a.frame.status("");
+          a.frame[kind](longest);
+          await sweep(found, `message_long_${kind}_${screen}`, { pictures: true });
+          for (const [w, h] of SIZES) {
+            await size(w, h);
+            // What just happened clears itself after a while: it is said again.
+            a.frame[kind](longest);
+            await sleep(100);
+            if (!has(`${kind}-read`)) continue;
+            click(`${kind}-read`);
+            await until(() => a.dialog() === "message", 5000, "the message's dialog");
+            await note(found, `message_whole_${kind}_${screen}@${w}`, true);
+            if (text("message-words") === longest) info.messages.read_whole.push(`${kind} ${screen} ${w}`);
+            all("dialog-close").at(-1)?.click();
+            await until(() => a.dialog() === null, 5000, "the dialog to close");
+          }
+        }
+        a.frame.alert("");
+        a.frame.status("");
+      }
+    });
+
+        // The rules must be able to fail. The window cannot be made smaller than the app's
+    // smallest size, so the page is drawn at twice its size in the smallest window instead:
+    // nothing then fits, and each kind of fault must be found.
+    await stage("too_small", async () => {
+      const kinds = (list) => ({
+        document_scrolls: list.some((s) => s.startsWith("document:")),
+        text_outside: list.some((s) => s.startsWith("text ")),
+        control_outside: list.some((s) => /: box /.test(s)),
+        count: list.length,
+      });
+      a.go("log");
+      await sleep(300);
+      await size(1024, 700);
+      document.documentElement.style.zoom = "2";
+      await sleep(300);
+      info.too_small = { zoom: getComputedStyle(document.documentElement).zoom, log: kinds(fits().wrong) };
+      a.open("settings");
+      await until(() => a.dialog() === "settings", 5000, "the settings dialog");
+      info.too_small.settings_dialog = kinds(fits().wrong);
+      document.documentElement.style.zoom = "";
+      await sleep(200);
+      info.too_small.fits_again_at_the_usual_size = fits().wrong;
+      all("dialog-close").at(-1)?.click();
+      await until(() => a.dialog() === null, 5000, "the dialog to close");
     });
 
     a.setStill(null);

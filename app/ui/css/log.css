@@ -96,15 +96,16 @@
 }
 
 .log-filters .select {
-  max-width: 420px;
+  max-width: 280px;
 }
 
 .log-entry-table th:nth-child(1) {
   width: 180px;
 }
 
+/* Wide enough for the kind with its two marks on one line; the task has the rest. */
 .log-entry-table th:nth-child(2) {
-  width: 27%;
+  width: 24%;
 }
 
 /* A session with several marks: they go on a second line and stay whole. */

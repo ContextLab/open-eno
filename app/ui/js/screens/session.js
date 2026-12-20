@@ -40,7 +40,6 @@ export function traceLevels(session, measure) {
   return { level: APP_LEVELS[session.kind] ?? null };
 }
 
-/** The latest value of the trace in words. */
 /** One sentence that says what the trace's line, its dashed line and its strip are. */
 export function traceLegend(kind, measure, level) {
   const L = W.trace_legend;
@@ -48,6 +47,7 @@ export function traceLegend(kind, measure, level) {
   return say(measure === "own" ? L.own : L.app[kind === "meditation" ? "meditation" : "focus"], { level: String(level) });
 }
 
+/** The latest value of the trace in words. */
 export function traceWords(line, kind, measure) {
   if (!line) return "";
   if (measure === "own") {

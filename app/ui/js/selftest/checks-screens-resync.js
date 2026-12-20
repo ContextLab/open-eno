@@ -6,7 +6,8 @@ import { setHeld } from "../backend.js";
 import { clock } from "../format.js";
 import { labelOf } from "../model/tally.js";
 import { WORDS, say } from "../wording.js";
-import { ROUTES, all, app, click, el, everyPage, has, sessionEnded, setApp, snap, text, until, untilSecond } from "./drive.js";
+import { ROUTES, all, app, click, el, everyPage, has, sessionEnded, setApp, size, snap, text, until, untilSecond, viewportSize } from "./drive.js";
+import { fits } from "./fits.js";
 import { invoke, register, sleep } from "./run.js";
 import { prepareSession } from "./steps.js";
 
@@ -196,6 +197,42 @@ register(
   150000,
 );
 
+/** Open the Log's sessions, find the session `id`, press its "Note" and read what is shown. */
+async function noteInLog(a, id, said, info, picture) {
+  a.go("log");
+  await until(() => a.screen() === "log" && Boolean(a.currentScreen()?.ready), 5000, "the Log");
+  await a.currentScreen().ready;
+  await until(() => has("entry-table"), 5000, "the entries");
+  el("log-view-tab-sessions").click();
+  const rows = everyPage("entry-rows", () => all("entry-row")).filter((row) => row.dataset.id === id);
+  info.rows_of_the_session = rows.length;
+  const note = rows[0]?.querySelector('[data-role="entry-note"]');
+  info.note_button = Boolean(note);
+  if (note) {
+    // The row may be on a later page: go to it, then press its button.
+    while (!note.isConnected && !el("entry-rows-next").disabled) el("entry-rows-next").click();
+    note.click();
+    await until(() => a.dialog() === "message", 5000, "the note's dialog");
+    info.note_words = text("message-words");
+    info.note_words_are_the_backends_sentence = info.note_words === said;
+    // Shown whole: nothing of it is cut, at the smallest window and at the larger one.
+    info.note_fits = {};
+    for (const [w, h] of [
+      [1024, 668],
+      [1440, 868],
+    ]) {
+      await viewportSize(w, h);
+      const box = el("message-words");
+      info.note_fits[w] = { wrong: fits().wrong, cut: box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1, lines: Math.round(box.getBoundingClientRect().height / parseFloat(getComputedStyle(box).lineHeight)) };
+      await snap(`${picture}_${w}`, null, { viewport: true });
+    }
+    all("dialog-close").at(-1)?.click();
+    await until(() => a.dialog() === null, 5000, "the dialog to close");
+    await size(1280, 800);
+  }
+  return rows;
+}
+
 // The folder of a session's second part cannot be made: that part has no recording. The Log
 // marks the session and shows what its file says, as the Summary does.
 register(
@@ -216,26 +253,34 @@ register(
     info.backend_says_one_part_has_no_recording = entry?.parts === 2 && entry?.unrecorded_parts === 1;
     const said = [entry?.note, entry?.save_error].filter(Boolean).join(" ");
     info.backend_has_a_sentence = said.length > 0;
-    a.go("log");
-    await until(() => a.screen() === "log" && Boolean(a.currentScreen()?.ready), 5000, "the Log");
-    await a.currentScreen().ready;
-    await until(() => has("entry-table"), 5000, "the entries");
-    el("log-view-tab-sessions").click();
-    const rows = everyPage("entry-rows", () => all("entry-row")).filter((row) => row.dataset.id === id);
-    info.rows_of_the_session = rows.length;
+    const rows = await noteInLog(a, id, said, info, "log_note");
     info.every_row_marks_the_part = rows.length > 0 && rows.every((row) => row.querySelector('[data-role="entry-part-missing"]')?.textContent === WORDS.log.part_missing);
     info.mark_title = rows[0]?.querySelector('[data-role="entry-part-missing"]')?.title ?? null;
-    const note = rows[0]?.querySelector('[data-role="entry-note"]');
-    info.note_button = Boolean(note);
-    if (note) {
-      // The row may be on a later page: go to it, then press its button.
-      while (!note.isConnected && !el("entry-rows-next").disabled) el("entry-rows-next").click();
-      note.click();
-      info.note_words = text("entry-note-words");
-      info.note_words_end_with_the_backends_sentence = info.note_words.endsWith(said);
-      info.note_expanded = note.getAttribute("aria-expanded") === "true";
-      await snap("log_note_1440");
-    }
+    a.go("start");
+    return info;
+  },
+  150000,
+);
+
+// A session that reaches the longest it may last is ended by the app, which writes why in the
+// session's file (`note`). The Log shows that sentence whole.
+register(
+  "session_note",
+  async () => {
+    const a = app();
+    await prepareSession({ source: "demo4", kind: "focus", measure: "app", save: true, music: false });
+    const info = {};
+    await invoke("selftest_session_limit", { seconds: 20 });
+    click("start-session");
+    await until(() => a.state.session?.live && a.screen() === "session", 15000, "the session to start");
+    const id = a.state.session.id;
+    await sessionEnded(90000);
+    const list = await invoke("list_sessions");
+    const entry = list.sessions.find((s) => s.id === id);
+    info.entry = entry ? { note: entry.note, save_error: entry.save_error, actual_s: entry.actual_s, ended_by: entry.ended_by } : null;
+    const said = [entry?.note, entry?.save_error].filter(Boolean).join(" ");
+    info.note_is_the_engines = typeof entry?.note === "string" && entry.note.startsWith("The session was ended:");
+    await noteInLog(a, id, said, info, "log_real_note");
     a.go("start");
     return info;
   },

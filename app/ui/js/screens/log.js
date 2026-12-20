@@ -35,6 +35,9 @@ export function createLog(app, frame) {
   let list = { sessions: [], skipped: [] };
   let week = weekOf(Date.now() / 1000);
   let filter; // undefined: every label
+  // The page of the sessions list, kept while the week and the label stay the same: saving a
+  // setting or reading the folder again draws the screen anew and must not turn the page back.
+  let entryPage = { of: "", page: 0 };
   let exports = 0;
   let exporting = null;
   let bars = null;
@@ -196,7 +199,7 @@ export function createLog(app, frame) {
     labelPager.set(
         labels.map((row, i) => {
           const tr = el("tr", { role: `label-row-${i}` }, [
-            el("td", { class: "label-cell cut", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
+            el("td", { class: "label-cell cut", "data-typed": "", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
             el("td", { class: "num", text: span(row.seconds) }),
             el("td", { class: "num", text: span(row.focused) }),
             el("td", { class: "num", text: span(row.calm) }),
@@ -240,24 +243,21 @@ export function createLog(app, frame) {
       ]),
       entryBody,
     ]);
-    // What a session file says there is to know is said in one line under the table, for the
-    // session whose "Note" was pressed; pressing it again takes the line away.
-    const noteLine = el("p", { class: "field-note cut log-note", role: "entry-note-words", "aria-live": "polite" });
-    let noteOf = null;
-    const noteButtons = [];
+    // What a session file says there is to know is shown whole, in a dialog, for the session
+    // whose "Note" was pressed.
     const noteButton = (row) => {
-      const key = `${row.id} ${row.started_unix}`;
-      const b = el("button", { type: "button", class: "tag tag-button log-tag", role: "entry-note", text: W.note, "aria-expanded": "false" });
-      b.addEventListener("click", () => {
-        noteOf = noteOf === key ? null : key;
-        for (const other of noteButtons) other.setAttribute("aria-expanded", String(other === b && noteOf === key));
-        noteLine.textContent = noteOf === key ? say(W.note_of, { when: say(WORDS.start.session_line, { day: dayWords(row.started_unix), time: time(row.started_unix) }), note: row.note }) : "";
-        noteLine.title = noteLine.textContent;
-      });
-      noteButtons.push(b);
+      const b = el("button", { type: "button", class: "tag tag-button log-tag", role: "entry-note", text: W.note, "aria-haspopup": "dialog" });
+      b.addEventListener("click", () =>
+        app.open("message", {
+          heading: W.note,
+          lead: say(WORDS.start.session_line, { day: dayWords(row.started_unix), time: time(row.started_unix) }),
+          text: row.note,
+        }),
+      );
       return b;
     };
-    const entryPager = createPager({ role: "entry-rows", perPage: ENTRIES_SHOWN, render: (shown) => entryBody.replaceChildren(...shown) });
+    const entryPager = createPager({ role: "entry-rows", perPage: ENTRIES_SHOWN, render: (shown) => entryBody.replaceChildren(...shown), onPage: (page) => (entryPage.page = page) });
+    const kept = entryPage.page;
     entryPager.set(
         entries.map((row) => {
           const open = el("button", {
@@ -277,7 +277,7 @@ export function createLog(app, frame) {
               row.unrecorded_parts > 0 ? el("span", { class: "tag log-tag", role: "entry-part-missing", title: say(W.part_missing_title, { n: row.unrecorded_parts }), text: W.part_missing }) : null,
               row.note ? noteButton(row) : null,
             ]),
-            el("td", { class: "label-cell cut", role: "entry-label", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
+            el("td", { class: "label-cell cut", "data-typed": "", role: "entry-label", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
             el("td", { class: "num", text: span(row.seconds) }),
             el("td", { class: "num", text: row.kind === "record_only" ? WORDS.format.none : span(row.focused) }),
             el("td", { class: "num", text: row.kind === "record_only" ? WORDS.format.none : span(row.calm) }),
@@ -290,7 +290,10 @@ export function createLog(app, frame) {
     );
     dayPanel.replaceChildren(el("div", { class: "log-days" }, [barsBox, dayTable]));
     taskPanel.replaceChildren(labelTable, labelPager.element);
-    entriesPanel.replaceChildren(filters, entryTable, el("div", { class: "log-foot" }, [entryPager.element, noteLine]));
+    const pageOf = `${week.start ?? JSON.stringify(week)} ${filter ?? ""}`;
+    if (entryPage.of === pageOf) entryPager.go(kept);
+    entryPage = { of: pageOf, page: entryPager.page() };
+    entriesPanel.replaceChildren(filters, entryTable, el("div", { class: "log-foot" }, [entryPager.element]));
   }
 
   const skippedList = el("ul", { class: "log-skipped", role: "skipped-list" });
@@ -299,7 +302,7 @@ export function createLog(app, frame) {
     perPage: 7,
     render: (shown) =>
       skippedList.replaceChildren(
-        ...shown.map((s) => el("li", { role: "skipped-folder" }, [el("span", { class: "log-skipped-folder cut", title: s.folder, text: s.folder }), el("span", { class: "field-note cut", title: s.reason, text: s.reason })])),
+        ...shown.map((s) => el("li", { role: "skipped-folder" }, [el("span", { class: "log-skipped-folder cut", "data-typed": "", title: s.folder, text: s.folder }), el("span", { class: "field-note cut", title: s.reason, text: s.reason })])),
       ),
   });
   skippedPanel.replaceChildren(el("p", { class: "group-note", text: W.skipped_note }), skippedList, skippedPager.element);

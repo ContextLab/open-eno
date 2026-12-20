@@ -159,8 +159,11 @@ export function createBrain(stage, meshes) {
   // It lies a hair behind the surface so that the surface itself always passes.
   const nearest = new THREE.Mesh(
     geometry,
-    new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
+    new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
   );
+  // Marked see-through so that it is drawn with the see-through things, after every solid
+  // one: the headset of the fit view, where it lies behind the brain, is then already drawn
+  // and shows faintly through it. Among the see-through things it is the first.
   nearest.renderOrder = 1;
   nearest.visible = false;
   stage.scene.add(nearest);

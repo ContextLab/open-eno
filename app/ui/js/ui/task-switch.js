@@ -6,7 +6,7 @@ import { say, WORDS } from "../wording.js";
 import { createPager } from "./pager.js";
 
 /** How many saved labels are offered at a time; the rest are a press of "Next" away. */
-export const LABELS_SHOWN = 3;
+export const LABELS_SHOWN = 2;
 
 const W = WORDS.session;
 
@@ -18,7 +18,8 @@ const W = WORDS.session;
 export function createTaskSwitch(container, { labels = [], onSwitch, onNewLabel } = {}) {
   let saved = [...labels];
   let current = null;
-  const name = el("span", { class: "task-current", role: "task-current" });
+  // What a person typed is marked `data-typed`: it alone may be cut with an ellipsis.
+  const name = el("p", { class: "task-current", role: "task-current", "data-typed": "" });
   const time = el("span", { class: "task-clock figure", role: "task-clock" });
   const quick = el("div", { class: "task-quick", role: "task-quick" });
   const id = freshId("task-new");
@@ -39,6 +40,8 @@ export function createTaskSwitch(container, { labels = [], onSwitch, onNewLabel 
       saved = [...saved, label];
       onNewLabel?.(label);
       showQuick();
+      // The new label is the last: its page is shown, so that it is seen at once.
+      pager.go(pager.pages() - 1);
     }
     field.value = "";
     go(label);
@@ -66,6 +69,7 @@ export function createTaskSwitch(container, { labels = [], onSwitch, onNewLabel 
           b.textContent = label;
           b.title = label;
           b.dataset.label = label;
+          b.dataset.typed = "";
           b.setAttribute("aria-pressed", String(label === current));
           return b;
         }),
@@ -81,7 +85,8 @@ export function createTaskSwitch(container, { labels = [], onSwitch, onNewLabel 
 
   const root = el("section", { class: "task-switch", role: "task-switch" }, [
     el("h2", { class: "visually-hidden", text: W.task }),
-    el("div", { class: "task-now" }, [el("p", { class: "task-now-words" }, [name, time]), none]),
+    name,
+    el("div", { class: "task-now" }, [time, none]),
     quick,
     pager.element,
     el("div", { class: "task-new" }, [

@@ -5,6 +5,7 @@ import { WORDS } from "../wording.js";
 import { contrastAudit, controlsWithoutName, motionAudit, showing, tabAudit, textAudit, textMatching } from "./audit.js";
 import { app, el, press, setReplay, sessionEnded, tabTo, until, untilSecond } from "./drive.js";
 import { expect, invoke, register, sleep } from "./run.js";
+import { prepareSession } from "./steps.js";
 
 const CAUTION = "They are not a measurement of how calm or focused you were";
 
@@ -38,6 +39,8 @@ register(
     let headingFocused = true;
     let ringVisible = true;
     const list = await invoke("list_sessions");
+    // What the backend says of sessions saved during this check (their names and notes).
+    const extraData = [];
     const fromData = () => {
       const s = a.state.session;
       return [
@@ -48,6 +51,7 @@ register(
         s?.folder_name,
         ...(s?.stretches ?? []).map((t) => t.label),
         ...(a.state.ui.task_labels ?? []),
+        ...extraData,
         a.frame.alertText(),
         a.state.link?.reason,
         "open-eno-work-log.csv",
@@ -155,6 +159,29 @@ register(
     await arrive("log");
     await audit("log");
 
+    // A saved session's Summary has one more tab, "Recording". A short session is saved (it
+    // ends itself after 20 s), opened from the Log by keyboard, and every tab is walked.
+    await prepareSession({ source: "demo4", kind: "focus", save: true });
+    await invoke("selftest_session_limit", { seconds: 20 });
+    await use("start-session");
+    await arrive("session");
+    const savedId = a.state.session.id;
+    await sessionEnded(90000);
+    extraData.push(...(await invoke("list_sessions")).sessions.flatMap((e) => [e.id, e.note, e.save_error, ...e.tasks.map((task) => task.label)]).filter(Boolean));
+    await arrive("summary");
+    await use("open-log");
+    await arrive("log");
+    expect(await tabTo("log-view-tab-days", 150), "Tab never reached the Log's tabs", info);
+    for (let i = 0; i < 6 && document.activeElement?.dataset?.role !== "log-view-tab-sessions"; i += 1) await press("right");
+    // Tab to the first session of the list, then on to the one just saved.
+    expect(await tabTo("log-entry"), "Tab never reached the sessions of the Log", info);
+    for (let i = 0; i < 30 && document.activeElement?.dataset?.id !== savedId; i += 1) await press("tab");
+    expect(document.activeElement?.dataset?.id === savedId, "Tab never reached the saved session in the Log", info);
+    await press("space");
+    await arrive("summary");
+    await until(() => Boolean(el("summary-view-tab-recording")), 10000, "the saved session's Summary");
+    await audit("saved summary");
+
     // Reduced motion: with the app still nothing has a transition that takes time.
     const root = document.documentElement;
     const before = root.dataset.still;
@@ -172,5 +199,6 @@ register(
     info.words = Object.keys(WORDS).length;
     return info;
   },
-  420000,
+  // The walk through a second, saved, session adds about a minute and a half.
+  540000,
 );

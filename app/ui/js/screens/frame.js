@@ -22,6 +22,32 @@ export function createFrame(root) {
   ]);
   root.replaceChildren(frame);
   let statusTimer = null;
+  let readAll = null;
+  const whole = { alert: "", status: "" };
+  /**
+   * Put a sentence in its line. One that does not fit the two lines the head has room for
+   * is not cut: the line then says that there is a message (a screen reader is still given
+   * the whole of it) and a button opens it whole.
+   */
+  const put = (line, kind, text) => {
+    whole[kind] = text ?? "";
+    line.replaceChildren(el("span", { class: "frame-words", text: whole[kind] }));
+    line.classList.toggle("is-shown", Boolean(text));
+    line.classList.remove("is-long");
+    if (!text || line.scrollHeight <= line.clientHeight + 1) return;
+    line.classList.add("is-long");
+    line.replaceChildren(
+      el("span", { class: "visually-hidden", text: whole[kind] }),
+      el("span", { class: "frame-words", "aria-hidden": "true", text: WORDS.message[kind] }),
+      button(WORDS.message.read, { role: `${kind}-read`, onclick: () => readAll?.(whole[kind]) }),
+    );
+    line.lastChild.classList.add("btn-small");
+  };
+  const again = () => {
+    if (whole.alert) put(alert, "alert", whole.alert);
+    if (whole.status) put(status, "status", whole.status);
+  };
+  window.addEventListener("resize", again);
   return {
     body,
     nav,
@@ -32,16 +58,16 @@ export function createFrame(root) {
     },
     /** Say what went wrong, as one sentence; an empty text clears the line. */
     alert(text) {
-      alert.textContent = text ?? "";
-      alert.title = text ?? "";
-      alert.classList.toggle("is-shown", Boolean(text));
+      put(alert, "alert", text);
     },
-    alertText: () => alert.textContent,
+    alertText: () => whole.alert,
+    /** `fn(text)` shows a message whole, for one that is too long for the head. */
+    onReadAll(fn) {
+      readAll = fn;
+    },
     /** Say what just happened; it clears itself after a while. */
     status(text) {
-      status.textContent = text ?? "";
-      status.title = text ?? "";
-      status.classList.toggle("is-shown", Boolean(text));
+      put(status, "status", text);
       clearTimeout(statusTimer);
       if (text) statusTimer = setTimeout(() => this.status(""), 6000);
     },
@@ -70,6 +96,7 @@ export function createFrame(root) {
     },
     dispose() {
       clearTimeout(statusTimer);
+      window.removeEventListener("resize", again);
       root.replaceChildren();
     },
   };

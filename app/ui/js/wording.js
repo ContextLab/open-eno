@@ -41,7 +41,6 @@ export const WORDS = {
     new_session: "New session",
     back: "Back",
     close: "Close",
-    done: "Done",
   },
   kinds: {
     focus: "Focus",
@@ -68,6 +67,12 @@ export const WORDS = {
     own: "Baseline-relative",
   },
   what_is_this: "what is this?",
+  message: {
+    heading: "Message",
+    alert: "Something went wrong.",
+    status: "There is a message.",
+    read: "Read it",
+  },
   score: {
     calm: "Calm score {n}",
     focus: "Focus score {n}",
@@ -359,7 +364,6 @@ export const WORDS = {
     skipped: "Folders left out",
     edit_labels: "Labels",
     note: "Note",
-    note_of: "{when}: {note}",
     part_missing: "Part not recorded",
     part_missing_title: "Parts of this session without a recording: {n}.",
     skipped_note: "These folders in the sessions folder could not be read as sessions.",

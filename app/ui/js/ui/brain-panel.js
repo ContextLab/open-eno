@@ -16,7 +16,8 @@ const W = WORDS.brain;
 const BANDS = ["theta", "alpha", "beta"];
 
 /** A link's value as it is written: two decimals. */
-export const linkValue = (value) => (Number.isFinite(value) ? value.toFixed(2) : "");
+/** A link's value to two places; one that rounds to nothing is "0.00", never "-0.00". */
+export const linkValue = (value) => (Number.isFinite(value) ? (Math.abs(value) < 0.005 ? 0 : value).toFixed(2) : "");
 
 /**
  * Put the panel into `container`. `app` (optional) gives the still setting, the stored band

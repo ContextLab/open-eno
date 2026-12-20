@@ -51,7 +51,7 @@ use crate::engine::{
     SessionSummary, Sink, StartArgs, Trace, NO_SESSION, REPLAY_ENDED, STREAM_CHUNKS,
 };
 use crate::log::{self, CsvWritten, SessionDetail, SessionList, CSV_FILE};
-use crate::session_files::{folder_name, part_dir, TaskStretch, SESSION_FILE};
+use crate::session_files::{folder_name, part_dir, Limits, TaskStretch, SESSION_FILE};
 use crate::settings::{self, Places, Settings};
 use crate::source::{load_recording, Link, Loaded, Next, ReplaySpec, Source};
 
@@ -644,21 +644,29 @@ pub fn start_session(app: AppHandle, args: StartArgs) -> Result<SessionStarted, 
             preview.end();
         }
         let (settings, sessions) = in_use(&app)?;
-        Engine::start(source, args, &settings, &sessions, sink(&app))
+        // A self-test run may have asked for a session that reaches its longest length
+        // soon; a normal run registers no command that sets this.
+        let mut limits = Limits::default();
+        let asked = SELFTEST_SESSION_LIMIT_S.swap(0, Ordering::SeqCst);
+        if asked > 0 && selftest_dir().is_some() {
+            limits.session_s = asked as f64;
+        }
+        Engine::start_within(source, args, &settings, &sessions, sink(&app), limits)
     })();
     match started {
         Ok((engine, started)) => {
-            {
-                let mut hub = hub();
-                hub.engine = Some(Arc::new(engine));
-                hub.starting = false;
-            }
-            // The answer is kept with what was asked, for a page that loads later.
+            // The answer is kept with what was asked, for a page that loads later: before
+            // the session counts as running, so that a page never sees one without it.
             if let Ok(Value::Object(mut kept)) = serde_json::to_value(&started) {
                 if let Value::Object(asked) = asked {
                     kept.extend(asked);
                 }
                 latest().started = Some(Value::Object(kept));
+            }
+            {
+                let mut hub = hub();
+                hub.engine = Some(Arc::new(engine));
+                hub.starting = false;
             }
             Ok(started)
         }
@@ -938,8 +946,25 @@ pub fn selftest_block_next_part(app: AppHandle, id: String) -> Result<(), String
     std::fs::write(folder.join("part-02"), "in the way").map_err(|e| e.to_string())
 }
 
+/// The longest the next session of a self-test run may last, in seconds; 0 for the app's own.
+static SELFTEST_SESSION_LIMIT_S: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// In a self-test run: the next session ends itself after `seconds`, as a session of the
+/// app ends itself at its longest length, so that what the app then writes can be tested.
+#[tauri::command]
+pub fn selftest_session_limit(seconds: u64) -> Result<(), String> {
+    selftest_dir().ok_or("this is not a self-test run")?;
+    if !(10..=3600).contains(&seconds) {
+        return Err("the limit must be between 10 and 3600 seconds".to_string());
+    }
+    SELFTEST_SESSION_LIMIT_S.store(seconds, Ordering::SeqCst);
+    Ok(())
+}
+
 /// The names of the commands of a self-test run only.
-const SELFTEST_ONLY: [&str; 9] = [
+const SELFTEST_ONLY: [&str; 10] = [
+    "selftest_session_limit",
     "selftest_block_next_part",
     "selftest_remove_session_folder",
     "selftest_broken_folder",
@@ -1019,7 +1044,8 @@ pub fn beside(
         selftest_switch_task_at,
         selftest_broken_folder,
         selftest_remove_session_folder,
-        selftest_block_next_part
+        selftest_block_next_part,
+        selftest_session_limit
     ]);
     move |invoke| {
         let name = invoke.message.command();

@@ -293,6 +293,8 @@ export function createSoundPanel(
   ]);
   const presetStatus = el("p", { class: "sound-status", role: "status", "aria-live": "polite" });
   const isOwn = (id) => own.some((preset) => preset.id === id);
+  const presetRow = el("div", { class: "sound-preset-row" });
+  const presetLabel = el("label", { class: "sound-desk-label", for: presetId, text: W.labels.preset });
   /** The delete button belongs to the user's own presets; any question still open is dropped. */
   const showPresetState = () => {
     // Only one of the user's own presets can be deleted: the button is there only for those.
@@ -374,10 +376,10 @@ export function createSoundPanel(
   const mute = switchControl(`${prefix}-muted`, W.labels.muted, { "data-setting": "muted" }, (on) => onMuted?.(on));
   const mutedInput = mute.input;
 
-  const presetRow = el("div", { class: "sound-preset-row" }, [presetSelect, openButton, deleteButton]);
+  presetRow.append(presetSelect, openButton, deleteButton);
   const desk = el("div", { class: "sound-desk" }, [
     el("div", { class: "sound-desk-preset" }, [
-      el("label", { class: "sound-desk-label", for: presetId, text: W.labels.preset }),
+      presetLabel,
       presetRow,
       saveForm,
       confirmRow,

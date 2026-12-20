@@ -447,6 +447,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
    * Take up a session that is running although this page did not start it (the page was
    * loaded during it): show it, and let it be ended.
    */
+  let joinTries = 0;
   async function join(now) {
     const started = now.started;
     newSession(started, { kind: started.kind, planned_s: started.planned_s, task: null });
@@ -459,8 +460,10 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
       if (tasks.length) s.stretches = tasks.map((task) => ({ label: task.label ?? null, start_s: task.start_s }));
       if (detail?.markers) s.markers = detail.markers;
     }
-    if (now.metrics) takeLine(now.metrics);
-    takeSession(now.session);
+    // Events that came while the disk was read are newer than the answer: it is taken only
+    // if it is not behind them.
+    if (now.metrics && !(s.lines.length && s.lines[s.lines.length - 1].second >= now.metrics.second)) takeLine(now.metrics);
+    if (!(s.second > now.session.second)) takeSession(now.session);
     // Sound cannot begin without a press: the session screen offers to bring it back.
     if (started.with_sound) {
       s.music = true;
@@ -488,6 +491,12 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
           await join(now);
           return;
         }
+        // A session that is running but of which the backend has not yet kept everything a
+        // page needs to join it (it is just starting): ask again shortly, a few times.
+        if (!state.session?.live && !starting && now.running && joinTries < 10) {
+          joinTries += 1;
+          setTimeout(() => !disposed && refresh(), 300);
+        } else joinTries = 0;
         const s = state.session;
         if (s && now.session && now.session.id === s.id) {
           const last = s.lines.length ? s.lines[s.lines.length - 1].second : 0;
@@ -581,6 +590,7 @@ export function mountApp(root, { still, routes, screens = SCREENS, dialogs = DIA
     notify("dialog", name);
     return entry;
   }
+  frame.onReadAll((text) => open("message", { text }));
 
   const app = {
     state,

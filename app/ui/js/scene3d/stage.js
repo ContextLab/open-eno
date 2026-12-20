@@ -176,18 +176,23 @@ export function createStage(container, { still = false, testable = false, label 
     invalidate();
   };
   let drag = null;
+  // One pointer turns the view: the main button of a mouse, or the first finger. A second
+  // finger, or another button, starts nothing and moves nothing.
   const onDown = (e) => {
-    drag = { x: e.clientX, y: e.clientY };
+    if (drag || e.button !== 0 || e.isPrimary === false) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
     canvas.setPointerCapture?.(e.pointerId);
   };
   const onMove = (e) => {
-    if (!drag) return;
+    if (!drag || e.pointerId !== drag.id) return;
     // The head follows the pointer, as a thing that is held does: a drag to the right
     // brings the side under the pointer to the right, a drag upwards tips the top away.
     turn((e.clientX - drag.x) * 0.008, (e.clientY - drag.y) * 0.008);
-    drag = { x: e.clientX, y: e.clientY };
+    drag = { id: drag.id, x: e.clientX, y: e.clientY };
   };
-  const onUp = () => (drag = null);
+  const onUp = (e) => {
+    if (drag && e.pointerId === drag.id) drag = null;
+  };
   const onWheel = (e) => {
     e.preventDefault();
     zoom(e.deltaY > 0 ? 1.08 : 1 / 1.08);
@@ -219,6 +224,7 @@ export function createStage(container, { still = false, testable = false, label 
   canvas.addEventListener("pointermove", onMove);
   canvas.addEventListener("pointerup", onUp);
   canvas.addEventListener("pointercancel", onUp);
+  canvas.addEventListener("lostpointercapture", onUp);
   canvas.addEventListener("wheel", onWheel, { passive: false });
   canvas.addEventListener("keydown", onKey);
   canvas.addEventListener("webglcontextlost", onLost);

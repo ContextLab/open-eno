@@ -39,7 +39,7 @@ function build(app, frame, data, params) {
 
   // The scrubber.
   const range = el("input", { type: "range", class: "slider network-range", role: "scrubber", min: "1", max: String(Math.max(1, last)), step: "1", value: String(t), "aria-label": W.position });
-  const words = el("p", { class: "network-position figure", role: "position-words", "aria-live": "off" });
+  const words = el("p", { class: "network-position figure", "data-typed": "", role: "position-words", "aria-live": "off" });
   const still = () => Boolean(app.state.still);
   const play = button(still() ? W.step : W.play, { role: "network-play", kind: "primary" });
   const desk = el("section", { class: "desk network-desk" }, [
@@ -90,7 +90,7 @@ function build(app, frame, data, params) {
   function showByTask() {
     const rows = meanByStretch(windows, stretches, brain.band(), pair).map((row, i) => {
       const tr = el("tr", { role: `by-task-row-${i}` }, [
-        el("td", { class: "label-cell cut", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
+        el("td", { class: "label-cell cut", "data-typed": "", title: row.label ?? WORDS.session.task_none, text: row.label ?? WORDS.session.task_none }),
         el("td", { class: "num", role: "by-task-mean", text: row.mean === null ? WORDS.format.none : linkValue(row.mean) }),
         el("td", { class: "num", role: "by-task-windows", text: String(row.windows) }),
       ]);

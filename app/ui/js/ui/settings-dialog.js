@@ -32,7 +32,6 @@ export function createSettingsDialog(app, { onClose } = {}) {
   const dialog = openDialog({
     name: "settings",
     title: W.heading,
-    closeText: WORDS.nav.done,
     onClose: () => {
       stop?.();
       onClose?.();
@@ -91,7 +90,7 @@ export function createSettingsDialog(app, { onClose } = {}) {
 
   const save = switchRow(W.save_sessions, { role: "save-sessions", onchange: (on) => saved(app.saveSettings({ save_sessions: on })) });
 
-  const folderName = el("p", { class: "settings-folder-name", role: "sessions-folder" });
+  const folderName = el("p", { class: "settings-folder-name", "data-typed": "", role: "sessions-folder" });
   const take = (answer) => {
     if (answer) {
       app.setSettings(answer);

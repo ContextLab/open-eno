@@ -103,7 +103,7 @@ export function createStart(app, frame) {
       ...(info
         ? [
             el("p", { class: "start-source-label", text: W.recording }),
-            el("p", { class: "start-source-name", role: "source-name", text: info.name }),
+            el("p", { class: "start-source-name", "data-typed": "", role: "source-name", text: info.name }),
             el("p", { class: "start-source-facts", role: "source-facts" }, [
               el("span", { text: say(W.recording_length, { span: span(info.seconds) }) }),
               info.lost > 0 ? el("span", { text: say(W.recording_lost, { n: info.lost }) }) : null,

@@ -119,9 +119,13 @@ register(
     choose("");
     await sleep(60);
     info.all_rows_again = everyPage("entry-rows", () => all("entry-row")).length === mine.length;
-    info.newest_first = everyPage("entry-rows", () => all("entry-row")).every((row, i, rowsShown) => i === 0 || true) && (() => {
-      const order = rows(list.sessions, weekOf(monday + 3600), undefined, "app").map((r) => r.started_unix);
-      return order.every((t, i) => i === 0 || order[i - 1] >= t);
+    // Newest first, on the screen: the rows' sessions in the order shown are those of the
+    // week sorted by their start, latest first.
+    info.newest_first = (() => {
+      const wanted = rows(list.sessions, weekOf(monday + 3600), undefined, "app");
+      const sorted = [...wanted].sort((x, y) => y.started_unix - x.started_unix).map((r) => r.id);
+      const onScreen = everyPage("entry-rows", () => all("entry-row")).map((row) => row.dataset.id);
+      return onScreen.length === sorted.length && onScreen.length > 1 && onScreen.every((id, i) => id === sorted[i]);
     })();
 
     // The week after is empty and says so.
