@@ -13,7 +13,25 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 
 ## The Mac app
 
-`app/` holds the start of a Mac app for sessions with the headset. At this stage it opens a window and runs a self-test of the system web view ([results](docs/app/webview-proof.md)); it does not connect to a headset. Its Rust side can run a session on a replayed recording and save it as a folder ([saved sessions](docs/app/sessions.md)); no screen offers this yet, and no session has been run with a headset. See [app/README.md](app/README.md).
+`app/` holds a Mac app that runs a session from a saved recording: it computes the numbers of each second, shows them on a 3D head while the session runs, plays generated sound that follows one of them, and saves the session as a folder. Its screens are Start, a fit check, the session, a summary, a replay of the links between sensors, and a work log with CSV export. This version does not connect to a headset, and no session has been run with one.
+
+These are numbers computed from four sensors. They are not a measurement of how calm or focused you were.
+
+The head it shows is "Infinite, 3D Head Scan" by Lee Perry-Smith, licensed under CC BY 3.0, changed for this app ([credits](docs/app/credits.md)).
+
+How to build and open it is in [app/README.md](app/README.md); how to use it is in the [guide](docs/app/guide.md). The pictures below were taken by the app's tests from a replayed recording that the tests synthesize (`app/src-tauri/tests/support/demo.rs`); it was not recorded from a person.
+
+![The Start screen before a recording is opened: the button "Open a recording", the playback speeds, the three session kinds, four lengths, and switches for music, the brain view and saving.](docs/app/screens/start.png)
+
+![The fit check: a head with the headset on it, four contact marks, a card for each sensor reading Good, and the four filtered signals.](docs/app/screens/fit.png)
+
+![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, a brain with five areas coloured and two links drawn inside it, the areas' shares, the six links, and the focus index over time.](docs/app/screens/session.png)
+
+![The Summary: Focus score 69 and Calm score 60, the time under each label as a bar and four numbers, the same by the other measure, and the index over the whole session.](docs/app/screens/summary.png)
+
+![The Network screen: a position slider at minute 2, second 10, the brain with areas and links at that second, and a strip of each link over the session.](docs/app/screens/network.png)
+
+![The work log: one bar for each day of a week, a table by day, and a table of time by task.](docs/app/screens/log.png)
 
 ## Install
 
@@ -55,6 +73,10 @@ print([marker.label for marker in data.markers])
 - [Protocol](docs/protocol.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [macOS connection](docs/macos-connection.md)
+- [App guide](docs/app/guide.md)
+- [Saved sessions](docs/app/sessions.md)
+- [Sound](docs/app/sound.md)
+- [Credits](docs/app/credits.md)
 
 ## License
 

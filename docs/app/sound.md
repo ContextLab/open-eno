@@ -529,8 +529,7 @@ The peaks of those files were between 0.074 and 0.109.
   script and were not measured; no profiler was attached.
 - A full pool of the melody or the pulse was produced only by the self-test's own processor,
   not by the engine as a session runs it, where it cannot happen.
-- The tests were not run on a hosted runner, and the page is not yet in the site's navigation
-  (`mkdocs.yml`).
+- The tests were not run on a hosted runner.
 - Nothing else in the app may depend on this page's audio clock or timers to keep time. A
   hidden page's timers and audio can be held back by the system: for seconds, as measured, and
   in one series of 6 runs the page did not come back within 5 minutes. The session engine,

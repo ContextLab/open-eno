@@ -1,14 +1,33 @@
 # open-eno app
 
-The Mac app for enophone sessions. It is at an early stage: it opens one window and shows a
-page from `app/ui/`. It does not connect to a headset yet.
+The Mac app for enophone sessions. This version has no headset connection: it runs sessions
+from saved recordings ("Open a recording" on Start). Nothing in it has been run with a
+headset.
 
 - `src-tauri/`: the Rust side (a [Tauri](https://tauri.app) 2 app). It is its own crate with its
   own lock file and is not part of the `open-eno` library package.
-- `ui/`: the page, as plain HTML, CSS and ES modules. There is no build step. Fonts ship in
-  `ui/fonts/`; nothing is loaded from the network.
+- `ui/`: the page, as plain HTML, CSS and ES modules. There is no build step. Fonts, the 3D
+  library and the head and brain models ship in `ui/`; nothing is loaded from the network.
 
-## Building
+How the screens are used is in [the guide](../docs/app/guide.md). Credits are in
+[docs/app/credits.md](../docs/app/credits.md).
+
+![The Start screen before a recording is opened: the button "Open a recording", the playback speeds, the three session kinds, four lengths, and switches for music, the brain view and saving.](../docs/app/screens/start.png)
+
+![The fit check: a head with the headset on it, four contact marks, a card for each sensor reading Good, and the four filtered signals.](../docs/app/screens/fit.png)
+
+![A Focus session a little over two minutes in: the clock, the label Focused, the task Email, a brain with five areas coloured and two links drawn inside it, the areas' shares, the six links, and the focus index over time.](../docs/app/screens/session.png)
+
+![The Summary: Focus score 69 and Calm score 60, the time under each label as a bar and four numbers, the same by the other measure, and the index over the whole session.](../docs/app/screens/summary.png)
+
+![The Network screen: a position slider at minute 2, second 10, the brain with areas and links at that second, and a strip of each link over the session.](../docs/app/screens/network.png)
+
+![The work log: one bar for each day of a week, a table by day, and a table of time by task.](../docs/app/screens/log.png)
+
+The pictures were taken by the tests (`cargo test --test screens`) from a replayed recording
+that is synthesized, not recorded from a person.
+
+## Building and running
 
 Needs Rust and, once, the Tauri command-line tool:
 
@@ -16,14 +35,42 @@ Needs Rust and, once, the Tauri command-line tool:
 cargo install tauri-cli --version 2.13.1 --locked
 ```
 
-Then, from `app/src-tauri/`:
+Then, from `app/src-tauri/`, any of:
 
 ```bash
-cargo test -- --test-threads=1   # includes the self-test, which opens the app's window
+cargo tauri dev             # builds the debug program and opens the app's window
 cargo tauri build --debug   # makes target/debug/bundle/macos/open-eno.app
+cargo tauri build           # makes target/release/bundle/macos/open-eno.app
 ```
 
+`cargo tauri dev` reads `ui/` from the disk as it runs; the two bundles hold their own copy.
+A bundle is opened from the Finder or with `open target/release/bundle/macos/open-eno.app`.
+All three were run on this branch on one Mac (Apple silicon); the debug bundle was 33.7 MiB
+and the release bundle 13.8 MiB.
+
 The app is not signed. A copy built on one Mac may be refused by macOS on another.
+
+## A recording to open
+
+"Open a recording" takes a recording folder as the `open-eno` library writes it (it holds
+`raw.bin` and `meta.json`; see `docs/recordings.md`). From the repository root, this turns a
+raw capture file into such a folder:
+
+```bash
+cargo run --example bin_to_recording -- <capture.bin> <folder>
+```
+
+## Tests
+
+```bash
+cargo test -- --test-threads=1   # everything; about 20 minutes; opens the app's window many times
+cargo test --test screens -- --test-threads=1   # the screens, on replayed recordings
+```
+
+The screens' tests start the app on `ui/selftest-screens.html`, which runs sessions on
+recordings the tests synthesize, presses the controls, and reads what each screen shows.
+What they cannot check (the system's panels, the Finder, a headset) is listed in
+`docs/app/hardware-checks.md`.
 
 ## Self-test
 
@@ -43,7 +90,7 @@ The same tests write 30 s of each shipped preset as WAV files to `target/tmp/sou
 
 ## Sessions
 
-The Rust side holds a session engine (`src-tauri/src/`, the library `open_eno_app`). It has been tested on replayed recordings only: no session has been run with a headset, and no screen starts one yet.
+The Rust side holds a session engine (`src-tauri/src/`, the library `open_eno_app`). It has been tested on replayed recordings only: no session has been run with a headset.
 
 - `source.rs` plays a recording folder as if it were the headset's link, through the `open-eno` library's own `Headset`.
 - `engine.rs` runs one session: the analysis of each second with both measures, the baseline, task stretches, markers, and the session folder. `gaps.rs` decides what a lost link does to the analysis.

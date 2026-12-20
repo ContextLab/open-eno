@@ -109,7 +109,12 @@ fn no_webgl_expected() -> bool {
 
 /// A picture the front run saved, decoded: width, height and RGBA bytes.
 fn picture(name: &str) -> (u32, u32, Vec<u8>) {
-    let path = front().dir.join(format!("{name}.png"));
+    picture_in(&front().dir, name)
+}
+
+/// A picture a run saved in `dir`, decoded: width, height and RGBA bytes.
+fn picture_in(dir: &Path, name: &str) -> (u32, u32, Vec<u8>) {
+    let path = dir.join(format!("{name}.png"));
     let file = std::fs::File::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -873,4 +878,100 @@ fn reduced_motion_stops_everything_that_moves_on_its_own() {
     }
     assert_eq!(r["play_steps_once_per_press"], true);
     assert_eq!(r["follows_the_system_setting"], true);
+}
+
+/// The run that makes the pictures of the README and the guide: a run of its own, so that
+/// Start can be pictured before anything is opened and the Log holds only its two sessions.
+fn shots() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        run_app_with(
+            "screens-shots",
+            &[("OPEN_ENO_APP_SELFTEST_CHECKS", "shots")],
+        )
+    })
+}
+
+const SHOTS: [&str; 12] = [
+    "start",
+    "start_recording_open",
+    "fit",
+    "session",
+    "session_no_reading",
+    "summary",
+    "summary_what_is_this",
+    "network",
+    "log",
+    "sound_settings",
+    "settings",
+    "about",
+];
+
+#[test]
+fn every_screen_has_a_picture_and_fits_the_smallest_window() {
+    let run = shots();
+    let r = &run.result("shots")["info"];
+    let ratio = r["device_pixel_ratio"].as_f64().unwrap();
+    for name in SHOTS {
+        let (w, h, rgba) = picture_in(&run.dir, &format!("shot_{name}"));
+        assert_eq!(w as f64, (1440.0 * ratio).round(), "{name}");
+        assert_eq!(h as f64, (900.0 * ratio).round(), "{name}");
+        assert!(distinct_colours(&rgba) > 300, "{name}");
+        assert_eq!(r[name]["screen_text_present"], true, "{name}");
+        assert_eq!(
+            r[name]["text_with_a_slash_path"],
+            serde_json::json!([]),
+            "{name}"
+        );
+    }
+    // At 1024 by 700 nothing is cut off and nothing covers anything.
+    for screen in ["start", "fit", "session", "summary", "network", "log"] {
+        assert_eq!(
+            r["smallest_window"][screen]["elements_cut_off"],
+            serde_json::json!([]),
+            "{screen}"
+        );
+        assert_eq!(
+            r["smallest_window"][screen]["elements_overlapping"],
+            serde_json::json!([]),
+            "{screen}"
+        );
+    }
+    assert_eq!(r["smallest_window"]["session"]["end_session_in_view"], true);
+}
+
+#[test]
+fn the_readmes_and_guide_show_the_committed_pictures() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (doc, prefix) in [
+        ("README.md", "docs/app/screens/"),
+        ("app/README.md", "../docs/app/screens/"),
+        ("docs/app/guide.md", "screens/"),
+    ] {
+        let text = std::fs::read_to_string(root.join(doc)).unwrap();
+        for file in [
+            "start.png",
+            "fit.png",
+            "session.png",
+            "summary.png",
+            "network.png",
+            "log.png",
+        ] {
+            assert!(
+                text.contains(&format!("]({prefix}{file})")),
+                "{doc}: {file}"
+            );
+            let png = std::fs::read(root.join("docs/app/screens").join(file)).unwrap();
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        }
+        assert!(!text.contains("```sh"), "{doc}");
+    }
+    let credits = std::fs::read_to_string(root.join("docs/app/credits.md")).unwrap();
+    assert!(
+        credits.contains("Infinite, 3D Head Scan")
+            && credits.contains("Lee Perry-Smith")
+            && credits.contains("CC BY 3.0")
+    );
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    assert!(readme.contains("These are numbers computed from four sensors. They are not a measurement of how calm or focused you were."));
 }
