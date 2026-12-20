@@ -135,7 +135,7 @@ the screens show first.
   Settings open the same way). The score counts every second that has a value. A second in
   which a contact was off or the signal was not usable has a value too, but its label is "No
   reading". So a recording made with the headset on a desk can show "Calm score 99" beside
-  "No reading 100 %": both are as defined, the line under the scores says how many of the
+  "No reading 100%": both are as defined, the line under the scores says how many of the
   counted seconds were not usable, and the explanation says it again.
 
   ![The Summary with the explanation of the Focus score opened over it.](screens/summary-what-is-this.png)

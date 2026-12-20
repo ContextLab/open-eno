@@ -395,6 +395,7 @@ async function everyControl(info) {
   // every other switch: its label at the left edge, its switch at the right edge.
   const volumeSlider = root.querySelector('[data-setting="volume"]');
   const caution = document.getElementById(volumeSlider.getAttribute("aria-describedby"));
+  info.volume_shown = root.querySelector(`output[for="${volumeSlider.id}"]`)?.textContent ?? null;
   info.volume_note_tied_and_under_the_slider =
     caution?.textContent === W.volume_note && volumeSlider.nextElementSibling === caution;
   const edges = (name) => {
@@ -555,8 +556,10 @@ async function everyControl(info) {
   // Every visible word is the wording file's, a number with one of its units, or the name the
   // user typed.
   const allowed = wordsOf(W);
-  const units = Object.values(W.units).map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const number = new RegExp(`^\\d+(\\.\\d+)? (${units.join("|")})$`);
+  // A percentage is written with the number and the sign together; any other unit after a space.
+  const escaped = (u) => u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const units = Object.values(W.units).filter((u) => u !== W.units.percent).map(escaped);
+  const number = new RegExp(`^\\d+(\\.\\d+)?( (${units.join("|")})|${escaped(W.units.percent)})$`);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const strays = [];
   let texts = 0;

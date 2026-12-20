@@ -567,6 +567,15 @@ fn record_only_and_poor_signal_say_so() {
     assert_eq!(r["sound_started"], false);
     assert_eq!(r["state_words_shown"], serde_json::json!([]));
     assert_eq!(r["usable_signal_line_equals_metrics"], true);
+    // A percentage is written with the number and the sign together.
+    let seen = r["usable_lines_seen"].as_array().unwrap();
+    assert!(!seen.is_empty(), "{r:#}");
+    for line in seen {
+        let line = line.as_str().unwrap();
+        let (before, after) = line.split_once('%').unwrap_or_else(|| panic!("{line}"));
+        assert!(before.ends_with(|c: char| c.is_ascii_digit()), "{line}");
+        assert_eq!(after, " of the last 18 seconds", "{line}");
+    }
     assert_eq!(r["contact_summary_says_a_contact_is_off"], true);
     assert_eq!(r["saved"], true);
     assert_eq!(r["contrast"]["below_limits"], serde_json::json!([]));

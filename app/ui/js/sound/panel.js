@@ -33,7 +33,7 @@ const FORMAT = {
   tempo: (v) => say(W.tempo_value, { n: v }),
   beat_hz: (v) => `${v.toFixed(1)} ${W.units.hz}`,
 };
-const percent = (v) => `${Math.round(v * 100)} ${W.units.percent}`;
+const percent = (v) => `${Math.round(v * 100)}${W.units.percent}`;
 
 /** Tell the style sheet how far along its track a slider stands, for the filled part. */
 function fill(input) {

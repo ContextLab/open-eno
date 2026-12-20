@@ -89,7 +89,7 @@ five boxes with following at zero.
 
 One rule for sliders: one with a physical unit shows its value (seconds, beats a minute, Hz,
 and per cent for the volume); one without names its two ends (darker and brighter, dry and
-spacious) and says them to a screen reader in its value text ("60 % from Darker to Brighter").
+spacious) and says them to a screen reader in its value text ("60% from Darker to Brighter").
 No slider has both, and none has neither.
 
 Saving is a second step. "Save as…" shows the name field with a hint; Save is disabled, and

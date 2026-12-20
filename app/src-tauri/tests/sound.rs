@@ -841,6 +841,12 @@ fn the_panel_names_its_buttons_keeps_saving_quiet_and_shows_a_meter_that_is_read
     assert_eq!(shape["widest_part_inside"], true, "{shape}");
     assert_eq!(shape["said_at_0_8"], "Above baseline");
     assert_eq!(p["meter_said_at_0_2"], "Below baseline");
+    // A percentage is written with the number and the sign together.
+    assert_eq!(p["volume_shown"], "40%");
+    let tone = p["tone_said"].as_str().unwrap();
+    let digits = tone.chars().take_while(char::is_ascii_digit).count();
+    assert!(digits > 0, "{tone}");
+    assert_eq!(&tone[digits..], "% from Darker to Brighter");
     assert_eq!(
         p["meter_not_running"],
         serde_json::json!([true, null, true, true])

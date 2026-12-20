@@ -79,8 +79,8 @@ export const WORDS = {
     none_calm: "Calm score –",
     none_focus: "Focus score –",
     explain: {
-      calm: "Calm score: in {n} % of the seconds with a value, the alpha-to-beta ratio was at or above 1.3.",
-      focus: "Focus score: in {n} % of the seconds with a value, the beta-to-theta ratio was at or above 0.4.",
+      calm: "Calm score: in {n}% of the seconds with a value, the alpha-to-beta ratio was at or above 1.3.",
+      focus: "Focus score: in {n}% of the seconds with a value, the beta-to-theta ratio was at or above 0.4.",
       none: "No second of this session had a value, so there is no score.",
       not_clean:
         "{k} of these {m} seconds came from a window in which a contact was off or the signal was not usable.",
@@ -247,8 +247,8 @@ export const WORDS = {
     contacts_join: "; ",
     contacts_open: "Check the fit",
     usable: "Usable signal",
-    usable_value: "{n} % of the last 18 seconds",
-    usable_line: "Usable signal: {n} % of the last 18 seconds",
+    usable_value: "{n}% of the last 18 seconds",
+    usable_line: "Usable signal: {n}% of the last 18 seconds",
     task: "Task",
     task_none: "No task",
     task_for: "for {clock}",
@@ -329,7 +329,7 @@ export const WORDS = {
     not_saved: "This session was not saved.",
     open_log: "Open the work log",
     done: "Done",
-    usable_line: "Usable signal: {n} % of the seconds had a reading",
+    usable_line: "Usable signal: {n}% of the seconds had a reading",
     loading: "Reading the session.",
   },
   network: {
@@ -477,7 +477,7 @@ export const WORDS = {
       bed_level: ["Soft", "Strong"],
       follow: ["Not at all", "Closely"],
     },
-    // What a screen reader says for a slider with two named ends: "60 % from Darker to Brighter".
+    // What a screen reader says for a slider with two named ends: "60% from Darker to Brighter".
     scale_from: "from",
     scale_to: "to",
     meter: {
