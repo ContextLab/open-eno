@@ -63,7 +63,7 @@ cargo run --example bin_to_recording -- <capture.bin> <folder>
 ## Tests
 
 ```bash
-cargo test -- --test-threads=1   # everything; about 20 minutes; opens the app's window many times
+cargo test -- --test-threads=1   # everything; 21 minutes on the Mac it was built on; opens the app's window many times
 cargo test --test screens -- --test-threads=1   # the screens, on replayed recordings
 ```
 
@@ -83,7 +83,7 @@ A self-test run can also ask the web view for a picture of itself (`selftest_sna
 `ui/js/sound/` is the sound engine: an AudioWorklet that makes a pad, a pedal tone with an optional beat, a melody, a pulse and a background from sine waves and seeded noise, followed by a limiter that lets no sample pass 0.7079 of full scale. Nothing is recorded or loaded. `createSound()` (`sound.js`) plays it, `createSoundPanel()` (`panel.js`) is the panel of controls, and `presets.js` holds the six shipped presets and the functions for the user's own. What was measured, and where the build differs from its plan, is in `docs/app/sound.md`.
 
 ```bash
-cargo test --test sound -- --test-threads=1   # about four minutes; opens the window three times
+cargo test --test sound -- --test-threads=1   # about six minutes; opens the window three times
 ```
 
 The same tests write 30 s of each shipped preset as WAV files to `target/tmp/sound-listen/`, for listening.
