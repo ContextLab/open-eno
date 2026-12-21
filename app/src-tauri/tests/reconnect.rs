@@ -295,12 +295,13 @@ fn a_long_gap_by_the_clock_inside_one_link() {
         "a 300 s stretch without packets inside one link: {gap} seconds without lines; actual_s {}",
         summary.actual_s
     );
-    // The gap begins when the last line before it was seen. A machine that stalls for 0.2 s
-    // just then sees that line 10 s of the link's clock late and the gap 10 s shorter (295 s
-    // was counted on GitHub's Intel Mac once), so 0.2 s is allowed that way too. Whatever
-    // the machine did, the seconds without lines and the 160 s with lines are the whole of
-    // the session by the clock.
-    assert!(gap >= 290, "{gap}");
+    // The gap begins when the last line before it was seen. A machine that stalls just then
+    // sees that line late and the gap shorter by 50 times the stall (295 s was counted on
+    // GitHub's Intel Mac once, and 265 s in the same session's Python test: a stall of
+    // 0.7 s), so one second of stall is allowed that way. Whatever the machine did, the
+    // seconds without lines and the 160 s with lines are the whole of the session by the
+    // clock.
+    assert!(gap >= 250, "{gap}");
     assert!(gap <= most.max(302), "{gap} seconds, {most} at the most");
     assert_eq!(summary.actual_s, (160 + gap) as f64, "{gap}");
     assert_eq!(summary.parts, 1);
