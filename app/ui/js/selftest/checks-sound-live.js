@@ -33,6 +33,29 @@ register("control_from_metrics", async () => {
 /** The limiter's output: the engine's sound before the fade, the mute and the volume. */
 const engineOut = (sound) => sound.limiterNode();
 
+/**
+ * A context of the page's own that the engine has no part in, sounding at the floor: what the
+ * machine's audio clock itself does while a check reads the engine's. `mark()` beside the
+ * engine's own reading, then `seconds()` since.
+ */
+async function bareClock() {
+  const context = new AudioContext();
+  const tone = new OscillatorNode(context, { frequency: 220 });
+  tone.connect(new GainNode(context, { gain: FLOOR_GAIN })).connect(context.destination);
+  tone.start();
+  await context.resume().catch(() => {});
+  let at = context.currentTime;
+  return {
+    mark: () => void (at = context.currentTime),
+    seconds: () => context.currentTime - at,
+    state: () => context.state,
+    close: async () => {
+      tone.stop();
+      await context.close().catch(() => {});
+    },
+  };
+}
+
 async function until(test, ms) {
   const started = performance.now();
   while (!test() && performance.now() - started < ms) await sleep(25);
@@ -81,7 +104,11 @@ register(
     });
     await invoke("selftest_burst", { count: 40, perSecond: 5 });
 
-    // 8 s by the clock: the audio clock and every level message in that time.
+    // 8 s by the clock: the audio clock and every level message in that time. Beside it, the
+    // machine's own audio clock (see `bareClock`): on a CI runner the audio clock of a hidden
+    // page stood still for 0.7 s in these 8 s and then kept pace.
+    const bare = await bareClock();
+    bare.mark();
     const startedAt = performance.now();
     const audioAt = sound.state().t;
     // The context's own clock, read in the same turn as the wall clock. A state message is up
@@ -108,6 +135,9 @@ register(
     }
     const wallMs = performance.now() - startedAt;
     const contextSeconds = sound.context().currentTime - contextAt;
+    info.bare_context_state = bare.state();
+    info.bare_audio_seconds_in_8s = (bare.seconds() * 8000) / wallMs;
+    await bare.close();
     info.clock = {
       wall_ms: wallMs,
       context_seconds: contextSeconds,
@@ -218,16 +248,11 @@ register(
     // Beside it, a context of the page's own that the engine has no part in, sounding at the
     // same floor: what the machine's audio clock itself does in the same 8 s. (On a CI
     // runner it lost a tenth of every second with the window in front.)
-    const bare = new AudioContext();
-    const bareTone = new OscillatorNode(bare, { frequency: 220 });
-    const bareGain = new GainNode(bare, { gain: FLOOR_GAIN });
-    bareTone.connect(bareGain).connect(bare.destination);
-    bareTone.start();
-    await bare.resume().catch(() => {});
+    const bare = await bareClock();
     await sleep(1000);
     const startedAt = performance.now();
     const contextAt = ctx.currentTime;
-    const bareAt = bare.currentTime;
+    bare.mark();
     let behind = 0;
     info.muted_behind_ms_by_second = [];
     while (performance.now() - startedAt < 8000) {
@@ -238,10 +263,9 @@ register(
     }
     const wallMs = performance.now() - startedAt;
     info.muted_audio_seconds_in_8s = ((ctx.currentTime - contextAt) * 8000) / wallMs;
-    info.bare_context_state = bare.state;
-    info.bare_audio_seconds_in_8s = ((bare.currentTime - bareAt) * 8000) / wallMs;
-    bareTone.stop();
-    await bare.close().catch(() => {});
+    info.bare_context_state = bare.state();
+    info.bare_audio_seconds_in_8s = (bare.seconds() * 8000) / wallMs;
+    await bare.close();
     info.muted_context_most_behind_ms = behind;
 
     // The stall: 3 s in which the engine's callback is not called.

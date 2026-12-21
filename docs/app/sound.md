@@ -400,6 +400,12 @@ requires more than 7.5 s from the engine's context, or, where the machine's own 
 more than that, no less than the second context made (within 0.1 s), and more than 4 s in any
 case. On this Mac both read 8.00 s.
 
+The live check with the window hidden is read the same way since the same day: on GitHub's
+Apple silicon runner the audio clock of the hidden page stood still for 0.69 s between the
+third and the fifth second and then kept pace (7.32 s in 8 s), in two separate runs. Whether a
+Mac in ordinary use can do this to a hidden session is not known; it is on the list of checks
+by hand.
+
 #### The hidden run and a busy Mac
 
 Until 2026-12-20 the hidden run made every check of the page. In two of four runs of the whole

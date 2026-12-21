@@ -23,6 +23,19 @@ const HIDDEN_CHECKS: (&str, &str) = (
     "when-hidden+determinism_repeated+live_sound+muted_session",
 );
 
+/// Requires that the engine's audio clock kept time over 8 s: more than 7.5 s of sound; or,
+/// on a machine whose audio clock itself lost more than that in the same 8 s (measured by a
+/// context the engine has no part in, running beside it: CI runners lose a tenth of every
+/// second, or hold a hidden page's clock for most of a second), no less than that context
+/// made; and never so little that the comparison says nothing.
+fn assert_kept_time(info: &serde_json::Value, key: &str) {
+    let made = info[key].as_f64().unwrap();
+    let bare = info["bare_audio_seconds_in_8s"].as_f64().unwrap();
+    assert_eq!(info["bare_context_state"], "running", "{info:#}");
+    assert!(made > 7.5 || made >= bare - 0.1, "{info:#}");
+    assert!(made > 4.0, "{info:#}");
+}
+
 /// The run with the window in front, started once and shared.
 fn front() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
@@ -331,7 +344,7 @@ fn sound_carries_on_with_the_window_hidden() {
         }
         assert_eq!(live["status_after_start"], "running");
         // 8 s by the clock: the audio clock kept up and the level never dropped out.
-        assert!(live["audio_seconds_in_8s"].as_f64().unwrap() > 7.5);
+        assert_kept_time(live, "audio_seconds_in_8s");
         assert!(live["quietest_quarter_second_rms"].as_f64().unwrap() > 1e-4);
         // Events sent by the backend moved the control value while it played.
         assert_eq!(live["ticks_received"], 40);
@@ -940,12 +953,7 @@ fn assert_muted_session(m: &serde_json::Value) {
     // It makes more than 7.5 s of sound in 8 s; or, on a machine whose audio clock itself
     // loses more than that (a CI runner lost a tenth of every second, measured by a context
     // the engine has no part in, running beside it), no less than that context made.
-    let muted = m["muted_audio_seconds_in_8s"].as_f64().unwrap();
-    let bare = m["bare_audio_seconds_in_8s"].as_f64().unwrap();
-    assert_eq!(m["bare_context_state"], "running", "{m:#}");
-    assert!(muted > 7.5 || muted >= bare - 0.1, "{m:#}");
-    // And never so little that the comparison says nothing: both clocks all but stopped.
-    assert!(muted > 4.0, "{m:#}");
+    assert_kept_time(m, "muted_audio_seconds_in_8s");
     // After 3 s in which the engine's callback was not called (3000 ms by a clock of
     // floating-point milliseconds, which once said 2999.9999999999964).
     assert!(m["stalled_for_ms"].as_f64().unwrap() >= 2999.999, "{m:#}");
@@ -998,10 +1006,7 @@ fn the_live_page_alone_passes_with_the_window_hidden() {
     } else {
         run.assert_passed(&["live_sound", "muted_session"]);
         let live = &run.result("live_sound")["info"];
-        assert!(
-            live["audio_seconds_in_8s"].as_f64().unwrap() > 7.5,
-            "{live}"
-        );
+        assert_kept_time(live, "audio_seconds_in_8s");
         assert!(live["clock"]["wall_ms"].as_f64().unwrap() >= 8000.0);
     }
     assert_muted_session(&run.result("muted_session")["info"]);
