@@ -1,0 +1,319 @@
+/* The Start screen: one desk with the source, the choices and the two ways on; the newest
+   sessions beside it. Also the Settings and About dialogs. */
+
+.start {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.7fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.start-desk > * + * {
+  margin-top: var(--space-5);
+}
+
+.start-source {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--space-4) var(--space-5);
+  align-items: end;
+  padding-bottom: var(--space-5);
+  border-bottom: 1px solid var(--navy-3);
+}
+
+.start-source-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.start-source-words {
+  min-width: 0;
+  max-width: 52ch;
+}
+
+.start-source-words p {
+  margin: 0;
+}
+
+.start-no-source {
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.45;
+}
+
+.start-source-label {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.start-source-name {
+  overflow: hidden;
+  color: var(--text);
+  font: 600 26px/1.2 var(--font-display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-source-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.start-source .seg legend {
+  color: var(--text-3);
+  font: 500 13px/1.2 var(--font-body);
+}
+
+.start-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-5);
+  align-items: start;
+  margin: var(--space-5) 0 0;
+  padding: var(--space-4) 0 0;
+  border: 0;
+  border-top: 1px solid var(--navy-3);
+}
+
+.start-options .switch-row {
+  padding: 0;
+  border: 0;
+}
+
+.start-actions {
+  margin-top: var(--space-5);
+}
+
+.start-desk > .field-note {
+  margin-top: var(--space-2);
+}
+
+.start-side {
+  padding-top: var(--space-2);
+}
+
+.start-recent {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.recent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 0 var(--space-3);
+  padding: var(--space-3) 0;
+  border: 0;
+  border-bottom: 1px solid var(--navy-3);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recent-row:hover .recent-when {
+  text-decoration: underline;
+}
+
+.recent-when {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.recent-kind {
+  grid-column: 1;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.recent-length {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--text-2);
+  text-align: right;
+}
+
+.recent-row .tag {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: end;
+}
+
+.tag {
+  display: inline-block;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--amber);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.start-privacy {
+  margin-top: var(--space-5);
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+/* Settings and About */
+
+.settings-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.input-number {
+  width: 7em;
+}
+
+.settings-label {
+  margin: 0 0 var(--space-2);
+  color: var(--text);
+  font: 600 17px/1.2 var(--font-display);
+}
+
+.settings-folder-name {
+  margin: 0 0 var(--space-3);
+  overflow: hidden;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog .tab-panel > * + * {
+  margin-top: var(--space-4);
+}
+
+[data-role="dialog-settings"] .choice-cards-row,
+.settings-explains {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.settings-explains {
+  margin-top: var(--space-2);
+}
+
+/* An explanation behind "what is this?": a dialog like the others, a little narrower. */
+.dialog.explain {
+  width: min(520px, calc(100vw - 48px));
+  white-space: normal;
+  text-align: left;
+}
+
+/* Opened inside another dialog: in the middle of the window all the same, the rest dimmed. */
+.dialog.explain:not(:modal) {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  height: fit-content;
+  margin: auto;
+  box-shadow: 0 0 0 100vmax rgba(8, 11, 20, 0.72);
+}
+
+.explain-words {
+  margin: 0;
+  color: var(--text-2);
+  font: 400 15px/1.5 var(--font-body);
+  max-width: none;
+}
+
+.dialog-status {
+  min-height: 1.4em;
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.about-line {
+  margin: 0;
+  color: var(--text);
+  font-size: 16px;
+}
+
+.about-list {
+  margin: 0 0 var(--space-3);
+  padding-left: 1.1em;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.about-privacy {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+@media (max-width: 1180px) {
+  .start {
+    grid-template-columns: minmax(0, 1.6fr) minmax(220px, 0.55fr);
+    gap: var(--space-5);
+  }
+}
+
+/* A low window: the same things, closer together, so that Start stays in view. */
+@media (max-height: 780px) {
+  .screen-start {
+    margin-top: var(--space-4);
+  }
+
+  .start-desk {
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .start-desk > * + *,
+  .start-options,
+  .start-actions {
+    margin-top: var(--space-4);
+  }
+
+  .start-source {
+    padding-bottom: var(--space-4);
+  }
+
+  .start-desk .choice-card label {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .start-desk .choice-note {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+}
+
+[data-role="dialog-settings"] {
+  width: min(680px, calc(100vw - 48px));
+}
+
+.settings-row .field label {
+  margin-bottom: var(--space-2);
+  color: var(--text);
+  font: 600 17px/1.2 var(--font-display);
+}
+
+.settings-folder {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--navy-3);
+}
+
+.settings-folder .actions {
+  flex-wrap: nowrap;
+}

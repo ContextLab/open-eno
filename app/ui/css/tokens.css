@@ -1,0 +1,54 @@
+/* Design tokens of the app: navy grounds, cobalt for actions, amber only for points.
+   Fonts ship with the app (SIL OFL, licence texts in ../fonts/). */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../fonts/inter-latin-wght-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("../fonts/bricolage-grotesque-latin-wght-normal.woff2") format("woff2");
+}
+
+:root {
+  --navy: #121826;
+  --navy-2: #1d2740;
+  --navy-3: #2f3b5c;
+  --text: #ffffff;
+  --text-2: #d5dbea;
+  --text-3: #a9b4d0;
+  --cobalt: #2447c8;
+  --cobalt-light: #a9c0ff;
+  --amber: #f2b33d;
+  /* The edge of a field: at least 3 to 1 against --navy and --navy-2. */
+  --field-edge: #6876a0;
+  /* The unfilled part of a slider's track: at least 3 to 1 against --navy, --navy-2 and --navy-3. */
+  --slider-track: #8794bd;
+  /* A contact's state. Never shown by colour alone: good is a circle, weak a square, off a
+     triangle, each with its word. */
+  --good: #3ed6c8;
+  --weak: var(--amber);
+  --off: #ff6b6b;
+  /* The ring around whatever has the keyboard's focus. */
+  --focus-ring: var(--amber);
+  /* A value from a window that was not usable: a dim of --text-3, still 4.5 to 1 on the grounds. */
+  --not-clean: #8f9bbb;
+  /* Spacing and corner radii. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --radius-1: 6px;
+  --radius-2: 14px;
+  --font-body: "Inter", system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
+}

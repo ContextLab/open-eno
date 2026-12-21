@@ -1,0 +1,9 @@
+# Development-time only: the packages scripts/model/build_weights.py runs with
+# (Python 3.12). The library and the app do not use them. These are the versions
+# the shipped weights were built with. After a change here:
+#   uv pip compile scripts/model/requirements.in -o scripts/model/requirements.txt --python-version 3.12
+mne==1.13.2
+numpy==2.5.5
+scipy==1.18.1
+nibabel==5.5.0
+pooch==1.9.0

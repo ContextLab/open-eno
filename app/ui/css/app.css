@@ -1,0 +1,713 @@
+/* The app's page: the frame and what every screen is built from. Colours, fonts, spacing and
+   radii come from tokens.css. The conventions are the sound panel's: one raised surface (the
+   desk) for what is used most, other groups set apart by a rule and a heading, not by boxes. */
+
+/* Nothing in the app scrolls: the page is as high as the window, and every screen arranges
+   what it shows inside that. */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--navy);
+  color: var(--text-2);
+  font: 15px/1.45 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+p,
+h1,
+h2,
+h3,
+dl,
+dd,
+ul,
+ol,
+figure,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+fieldset {
+  border: 0;
+  min-width: 0;
+}
+
+/* A group's heading starts at the group's left edge (the system insets it by two pixels). */
+legend {
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Reduced motion: nothing moves on its own and values change at once. */
+
+[data-still="true"] *,
+[data-still="true"] *::before,
+[data-still="true"] *::after {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* A heading takes the focus when the screen changes, for the keyboard and a screen reader;
+   it is not a control and shows no ring. */
+[tabindex="-1"]:focus {
+  outline: none;
+}
+
+/* The frame */
+
+.frame {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-4);
+  height: 100vh;
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-6);
+}
+
+@media (max-width: 1100px) {
+  .frame {
+    padding-inline: var(--space-5);
+  }
+}
+
+.frame-head {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-5);
+  height: 54px;
+}
+
+.frame-says {
+  flex: 1;
+  min-width: 0;
+}
+
+.frame-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.frame-app {
+  color: var(--text-3);
+  font: 500 13px/1.2 var(--font-body);
+}
+
+.frame-heading {
+  color: var(--text);
+  font: 600 34px/1.1 var(--font-display);
+  letter-spacing: -0.015em;
+}
+
+.frame-nav {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.frame-alert,
+.frame-status {
+  display: none;
+  max-height: 52px;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-1);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow: hidden;
+}
+
+/* A message that does not fit two lines: a few words and a button that opens it whole. */
+.frame-alert.is-long,
+.frame-status.is-long {
+  align-items: center;
+  gap: var(--space-3);
+  overflow: visible;
+}
+
+.frame-alert.is-long.is-shown,
+.frame-status.is-long.is-shown {
+  display: flex;
+}
+
+.message-words {
+  margin: 0;
+  max-width: 60ch;
+  overflow-wrap: anywhere;
+}
+
+.frame-alert.is-shown {
+  display: block;
+  border: 1px solid var(--amber);
+  color: var(--text);
+}
+
+.frame-status.is-shown {
+  display: block;
+  border: 1px solid var(--field-edge);
+  color: var(--text-2);
+}
+
+.frame-alert.is-shown + .frame-status {
+  display: none;
+}
+
+.frame-body {
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A list shown a page at a time. */
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.pager-count {
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.btn-small {
+  height: 28px;
+  padding: 0 var(--space-3);
+  font-size: 14px;
+}
+
+/* A label that may be longer than its place: cut with an ellipsis, whole in its title. */
+.cut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Buttons */
+
+.btn {
+  height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-1);
+  background: transparent;
+  color: var(--text-2);
+  font: 500 15px/1 var(--font-body);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--cobalt-light);
+  color: var(--text);
+}
+
+.btn-primary {
+  border-color: var(--cobalt-light);
+  background: var(--cobalt);
+  color: var(--text);
+}
+
+.btn-large {
+  height: 44px;
+  padding: 0 var(--space-5);
+  font-size: 16px;
+}
+
+.btn-danger {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* A link that opens an explanation: small, and plainly a control. */
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cobalt-light);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* Fields */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field label,
+.field-label {
+  color: var(--text-2);
+}
+
+.field-note {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.field-note:empty {
+  display: none;
+}
+
+.input,
+.select {
+  height: 36px;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-1);
+  background: var(--navy);
+  color: var(--text);
+  font: inherit;
+}
+
+textarea.input {
+  height: auto;
+  padding: var(--space-2);
+  resize: vertical;
+}
+
+.input:disabled,
+.select:disabled {
+  opacity: 0.45;
+}
+
+/* A switch: a tick box drawn as a track and a knob, as in the sound panel. */
+
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 42px;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--field-edge);
+  border-radius: 12px;
+  background: var(--navy);
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.12s, background-color 0.12s;
+}
+
+.switch:checked {
+  border-color: var(--cobalt-light);
+  background: var(--cobalt);
+}
+
+.switch:checked::after {
+  background: var(--text);
+  transform: translateX(18px);
+}
+
+.switch:disabled {
+  cursor: default;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+}
+
+.switch-words {
+  min-width: 0;
+}
+
+.switch-words label {
+  color: var(--text);
+}
+
+/* A control that does nothing at the moment. */
+.is-off > .switch-words > label,
+.is-off > .switch,
+.is-off.dim {
+  opacity: 0.45;
+}
+
+/* Radio buttons drawn as segments */
+
+.seg legend,
+.choice-cards legend {
+  margin-bottom: var(--space-2);
+  color: var(--text);
+  font: 600 17px/1.2 var(--font-display);
+}
+
+.seg-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.seg-item,
+.choice-card {
+  position: relative;
+}
+
+.seg-item input,
+.choice-card input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.seg-item label {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--field-edge);
+  border-radius: 18px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.seg-item input:checked + label {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--navy);
+  font-weight: 600;
+}
+
+.seg-item input:focus-visible + label,
+.choice-card input:focus-visible + label {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.seg-item input:disabled + label {
+  opacity: 0.45;
+}
+
+/* Radio buttons drawn as cards */
+
+.choice-cards-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.choice-card label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  height: 100%;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-2);
+}
+
+.choice-card .choice-name {
+  color: var(--text);
+}
+
+.seg-item label {
+  gap: var(--space-2);
+}
+
+.seg-item .choice-note {
+  font-size: 13px;
+}
+
+.seg-item input:checked + label .choice-note {
+  color: var(--navy-3);
+}
+
+.figure {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.choice-card .choice-name {
+  font: 600 20px/1.2 var(--font-display);
+}
+
+.choice-note {
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.choice-card input:checked + label {
+  border-color: var(--cobalt-light);
+  background: var(--navy-2);
+  box-shadow: inset 0 0 0 1px var(--cobalt-light);
+}
+
+/* The desk: the one raised surface of a screen */
+
+.desk {
+  padding: var(--space-5);
+  border-radius: var(--radius-2);
+  background: var(--navy-2);
+}
+
+/* A group: a rule and a heading */
+
+.group {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--navy-3);
+}
+
+.group-heading {
+  color: var(--text);
+  font: 600 20px/1.2 var(--font-display);
+}
+
+.group-note {
+  margin-top: var(--space-1);
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.group > .group-heading + *,
+.group > .group-note + * {
+  margin-top: var(--space-3);
+}
+
+/* Facts: a name and its value */
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+}
+
+.facts dt {
+  color: var(--text-3);
+}
+
+.facts dd {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Tables */
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--navy-3);
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.table th {
+  color: var(--text-3);
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.table td {
+  color: var(--text);
+}
+
+.table .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table th:first-child,
+.table td:first-child {
+  padding-left: 0;
+}
+
+.table th:last-child,
+.table td:last-child {
+  padding-right: 0;
+}
+
+/* A table whose first column gives way: a long label is cut, and whole in its title. */
+.table-fixed {
+  table-layout: fixed;
+}
+
+/* A column of numbers has one width, wide enough for the longest time ("1 min 39 s") with
+   its gap, so the heading and every value end at the same edge. */
+.table-fixed th.num {
+  width: 132px;
+}
+
+.table td.label-cell {
+  max-width: 0;
+}
+
+/* The mark of a contact's state: a shape and a colour, always beside its word. */
+
+.mark {
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  vertical-align: -1px;
+}
+
+.mark-good {
+  border-radius: 50%;
+  background: var(--good);
+}
+
+.mark-weak {
+  background: var(--weak);
+}
+
+.mark-off {
+  background: var(--off);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.mark-none {
+  border: 1px solid var(--field-edge);
+  border-radius: 50%;
+}
+
+/* Text that stands for something not usable. */
+.not-clean {
+  color: var(--not-clean);
+}
+
+.muted {
+  color: var(--text-3);
+}
+
+.numeral {
+  color: var(--text);
+  font: 600 44px/1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* Dialogs */
+
+.dialog {
+  width: min(560px, calc(100vw - 48px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-2);
+  background: var(--navy);
+  color: var(--text-2);
+  overflow: visible;
+}
+
+.dialog-wide {
+  width: min(1120px, calc(100vw - 48px));
+}
+
+.dialog::backdrop {
+  background: rgba(8, 11, 20, 0.72);
+}
+
+.dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--navy-3);
+}
+
+.dialog-heading {
+  color: var(--text);
+  font: 600 26px/1.1 var(--font-display);
+}
+
+.dialog-body {
+  padding: var(--space-4) var(--space-5) var(--space-5);
+}
+
+.dialog-body > * + * {
+  margin-top: var(--space-4);
+}
+
+/* A row of actions */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

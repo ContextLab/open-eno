@@ -1,0 +1,275 @@
+/* The work log: the week on the desk, the days as bars beside their numbers, the tasks, and
+   the stretches themselves. */
+
+.log {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  height: 100%;
+  min-height: 0;
+}
+
+.log-desk {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--space-3) var(--space-5);
+}
+
+.log-week-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+}
+
+.log-week {
+  min-width: 15ch;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.log-actions .field-note {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-panel {
+  min-width: 0;
+}
+
+.log-labels {
+  max-width: 520px;
+}
+
+.log-labels .group-heading {
+  display: block;
+}
+
+.log-labels-text {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-1);
+  background: var(--navy);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+}
+
+.log-labels .actions {
+  margin-top: var(--space-3);
+}
+
+.log-empty {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.log-filters {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.log-filters .field-label {
+  margin: 0;
+}
+
+.log-filters .select {
+  max-width: 280px;
+}
+
+.log-entry-table th:nth-child(1) {
+  width: 180px;
+}
+
+/* Wide enough for the kind with its two marks on one line; the task has the rest. */
+.log-entry-table th:nth-child(2) {
+  width: 24%;
+}
+
+/* A session with several marks: they go on a second line and stay whole. */
+.log-kind-cell {
+  white-space: normal;
+}
+
+.log-kind-cell .tag {
+  margin-top: 2px;
+}
+
+.log-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 36px;
+  margin-top: var(--space-3);
+}
+
+.log-foot .pager {
+  flex: none;
+  margin-top: 0;
+}
+
+.log-note {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+}
+
+.tag-button {
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* By day */
+
+.log-days {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(0, 1.6fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.day-bars {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.day-column {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: center;
+}
+
+.day-room {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  height: 150px;
+  border-bottom: 1px solid var(--navy-3);
+}
+
+.day-stack {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 1px;
+  width: 100%;
+  max-width: 44px;
+  margin: 0 auto;
+  border-radius: 3px 3px 0 0;
+  overflow: hidden;
+}
+
+.day-part {
+  flex: 0 0 0;
+  min-height: 0;
+}
+
+.day-part.total-focused,
+.day-legend .total-focused .day-mark {
+  background: var(--text);
+}
+
+.day-part.total-calm,
+.day-legend .total-calm .day-mark {
+  background: var(--cobalt-light);
+}
+
+.day-part.total-neither,
+.day-legend .total-neither .day-mark {
+  background: var(--field-edge);
+}
+
+.day-part.total-no_reading,
+.day-legend .total-no_reading .day-mark {
+  background: var(--navy-3);
+}
+
+.day-part.total-baseline,
+.day-legend .total-baseline .day-mark {
+  background: var(--slider-track);
+}
+
+.day-name {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.day-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.day-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.day-mark {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.screen-log .table th[scope="row"] {
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.log-tag {
+  margin-left: var(--space-2);
+}
+
+/* Folders left out: the folder's name in a column of its own, the reason whole beside it. */
+.log-skipped th.log-skipped-folder {
+  width: 32%;
+}
+
+.log-skipped td {
+  vertical-align: top;
+}
+
+.log-skipped td.log-skipped-reason {
+  color: var(--text-2);
+  white-space: normal;
+}
+
+@media (max-width: 1180px) {
+  .log-days {
+    grid-template-columns: minmax(220px, 0.8fr) minmax(0, 1.6fr);
+    gap: var(--space-5);
+  }
+}

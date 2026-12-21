@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>open-eno connects to your enophone over Bluetooth to read its EEG signal.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>open-eno saves your sessions in a folder in Documents.</string>
+</dict>
+</plist>

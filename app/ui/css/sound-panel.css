@@ -1,0 +1,608 @@
+/* The sound panel (js/sound/panel.js). Colours, fonts, spacing and radii come from tokens.css.
+
+   One surface, three levels: the head (what this is, and for which kind of session), the desk
+   (preset, volume and mute, always in view, the only raised part), and the groups, which are
+   set apart by a rule and a heading and not by boxes. Amber is kept for one thing: the point
+   on the meter that shows the number the sound is following. */
+
+.sound-panel {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  text-align: left;
+  color: var(--text-2);
+  font: 15px/1.45 var(--font-body);
+}
+
+.sound-panel p {
+  margin: 0;
+}
+
+/* Head */
+
+/* The panel's name is said by the dialog or the page it is in. */
+.sound-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The kind of session: the first thing on the desk, under a heading like the others. */
+.sound-desk-kind {
+  white-space: nowrap;
+}
+
+.sound-desk-kind select {
+  margin-top: var(--space-2);
+}
+
+/* Fields */
+
+.sound-field {
+  margin-top: var(--space-3);
+}
+
+.sound-panel label {
+  color: var(--text-2);
+}
+
+.sound-field-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.sound-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.sound-field output {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sound-field-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.sound-panel select,
+.sound-panel input[type="text"] {
+  min-width: 0;
+  height: 34px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--field-edge);
+  border-radius: var(--radius-1);
+  background: var(--navy);
+  color: var(--text);
+  font: inherit;
+}
+
+.sound-panel select {
+  width: 100%;
+}
+
+/* A slider: a thin track, filled up to the thumb (--fill is set by the panel). */
+
+.sound-panel input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin: var(--space-1) 0 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.sound-panel input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--cobalt-light) 0,
+    var(--cobalt-light) var(--fill, 50%),
+    var(--slider-track) var(--fill, 50%),
+    var(--slider-track) 100%
+  );
+}
+
+.sound-panel input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.sound-panel input[type="range"]:disabled {
+  cursor: default;
+}
+
+.sound-volume input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+}
+
+.sound-volume input[type="range"]::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+}
+
+.sound-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+/* A switch: a tick box drawn as a track and a knob. */
+
+.sound-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 42px;
+  height: 24px;
+  margin: 0;
+  border: 1px solid var(--field-edge);
+  border-radius: 12px;
+  background: var(--navy);
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.sound-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.12s, background-color 0.12s;
+}
+
+.sound-switch:checked {
+  border-color: var(--cobalt-light);
+  background: var(--cobalt);
+}
+
+.sound-switch:checked::after {
+  background: var(--text);
+  transform: translateX(18px);
+}
+
+/* A control that does nothing at the moment. */
+
+.is-off {
+  opacity: 0.45;
+}
+
+.sound-panel :disabled {
+  cursor: default;
+}
+
+/* Buttons */
+
+.sound-panel button {
+  height: 34px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-1);
+  background: var(--cobalt);
+  color: var(--text);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sound-panel button.sound-quiet,
+.sound-panel button.sound-more-button {
+  border-color: var(--field-edge);
+  background: transparent;
+  color: var(--text-2);
+}
+
+.sound-panel button.sound-danger {
+  border-color: var(--amber);
+  background: transparent;
+  color: var(--amber);
+}
+
+.sound-panel button:disabled {
+  border-color: var(--navy-3);
+  background: transparent;
+  color: var(--text-3);
+  opacity: 0.6;
+}
+
+.sound-panel [hidden] {
+  display: none !important;
+}
+
+.sound-panel :focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+/* The desk */
+
+.sound-desk {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: var(--space-5);
+  /* The same height whatever the preset row holds. */
+  min-height: 150px;
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  border-radius: var(--radius-2);
+  background: var(--navy-2);
+}
+
+.sound-desk .sound-field {
+  margin-top: 0;
+}
+
+.sound-desk-label {
+  display: block;
+  color: var(--text);
+  font: 600 17px/1.2 var(--font-display);
+}
+
+.sound-preset-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.sound-preset-row select {
+  flex: 1;
+}
+
+.sound-save-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.sound-save-row input {
+  flex: 1;
+}
+
+.sound-save .sound-note {
+  margin-top: var(--space-3);
+}
+
+.sound-meter-text:empty {
+  display: none;
+}
+
+.sound-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.sound-confirm p {
+  margin-right: auto;
+}
+
+.sound-status {
+  min-height: 20px;
+  margin-top: var(--space-2);
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.sound-desk-level .sound-field-switch {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--navy-3);
+}
+
+.sound-note {
+  margin-top: var(--space-2);
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* The groups: one tab each. The stack has one height for all of them, with room for what
+   "More…" opens, so opening it moves nothing. */
+.sound-groups {
+  margin-top: var(--space-3);
+}
+
+.sound-groups .tab-stack {
+  height: 268px;
+}
+
+.sound-panel button.tab {
+  height: 36px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--text-3);
+}
+
+.sound-panel button.tab.is-selected {
+  border-bottom-color: var(--cobalt-light);
+  color: var(--text);
+}
+
+/* What is used most takes two columns of controls; what "More…" opens has the third. */
+.sound-group {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.sound-group-main {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-6);
+  align-items: start;
+}
+
+.sound-group-main > * {
+  margin-top: 0;
+}
+
+/* A choice from a list has its label above it, as a slider has: the rows then line up. */
+.sound-group-main > .sound-field-list {
+  display: block;
+}
+
+.sound-group-main > .sound-field-list select {
+  margin-top: var(--space-2);
+}
+
+/* The button that opens the rest: under the controls, at their left edge. */
+.sound-group-main > .sound-more-button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.sound-group-more .sound-more > :first-child {
+  margin-top: 0;
+}
+
+/* The tab names the group. */
+.sound-group h3 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.sound-group-main > h3 + * {
+  margin-top: 0;
+}
+
+/* The size and letters of the app's other buttons, a little lower so that the group keeps
+   its height; its edge is the quiet one (the filled edge is too faint on this ground). */
+.sound-panel button.sound-more-button {
+  height: 32px;
+  margin-top: 0;
+}
+
+.sound-targets {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.sound-targets legend {
+  padding: 0;
+  color: var(--text-2);
+}
+
+.sound-tick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.sound-tick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--cobalt-light);
+}
+
+/* The meter: read, not moved. A flat bar with a mark in the middle for the baseline, filled
+   in amber from that mark to where the number stands. No thumb, no rounded track. */
+
+/* Beside the slider it reads, its heading on the slider's own line. */
+.sound-meter {
+  margin-top: 0;
+}
+
+.sound-meter-label {
+  color: var(--text-2);
+}
+
+.sound-meter-track {
+  position: relative;
+  height: 10px;
+  margin: var(--space-2) 0 var(--space-1);
+  border-radius: 1px;
+  background: var(--navy-3);
+}
+
+.sound-meter-track::before {
+  /* The baseline, in the middle. */
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 1px;
+  height: 16px;
+  background: var(--text);
+}
+
+.sound-meter-fill {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: var(--amber);
+  opacity: 0.55;
+  transition: left 0.9s linear, width 0.9s linear;
+}
+
+.sound-meter-mark {
+  position: absolute;
+  top: 0;
+  width: 3px;
+  height: 100%;
+  margin-left: -1px;
+  background: var(--amber);
+  transition: left 0.9s linear;
+}
+
+.sound-meter.is-empty .sound-meter-mark,
+.sound-meter.is-empty .sound-meter-fill {
+  display: none;
+}
+
+.sound-meter.is-off .sound-meter-track,
+.sound-meter.is-off .sound-ends {
+  opacity: 0.45;
+}
+
+.sound-meter-text {
+  margin-top: var(--space-1);
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sound-switch,
+  .sound-switch::after,
+  .sound-meter-mark,
+  .sound-meter-fill {
+    transition: none;
+  }
+}
+
+/* High-contrast mode replaces backgrounds with the system's colours, which would leave the
+   switch, the sliders and the meter with nothing to see. They are drawn with system colours. */
+
+@media (forced-colors: active) {
+  .sound-switch {
+    border-color: ButtonText;
+    background: ButtonFace;
+    forced-color-adjust: none;
+  }
+
+  .sound-switch::after {
+    background: ButtonText;
+  }
+
+  .sound-switch:checked {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  .sound-switch:checked::after {
+    background: HighlightText;
+  }
+
+  .sound-panel input[type="range"] {
+    forced-color-adjust: none;
+  }
+
+  .sound-panel input[type="range"]::-webkit-slider-runnable-track {
+    background: linear-gradient(to right, Highlight 0, Highlight var(--fill, 50%), ButtonText var(--fill, 50%), ButtonText 100%);
+  }
+
+  .sound-panel input[type="range"]::-webkit-slider-thumb {
+    border: 2px solid ButtonText;
+    background: ButtonFace;
+  }
+
+  .sound-meter-track {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+
+  .sound-meter-track::before {
+    background: CanvasText;
+  }
+
+  .sound-meter-fill,
+  .sound-meter-mark {
+    background: Highlight;
+    opacity: 1;
+  }
+
+  .sound-panel button,
+  .sound-panel select,
+  .sound-panel input[type="text"] {
+    border-color: ButtonText;
+  }
+
+  .sound-panel :disabled,
+  .is-off {
+    opacity: 1;
+    color: GrayText;
+  }
+
+  .sound-desk,
+  .sound-group {
+    border: 1px solid CanvasText;
+  }
+}
+
+@media (max-width: 760px) {
+  .sound-desk,
+  .sound-group,
+  .sound-group-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The self-test pages show the panel under their heading, from the top, and scroll. */
+
+body.selftest-with-panel {
+  align-items: flex-start;
+}
+
+body.selftest-with-panel main {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.selftest-panel {
+  margin-top: var(--space-5);
+}
+
+.sound-more .sound-note {
+  margin-top: var(--space-4);
+}

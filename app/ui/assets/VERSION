@@ -1,0 +1,33 @@
+Files of the 3D views. Written 2026-12-19.
+
+meshes.json: the `scale`, `head` and `brain` of the fit-view prototype's assets/meshes.json
+  (SHA-256 a621e722f59aa27c32b7538fae2e6139e4eee7909ba80d18d793005353924c90), which came from the
+  brain-mapper project's meshes.json. Head: "Infinite, 3D Head Scan" by Lee Perry-Smith, CC BY 3.0,
+  registered to fsaverage, inner surfaces removed, 9203 vertices. Brain: fsaverage pial surface at
+  fsaverage5 resolution, 20484 vertices. Nothing else of that file is kept.
+  The brain was then repaired with scripts/meshes/repair_meshes.py: its two halves reached into
+  each other at the middle of the head (66 vertices were across the middle or within 0.25 mm of
+  it, 29 of them across; they are now 0.25 mm from the middle on their own side) and five pairs of triangles cut each other (6 vertices moved towards their neighbours);
+  72 of 20484 vertices moved, none by more than 1.5 mm, none added or removed.
+  scripts/meshes/check_meshes.py measures the file; tests/python/test_meshes.py runs it.
+  scripts/meshes/brain-before-repair.json holds those 72 vertices as they were; the test puts
+  them back, checks that this gives the file the repair was run on, runs the repair and checks
+  that it gives this file.
+
+fit.json: the fit-view prototype's assets/fit.json, unchanged: the skin under each ear-cushion
+  ring, the scalp's profile under the band, and the four contact sites on this head, computed by
+  that prototype's scripts/fitdata.py from the head above.
+
+areas-display.json: from `areas.nodes` (id, node, label), `areas.shade` and `areas.shade_shape`
+  of the network-view prototype's assets/model.json
+  (SHA-256 3745c317d9aeb0d685d83bf039b87944b8ce272c153af8230dbb3d9378dfa8fd), which its model script computed
+  with MNE-Python for the same five areas and this brain surface. The ids are written with
+  underscores, in the order of the weights file, and each area is given its sensor.
+
+CREDITS.md: who made what, and under which terms.
+
+SHA-256 of each file here:
+1ebeaecce62dc7e68f48772056cc24923e45efd83e30e78d6eeef205be6a0e08  CREDITS.md
+afdf978a661d2beae1890e3e391b928e12cc5e9c506cb4ba51926262685145db  areas-display.json
+a25a80a17d1adaa07fff2360be1942a82bd132e54c8d19ba1b86eff501a32527  fit.json
+d7f969d8aeec495ca827ff5053f53d95613279815f6500fd25942290670b43c9  meshes.json

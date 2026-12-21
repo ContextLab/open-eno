@@ -1,0 +1,70 @@
+[package]
+name = "open-eno-app"
+version = "0.0.1"
+edition = "2021"
+description = "Mac app for enophone sessions (early stage: window and web-view self-test)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "open-eno-app"
+path = "src/main.rs"
+# No unit-test build of the program. `cargo test` would compile main.rs twice at the same time,
+# and each compile writes the compressed UI files into the same folder, skipping any file that
+# is already there: one compile then embeds a file the other has only half written, and the
+# program answers a request for it with the start page. See docs/app/webview-proof.md.
+test = false
+
+[dependencies]
+tauri = { version = "2.13.1", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+# Only for the self-test's real key presses and pictures of the web view. Both crates are
+# already part of Tauri's own dependencies on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dev-dependencies]
+sha2 = "0.10"
+# Decodes the pictures the screens' tests take. Already a dependency of Tauri.
+png = "0.18.1"
+
+# On by default and empty: it only lets the tests include the library's own test signals
+# (`tests/common/signals.rs` of the repository), which keeps its noise signals behind a
+# feature of this name.
+[features]
+default = ["analysis"]
+analysis = []
+
+# The session engine and its file types, beside the program: `open_eno_app`.
+[lib]
+name = "open_eno_app"
+path = "src/lib.rs"
+
+# The EEG library this repository is, with its analysis.
+[dependencies.open-eno]
+path = "../.."
+features = ["analysis"]
+
+# The analysis runs many times faster than real time in the tests (replays at 50 and 100 times
+# speed), which an unoptimised build of the library cannot keep up with. Only the library and
+# its transform are optimised in development builds; the app's own code is not.
+[profile.dev.package.open-eno]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.num-complex]
+opt-level = 3
+
+# The folder chooser is the system's own panel, reached through this crate, which is already
+# part of Tauri's dependencies on macOS.
+[dependencies.objc2]
+version = "0.6"

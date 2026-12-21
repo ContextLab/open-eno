@@ -1,0 +1,55 @@
+/* Loaded by every page that shows tabs: the app's, and the sound panel's own test pages. */
+
+/* Tabs: one panel shows; the others keep their place and size behind it. */
+
+.tabs {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+}
+
+.tab-list {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--navy-3);
+}
+
+.tab {
+  height: 36px;
+  margin-bottom: -1px;
+  padding: 0 var(--space-4);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-3);
+  font: 500 15px/1 var(--font-body);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab.is-selected {
+  border-bottom-color: var(--cobalt-light);
+  color: var(--text);
+}
+
+.tab-stack {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tab-panel {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tab-panel.is-away {
+  visibility: hidden;
+}
