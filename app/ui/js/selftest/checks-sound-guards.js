@@ -300,38 +300,50 @@ register(
     }
 
     // Pause, and half a second later stop: the level is then partly faded.
-    const sound = createSound();
-    await sound.start({ kind: "focus", settings, volume: 0, seed: 7 });
-    await until(() => sound.status() === "running" && sound.state() !== null, 3000);
-    const ctx = sound.context();
-    const sr = ctx.sampleRate;
-    const samples = await record(ctx, sound.tap());
-    await sleep(3600); // past the fade in
-    const beforePause = samples().length;
-    sound.pause();
-    await sleep(500);
-    const beforeStop = samples().length;
-    const started = performance.now();
-    await sound.stop();
-    info.stop_after_pause_took_ms = Math.round(performance.now() - started);
-    await sleep(100);
-    const heard = samples();
-    info.status_after_stop = sound.status();
-    info.context_state_after_stop = sound.lastContextState();
-    info.sample_rate = sr;
-    info.recorded_s = heard.length / sr;
-    info.rms_half_second_before_pause = stats(heard.subarray(beforePause - sr / 2, beforePause)).rms;
-    info.rms_at_stop = stats(heard.subarray(Math.max(0, beforeStop - sr / 10), beforeStop)).rms;
-    info.rms_last_20ms = stats(heard.subarray(heard.length - Math.round(0.02 * sr))).rms;
-    info.peak_last_20ms = stats(heard.subarray(heard.length - Math.round(0.02 * sr))).peak;
-    // After the context is closed nothing more comes out: silence follows the last sample.
-    const padded = new Float32Array(heard.length + sr);
-    padded.set(heard);
-    info.click_ratio_at_the_end = clickRatio(padded, sr, heard.length / sr);
-    info.rms_in_the_last_second = stats(stretch(heard, sr, heard.length / sr - 1, heard.length / sr)).rms;
+    // The measurement is of what the engine puts out as the audio clock goes on. A machine
+    // that holds its audio for a while (GitHub's Macs do: 0.57 s of sound was recorded in
+    // 4.9 s there once) gives a recording that ends before the fade does, which says
+    // nothing about the fade. Such a recording is thrown away and the measurement made
+    // again, three times at most; the last one is judged whatever it holds.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const sound = createSound();
+      await sound.start({ kind: "focus", settings, volume: 0, seed: 7 });
+      await until(() => sound.status() === "running" && sound.state() !== null, 3000);
+      const ctx = sound.context();
+      const sr = ctx.sampleRate;
+      const samples = await record(ctx, sound.tap());
+      const joined = performance.now();
+      await sleep(3600); // past the fade in
+      const beforePause = samples().length;
+      sound.pause();
+      await sleep(500);
+      const beforeStop = samples().length;
+      const started = performance.now();
+      await sound.stop();
+      info.stop_after_pause_took_ms = Math.round(performance.now() - started);
+      await sleep(100);
+      const heard = samples();
+      const wall = (performance.now() - joined) / 1000;
+      info.status_after_stop = sound.status();
+      info.context_state_after_stop = sound.lastContextState();
+      info.sample_rate = sr;
+      info.recorded_s = heard.length / sr;
+      info.rms_half_second_before_pause = stats(heard.subarray(beforePause - sr / 2, beforePause)).rms;
+      info.rms_at_stop = stats(heard.subarray(Math.max(0, beforeStop - sr / 10), beforeStop)).rms;
+      info.rms_last_20ms = stats(heard.subarray(heard.length - Math.round(0.02 * sr))).rms;
+      info.peak_last_20ms = stats(heard.subarray(heard.length - Math.round(0.02 * sr))).peak;
+      // After the context is closed nothing more comes out: silence follows the last sample.
+      const padded = new Float32Array(heard.length + sr);
+      padded.set(heard);
+      info.click_ratio_at_the_end = clickRatio(padded, sr, heard.length / sr);
+      info.rms_in_the_last_second = stats(stretch(heard, sr, heard.length / sr - 1, heard.length / sr)).rms;
+      info.attempts = attempt;
+      info.recorded_over_wall = heard.length / sr / wall;
+      if (info.recorded_over_wall >= 0.8) break;
+    }
     return info;
   },
-  40000,
+  60000,
 );
 
 /**

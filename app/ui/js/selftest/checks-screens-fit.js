@@ -55,7 +55,11 @@ async function onRecording(which, info) {
   const stop = a.subscribe((topic) => {
     if (topic === "contact") events += 1;
   });
-  await until(() => events >= 5, 20000, "five contact events of the preview");
+  // The desk recording is a real one and its contacts change from second to second: which
+  // second the fifth event shows depends on how fast this computer is. The check of the
+  // warning needs a second with a contact that is off, so it waits for one.
+  const anOff = () => Object.values(contactBySensor(a.state.contact) ?? {}).includes("off");
+  await until(() => events >= 5 && (which !== "desk" || anOff()), 20000, "five contact events of the preview, and for the desk one with a contact off");
   stop();
   const out = {};
   const states = contactBySensor(a.state.contact);

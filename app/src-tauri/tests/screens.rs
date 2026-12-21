@@ -318,7 +318,7 @@ fn every_screen_is_reached_and_used_by_keyboard() {
     assert_eq!(s["focus_on_heading_after_each_change"], true);
     assert_eq!(s["controls_without_a_name"], serde_json::json!([]));
     assert_eq!(s["controls_tab_cannot_reach"], serde_json::json!([]));
-    assert_eq!(s["focus_ring_visible"], true);
+    assert_eq!(s["focus_ring_visible"], true, "{:#}", s["ring_not_seen"]);
     assert_eq!(s["still_stops_transitions"], true);
     assert_eq!(s["rejected_command_sentence_in_alert"], true);
     assert_eq!(s["text_not_from_wording_file"], serde_json::json!([]));

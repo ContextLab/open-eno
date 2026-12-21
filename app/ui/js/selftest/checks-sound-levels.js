@@ -192,6 +192,25 @@ register(
       runs: renders.length,
       differ_from_the_first: renders.filter((r) => largestDifference(renders[0], r) !== 0).length,
       largest_difference: Math.max(...renders.map((r) => largestDifference(renders[0], r))),
+      // Where each render that differs departs from the first, to tell a late start (whole
+      // blocks, from the beginning) from a difference in rounding (small, somewhere inside).
+      differences: renders.flatMap((r, run) =>
+        ["left", "right"].flatMap((side) => {
+          const a = renders[0][side];
+          const b = r[side];
+          let first = -1;
+          let count = 0;
+          let most = 0;
+          for (let i = 0; i < a.length; i++) {
+            const d = Math.abs(a[i] - b[i]);
+            if (d === 0) continue;
+            if (first < 0) first = i;
+            count += 1;
+            if (d > most) most = d;
+          }
+          return count ? [{ run, side, first_sample: first, samples_differing: count, largest: most }] : [];
+        }),
+      ),
       leading_zero_samples: [...new Set(renders.map((r) => leadingZeros(r.left)))].sort((a, b) => a - b),
       first_state_times: [...new Set(renders.map((r) => r.states[0].t))].sort((a, b) => a - b),
       processor_started_at_frame: [...new Set(renders.map((r) => r.states[0].started_frame))].sort((a, b) => a - b),

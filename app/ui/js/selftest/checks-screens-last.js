@@ -91,7 +91,11 @@ register(
       info.left_or_right_in_text.push(...textMatching(/\b(left|right)\b/i, root).map((t) => `${name}: ${t}`));
       info.first_minute_in_text.push(...textMatching(/first minute|first 60/i, root).map((t) => `${name}: ${t}`));
       if (textMatching(new RegExp(CAUTION), root).length) info.caution_sentence_on_a_screen = true;
-      if (tab.controls > 0 && !tab.ring_visible) ringVisible = false;
+      if (tab.controls > 0 && !tab.ring_visible) {
+        ringVisible = false;
+        // Said with the result: which screen, what was seen, and whether the window had the keys.
+        (info.ring_not_seen ??= []).push({ screen: name, ring: tab.ring, window_has_the_keys: document.hasFocus() });
+      }
     };
     const arrive = async (screen) => {
       await until(() => a.screen() === screen, 20000, `the ${screen} screen`);
