@@ -35,6 +35,10 @@ Needs Rust and, once, the Tauri command-line tool:
 cargo install tauri-cli --version 2.13.1 --locked
 ```
 
+`scripts/install.sh` at the top of the repository does all of this in one go, from a copy of the
+source it keeps in `~/.open-eno`, and puts the release bundle in `/Applications`; it can be
+run again to bring the app up to date. The steps below are for working in this checkout.
+
 Then, from `app/src-tauri/`, any of:
 
 ```bash

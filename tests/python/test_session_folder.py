@@ -328,7 +328,11 @@ def test_a_jump_inside_a_part_places_its_samples(worn, tmp_path):
     assert session_sample(part, jump["sample"]) == jump["session_sample"]
     assert jump["session_sample"] % 250 == 0
     moved_s = (jump["session_sample"] - jump["sample"]) / 250
-    assert 295 <= moved_s <= 305, moved_s
+    # The replay runs at 50 times real time, so a machine that stalls for a moment as the
+    # silence begins or ends moves this by 50 times the stall (265.1 s was measured on
+    # GitHub's Intel Mac once: a stall of 0.7 s). One second of stall is allowed each way.
+    # The lines below hold whatever was measured to the rest of the session exactly.
+    assert 250 <= moved_s <= 350, moved_s
     assert session["actual_s"] * 250 == session_sample(part, part["samples"])
     # Every line after the jump holds a second its samples map to.
     lines = read_lines(folder)
