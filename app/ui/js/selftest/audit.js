@@ -3,6 +3,7 @@
 // file, controls without a name, and what Tab can reach.
 import { WORDS } from "../wording.js";
 import { press, shown } from "./drive.js";
+import { sleep } from "./run.js";
 
 const TEXT_LIMIT = 4.5;
 const EDGE_LIMIT = 3;
@@ -213,7 +214,14 @@ export async function tabAudit(root = showing(), most = 120) {
   root.querySelector("h1, h2")?.focus();
   let first = null;
   for (let i = 0; i < most; i += 1) {
+    // The key is pressed by the system and reaches the page a little later: on a slow
+    // machine later than the wait in `press`. The focus read too early is still on the
+    // control before, which ended the walk at its first step once. So the walk waits, a
+    // second at most, until the focus has moved (it does not move when one control is all
+    // there is).
+    const before = document.activeElement;
     await press("tab");
+    for (let waited = 0; document.activeElement === before && waited < 1000; waited += 20) await sleep(20);
     const active = document.activeElement;
     if (!active || active === document.body) continue;
     if (first === null) first = active;
