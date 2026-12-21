@@ -160,7 +160,12 @@ could hold) becomes the default, 0.4; a number out of range is held to the range
 (`repairVolume` in `limits.js`). If a start fails after its audio context was made, the context
 is closed before the error is passed on. A stop fades to silence before it closes the context,
 also when it comes in the middle of a pause's fade: from a partly faded level the fade takes
-that share of 1.5 s.
+that share of 1.5 s. The fade is counted by the audio clock. On a machine that holds that clock
+for a while the fade ends later than the time it should take, so after that time a stop (and
+the suspension that follows a pause) looks at the level every 20 ms until it is zero, for 3 s
+at most (`HELD_CLOCK_WAIT_MS` in `sound.js`); past 3 s it goes on whatever the level is, so
+that a clock that never moves cannot keep a session from ending. Found on GitHub's Apple
+silicon Mac, where a context was once closed with the fade half done.
 
 ### Muted is not digital zero
 

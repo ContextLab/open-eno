@@ -16,6 +16,11 @@ const START_WAIT_MS = 3000;
 const CLOSE_MARGIN_MS = 120;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+// A fade is counted by the audio clock, and a busy machine can hold that clock for a while:
+// after the time a fade should take, the level is looked at until it is zero, for this long
+// at most (a clock that never goes on must not keep a session from ending).
+const HELD_CLOCK_WAIT_MS = 3000;
+const LOOK_EVERY_MS = 20;
 
 /** Wait for `promise`, but no longer than `ms`. */
 const within = (promise, ms) => Promise.race([promise.catch(() => {}), wait(ms)]);
@@ -130,10 +135,18 @@ export function createSound() {
       paused = true;
       engine.fadeTo(0, FADE_LOST_S);
       const context = ctx;
-      suspendTimer = setTimeout(() => {
+      const built = engine;
+      const last = performance.now() + FADE_LOST_S * 1000 + HELD_CLOCK_WAIT_MS;
+      const suspendWhenSilent = () => {
         suspendTimer = null;
-        if (paused && ctx === context) context.suspend().catch(() => {});
-      }, FADE_LOST_S * 1000);
+        if (!paused || ctx !== context) return;
+        if (context.state === "running" && built.fadeLevel() > 0 && performance.now() < last) {
+          suspendTimer = setTimeout(suspendWhenSilent, LOOK_EVERY_MS);
+          return;
+        }
+        context.suspend().catch(() => {});
+      };
+      suspendTimer = setTimeout(suspendWhenSilent, FADE_LOST_S * 1000);
       notify();
     },
 
@@ -179,7 +192,12 @@ export function createSound() {
         if (level > 0) {
           const seconds = FADE_OUT_S * level;
           built.fadeTo(0, seconds);
-          await wait(seconds * 1000 + CLOSE_MARGIN_MS);
+          await wait(seconds * 1000);
+          const last = performance.now() + HELD_CLOCK_WAIT_MS;
+          while (ctx === context && context.state === "running" && built.fadeLevel() > 0 && performance.now() < last) {
+            await wait(LOOK_EVERY_MS);
+          }
+          await wait(CLOSE_MARGIN_MS);
         }
       }
       if (ctx !== context) return;
