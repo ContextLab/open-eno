@@ -33,7 +33,23 @@ How to build and open it is in [app/README.md](app/README.md); how to use it is 
 
 ## Install
 
-From a checkout only. `uv sync` builds the Rust extension, so it needs a Rust toolchain and Python 3.10 or newer.
+Everything is built from source: this project has not published a built app or a package.
+
+The Mac app, in one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ContextLab/open-eno/main/scripts/install.sh | bash
+```
+
+The script ([scripts/install.sh](scripts/install.sh)) fetches the source into `~/.open-eno`, builds the app and puts it in `/Applications/open-eno.app`. It needs Apple's command line tools (`xcode-select --install`); it installs the Rust toolchain with rustup if there is no `cargo`, and tauri-cli 2.13.1 if that version is not there. It asks for no administrator password: an account that may not write to `/Applications` is told so and can name another folder with `OPEN_ENO_APPS`. Running it again brings the source up to date and replaces the app. The folders and the branch can be changed with `OPEN_ENO_HOME`, `OPEN_ENO_APPS` and `OPEN_ENO_REF`. The app is not signed by a registered developer.
+
+The Python library, in one line (it builds the Rust extension, so it needs a Rust toolchain and Python 3.10 or newer):
+
+```bash
+pip install "git+https://github.com/ContextLab/open-eno"
+```
+
+In a checkout, `uv sync` does the same and installs the tools the tests use.
 
 ```bash
 uv sync
