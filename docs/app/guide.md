@@ -4,9 +4,6 @@ The app runs a session from a saved recording, shows what it computes while the 
 runs, and keeps each session as a folder. This version does not connect to a headset, and
 nothing on this page has been run with one.
 
-These are numbers computed from four sensors. They are not a measurement of how calm or
-focused you were.
-
 Every number on a screen is computed from the signal of the four sensors. How each one is
 computed (the band powers, the two indices, the contact classes, the links between sensors
 and the estimates for five areas) is in [Analysis](../analysis.md). The pictures on this

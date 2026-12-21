@@ -15,8 +15,6 @@ open-eno is a Rust library with Python bindings. It reads an enophone EEG headse
 
 `app/` holds a Mac app that runs a session from a saved recording: it computes the numbers of each second, shows them on a 3D head while the session runs, plays generated sound that follows one of them, and saves the session as a folder. Its screens are Start, a fit check, the session, a summary, a replay of the links between sensors, and a work log with CSV export. This version does not connect to a headset, and no session has been run with one.
 
-These are numbers computed from four sensors. They are not a measurement of how calm or focused you were.
-
 The head it shows is "Infinite, 3D Head Scan" by Lee Perry-Smith, licensed under CC BY 3.0, changed for this app ([credits](docs/app/credits.md)).
 
 How to build and open it is in [app/README.md](app/README.md); how to use it is in the [guide](docs/app/guide.md). The pictures below were taken by the app's tests from a replayed recording that the tests synthesize (`app/src-tauri/tests/support/demo.rs`); it was not recorded from a person.

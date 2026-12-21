@@ -1363,8 +1363,6 @@ fn the_readmes_and_guide_show_the_committed_pictures() {
             && credits.contains("Lee Perry-Smith")
             && credits.contains("CC BY 3.0")
     );
-    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
-    assert!(readme.contains("These are numbers computed from four sensors. They are not a measurement of how calm or focused you were."));
 }
 
 /// The run that draws the brain alone, as the brain view draws it and as a solid shape.

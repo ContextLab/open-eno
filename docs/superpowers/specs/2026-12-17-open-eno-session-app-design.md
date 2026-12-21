@@ -212,6 +212,8 @@ above, this holds. The details and the evidence are in the stage 2 plan, Tasks 9
   session the state is shown as its label alone, "Focused" or "Calm".
 - The sentence "These are numbers computed from four sensors. They are not a measurement of how
   calm or focused you were." appears in the documentation and the README only, not on screens.
+  (Changed by the owner on 2026-12-20: the sentence was taken out of the README and the
+  documentation too. It is on no screen and in no document.)
 - The baseline-relative measure is computed and saved alongside and can be switched to in the
   app's settings.
 - The fsaverage brain model is accepted. The separate head scan ("Infinite, 3D Head Scan" by Lee

@@ -97,8 +97,6 @@ Each line is the line the analysis makes for one second. How each field is compu
 - An app-style value with `app_clean` false came from a window in which a contact was off or samples were unusable.
 - The states say what the rule computed. They are not a measurement of a mental state.
 
-These are numbers computed from four sensors. They are not a measurement of how calm or focused you were.
-
 The file grows by about 1.2 kB a second. A session of 160 seconds measured 193,452 bytes, which is about 4.4 MB an hour.
 
 ## The two measures
