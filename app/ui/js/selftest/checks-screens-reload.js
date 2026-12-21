@@ -60,7 +60,8 @@ if (location.hash !== "#reloaded") {
         // Whether sound is really being made: the audio clock moves and the context runs.
         const ctx = a.sound.context();
         const c0 = ctx?.currentTime ?? null;
-        await sleep(500);
+        // Over 2 s: in the first half second after it began the clock moved 0.26 s on a runner.
+        await sleep(2000);
         info.audio_context_state = ctx?.state ?? null;
         info.audio_clock_moved_s = ctx ? ctx.currentTime - c0 : null;
         info.sound_words = text("sound-words");

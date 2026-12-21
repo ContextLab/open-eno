@@ -1165,7 +1165,7 @@ fn a_web_view_reloaded_during_a_session_shows_it_and_plays_its_sound_again_by_it
     // moves, and the screen says nothing about the sound and offers no button.
     assert_eq!(r["sound_status"], "running", "{r:#}");
     assert_eq!(r["audio_context_state"], "running", "{r:#}");
-    assert!(r["audio_clock_moved_s"].as_f64().unwrap() > 0.3, "{r:#}");
+    assert!(r["audio_clock_moved_s"].as_f64().unwrap() > 1.2, "{r:#}");
     assert_eq!(r["sound_words"], "", "{r:#}");
     assert_eq!(r["bring_back_shown"], false, "{r:#}");
     assert_eq!(r["ended_and_summary_shown"], true, "{r:#}");
